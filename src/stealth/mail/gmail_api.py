@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import base64
 import json
+import time
 import urllib.parse
+from collections.abc import Callable
 from datetime import date, timedelta
 from email.message import EmailMessage
 from typing import Any
@@ -21,6 +23,10 @@ from stealth.mail.base import IncomingMail
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
 PAGE_SIZE = 100
 MAX_MESSAGES = 2000  # far more than any day's replies; stops a runaway on a huge inbox
+# Reading a lot at once (rebuilding a profile) can go past Gmail's per-minute limit. Google then
+# asks for a pause, so reads wait and try again, longer each time: about four minutes in all.
+BACKOFF_SECONDS = (5, 10, 20, 40, 60, 60, 60)
+_RATE_WORDS = ("rate limit", "ratelimitexceeded", "quota exceeded", "too many requests")
 
 
 class GmailSession:
@@ -31,10 +37,12 @@ class GmailSession:
         client: google_oauth.Client,
         refresh_token: str,
         http: google_oauth.Http = google_oauth.https_request,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.client = client
         self.refresh_token = refresh_token
         self.http = http
+        self.sleep = sleep
         self._access: str | None = None
 
     def access_token(self) -> str:
@@ -48,18 +56,28 @@ class GmailSession:
         self._access = None
 
     def call(self, method: str, path: str, body: dict[str, object] | None = None) -> dict[str, Any]:
-        for attempt in (1, 2):
+        refreshed = False
+        waits = iter(BACKOFF_SECONDS if method == "GET" else ())
+        while True:
             headers = {"Authorization": f"Bearer {self.access_token()}"}
             data = None
             if body is not None:
                 headers["Content-Type"] = "application/json"
                 data = json.dumps(body).encode()
             status, raw = self.http(method, f"{API}/{path}", headers, data)
-            if status == 401 and attempt == 1:
+            if status == 401 and not refreshed:
                 self._access = None  # expired since we fetched it: refresh once and retry
+                refreshed = True
                 continue
+            if _rate_limited(status, raw):
+                # Only reads wait: a send over the limit is Gmail's daily cap (see _result).
+                pause = next(waits, None)
+                if pause is not None:
+                    self.sleep(pause)
+                    continue
+                if method == "GET":
+                    raise _slow_down()
             return self._result(status, raw)
-        raise AssertionError("unreachable")  # pragma: no cover
 
     @staticmethod
     def _result(status: int, raw: bytes) -> dict[str, Any]:
@@ -72,6 +90,8 @@ class GmailSession:
         reason = ""
         if isinstance(parsed, dict) and isinstance(parsed.get("error"), dict):
             reason = str(parsed["error"].get("message", ""))
+        if status == 403 and _rate_limited(status, raw):
+            raise _slow_down()
         if status in (401, 403):
             raise MailAuthError(
                 "Google refused Stealth access to your Gmail.",
@@ -89,6 +109,23 @@ class GmailSession:
     def address(self) -> str:
         """The signed-in account's own address."""
         return str(self.call("GET", "profile")["emailAddress"])
+
+
+def _slow_down() -> MailConnectionError:
+    return MailConnectionError(
+        "Gmail asked Stealth to slow down, and it still hadn't caught up after a few minutes.",
+        hint="Wait ten minutes, then try again. Nothing is wrong with your sign-in.",
+    )
+
+
+def _rate_limited(status: int, raw: bytes) -> bool:
+    """Google's "slow down": 429, or a 403 whose reason is a rate or quota limit."""
+    if status == 429:
+        return True
+    if status != 403:
+        return False
+    text = raw.decode("utf-8", "replace").lower()
+    return any(word in text for word in _RATE_WORDS)
 
 
 class GmailApiTransport:
