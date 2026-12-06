@@ -544,3 +544,22 @@ def test_forms_done_refuses_what_isnt_a_waiting_form(ready):
     assert run("forms", "--done", "192-com").exit_code == 0
     result = run("forms", "--done", "192-com")  # already done
     assert result.exit_code == 1 and "isn't waiting for a web form" in result.output
+
+
+def test_recovery_rotate_shows_a_new_code_and_the_old_one_stops_working(ready):
+    from stealth.core.errors import DatabaseKeyError
+    from stealth.profiles import keys
+    from stealth.profiles.store import ProfileStore
+
+    store = ProfileStore(main._secrets(), home=ready)
+    pid = store.active_id()
+    wrapped = (ready / "profiles" / pid / "key.wrapped").read_text("utf-8")
+    result = run("recovery", "rotate", "--yes")
+    assert result.exit_code == 0, result.output
+    new_code = result.output.split("Your new recovery code: ")[1].split()[0]
+    assert keys.unwrap_key(new_code, ready / "profiles" / pid / "key.wrapped")
+    old = (ready / "profiles" / pid / "key.wrapped").read_text("utf-8")
+    assert old != wrapped
+    with pytest.raises(DatabaseKeyError):
+        keys.unwrap_text("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", old)
+    assert run("status").exit_code == 0  # still opens

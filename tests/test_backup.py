@@ -245,3 +245,67 @@ def test_drive_without_permission_says_sign_in_again():
     drive = Drive(_session(), FakeDriveApi(status=403))
     with pytest.raises(MailAuthError, match="isn't allowed to keep backups"):
         drive.files()
+
+
+# A new recovery code -------------------------------------------------------------------------
+
+
+def test_a_new_recovery_code_retires_the_old_one_everywhere(google_profile, store, tmp_path):
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    drive = FakeDrive()
+    backup.back_up(profile, drive)
+    old_backup = next(iter(drive.stored.values()))[1]
+    old_key = keys.load_db_key(store.secrets, profile.id)
+
+    with pytest.raises(ProfileError, match="using this profile"):
+        store.rotate_recovery(profile.id)  # still open here: refused, and nothing changed
+    assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == old_key
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+
+    profile.conn.close()
+    new_code = store.rotate_recovery(profile.id)
+    assert new_code != old_code
+    wrapped = profile.folder / "key.wrapped"
+    with pytest.raises(DatabaseKeyError):
+        keys.unwrap_key(old_code, wrapped)  # the old code no longer opens this computer's file
+    assert keys.unwrap_key(new_code, wrapped) == keys.load_db_key(store.secrets, profile.id)
+    assert keys.load_db_key(store.secrets, profile.id) != old_key
+    assert not (profile.folder / "key.wrapped.new").exists()
+
+    with store.open(profile.id) as reopened:  # the keychain has the new key; nothing is lost
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+        deleted = backup.replace_all(reopened, drive)
+    assert deleted == 1
+    [(_name, new_backup, _when)] = drive.stored.values()
+    assert new_backup != old_backup
+
+    # The old code opens nothing new: not the fresh backup, nor the database with its old key.
+    with pytest.raises(DatabaseKeyError):
+        backup.open_backup(_new_computer(tmp_path), new_backup, old_code)
+    from stealth.db.connection import open_db
+
+    with pytest.raises(DatabaseKeyError):
+        open_db(profile.folder / "stealth.db", old_key)
+    assert backup.open_backup(_new_computer(tmp_path), new_backup, new_code) == profile.id
+
+
+def test_an_interrupted_new_code_finishes_next_time(google_profile, store, monkeypatch):
+    from stealth.profiles import keys
+
+    profile, _code = google_profile
+    real_save = keys.save_db_key
+
+    def crash(*args):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(keys, "save_db_key", crash)
+    profile.conn.close()
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)  # the database took the new key; the keychain didn't
+    monkeypatch.setattr(keys, "save_db_key", real_save)
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
