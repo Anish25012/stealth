@@ -9,7 +9,7 @@ from datetime import date
 
 import pytest
 
-from stealth.core.errors import MailAuthError, MailSendError, ProfileError
+from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError, ProfileError
 from stealth.mail import gmail_api, google_oauth
 from stealth.mail.base import compose
 from stealth.mail.factory import open_mail
@@ -218,8 +218,11 @@ def test_gmail_rate_limits_become_a_send_error():
             return 200, b'{"access_token": "a"}'
         return 429, b'{"error": {"message": "rate"}}'
 
-    with pytest.raises(MailSendError):
-        gmail_api.GmailSession(CLIENT, "r", busy).address()
+    session = gmail_api.GmailSession(CLIENT, "r", busy, sleep=lambda _s: None)
+    with pytest.raises(MailSendError):  # a send: Gmail's daily cap, tried again tomorrow
+        gmail_api.GmailApiTransport(session).send(compose(_letter(), "a@gmail.com", "b@x.test"))
+    with pytest.raises(MailConnectionError, match="slow down"):  # a read: waited, then said so
+        session.address()
 
 
 def test_reading_pages_through_and_skips_trash():
@@ -304,3 +307,69 @@ def test_replies_are_searched_by_reference_and_by_company_domains_in_batches():
     assert all(q.startswith("after:2026/09/30 -from:me") for q in queries)
     assert "from:(co0.example OR co1.example" in queries[1]
     assert "co24.example" in queries[2]
+
+
+# Gmail asking Stealth to slow down -----------------------------------------------------------
+
+QUOTA = json.dumps(
+    {
+        "error": {
+            "code": 403,
+            "message": "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per "
+            "minute per user'",
+            "errors": [{"reason": "rateLimitExceeded"}],
+        }
+    }
+).encode()
+
+
+def _busy_for(calls_refused):
+    """Google that says "slow down" to the first few reads, then answers."""
+    refused = [0]
+
+    def answer(method, url, headers, body):
+        if url == google_oauth.TOKEN_URL:
+            return 200, b'{"access_token": "a"}'
+        if refused[0] < calls_refused:
+            refused[0] += 1
+            return 403, QUOTA
+        return 200, b'{"emailAddress": "person@gmail.com"}'
+
+    return answer
+
+
+def test_reads_over_the_rate_limit_wait_and_try_again():
+    waited = []
+    session = gmail_api.GmailSession(CLIENT, "r", _busy_for(2), sleep=waited.append)
+    assert session.address() == "person@gmail.com"
+    assert waited == list(gmail_api.BACKOFF_SECONDS[:2])
+
+
+def test_a_rate_limit_that_never_lifts_is_not_called_a_sign_in_problem():
+    waited = []
+    session = gmail_api.GmailSession(CLIENT, "r", _busy_for(99), sleep=waited.append)
+    with pytest.raises(MailConnectionError, match="slow down") as error:
+        session.address()
+    assert "Nothing is wrong with your sign-in" in error.value.hint
+    assert waited == list(gmail_api.BACKOFF_SECONDS)
+
+
+def test_a_send_over_the_limit_doesnt_wait():
+    waited = []
+    google = _busy_for(99)
+    session = gmail_api.GmailSession(CLIENT, "r", google, sleep=waited.append)
+    with pytest.raises(MailConnectionError):
+        session.call("POST", "messages/send", {"raw": ""})
+    assert waited == []
+
+
+def test_a_real_permission_refusal_still_says_sign_in_again():
+    def refuse(method, url, headers, body):
+        if url == google_oauth.TOKEN_URL:
+            return 200, b'{"access_token": "a"}'
+        return 403, b'{"error": {"message": "Request had insufficient authentication scopes."}}'
+
+    waited = []
+    with pytest.raises(MailAuthError, match="refused Stealth access"):
+        gmail_api.GmailSession(CLIENT, "r", refuse, sleep=waited.append).address()
+    assert waited == []
