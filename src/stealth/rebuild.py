@@ -44,6 +44,7 @@ from stealth.cases.state import (
 )
 from stealth.core import clock, paths
 from stealth.core.errors import ProfileError
+from stealth.core.jurisdictions import Jurisdiction
 from stealth.core.secrets import MemoryStore
 from stealth.db import events
 from stealth.inbox import processor
@@ -89,6 +90,7 @@ class Planned:
     to: str
     broker: Broker | None
     letters: list[Letter] = field(default_factory=list)
+    aliases: list[str] = field(default_factory=list)  # older references to the same company
 
     @property
     def first_sent(self) -> datetime:
@@ -186,7 +188,32 @@ def plan(letters: list[Letter], brokers: dict[str, Broker], own: str) -> tuple[l
         by_ref[letter.ref].letters.append(letter)
     cases = [p for p in by_ref.values() if any(x.kind == REQUEST for x in p.letters)]
     # A reference with only follow-ups means the first letter is gone: not enough to rebuild.
-    return sorted(cases, key=lambda p: p.first_sent), to_self
+    return sorted(_one_per_company(cases), key=lambda p: p.first_sent), to_self
+
+
+def _one_per_company(cases: list[Planned]) -> list[Planned]:
+    """Merge references that went to the same company into one case.
+
+    That happens when a profile was set up twice: the company got a second first letter, under a
+    new reference. A company has one case, so its letters are put together, oldest first, and
+    the case takes the newest reference, the one the company saw last. Replies quoting an older
+    one still match, through the letters kept on the case.
+    """
+    merged: dict[str, Planned] = {}
+    kept: list[Planned] = []
+    for item in sorted(cases, key=lambda p: p.first_sent):
+        if item.broker is None:
+            kept.append(item)  # listed for the person, never guessed at
+            continue
+        if item.broker.id not in merged:
+            merged[item.broker.id] = item
+            continue
+        into = merged[item.broker.id]
+        into.letters = sorted([*into.letters, *item.letters], key=lambda x: x.sent_at)
+        into.aliases.append(into.ref)
+        newest = max((x for x in into.letters if x.kind == REQUEST), key=lambda x: x.sent_at)
+        into.ref, into.to = newest.ref, newest.to
+    return kept + list(merged.values())
 
 
 # Replaying ----------------------------------------------------------------------------------
@@ -265,6 +292,9 @@ def _replay_letter(profile: Profile, case: Case, letter: Letter, report: Report)
         if letter.kind == REQUEST:
             if case.status in (Status.REMOVED, Status.NO_DATA, Status.BOUNCED, Status.SKIPPED):
                 case = transition(profile.conn, case, Status.QUEUED, reason=REASON)
+            if case.status in (Status.SENT, Status.EXTENDED):
+                _sent_again(profile, case, jurisdiction)
+                return
             if Status.SENT not in TRANSITIONS[case.status]:
                 report.skipped_steps.append(f"{case.broker_name}: a letter while {case.status}")
                 return
@@ -286,6 +316,35 @@ def _replay_letter(profile: Profile, case: Case, letter: Letter, report: Report)
             # A follow-up: an answer to what they asked, or a chase. Restarting the clock gives
             # the later of the two possible deadlines, so nothing is ever complained about early.
             _clock_restarted(profile, case, jurisdiction, reason=f"follow-up sent ({REASON})")
+
+
+def _sent_again(profile: Profile, case: Case, jurisdiction: Jurisdiction) -> None:
+    """A second first letter while the company was still due to answer the first (a profile set
+    up twice). The clock runs from the newer letter: the later deadline, so nothing is ever
+    complained about early. The status stays "sent"; only the dates move."""
+    today = clock.local_date(jurisdiction.tz)
+    deadline = deadlines.response_deadline(today, jurisdiction)
+    profile.conn.execute(
+        "UPDATE cases SET status = ?, relevant_time = ?, deadline_on = ?, last_request_on = ?, "
+        "next_action_on = ?, complaint_on = NULL WHERE id = ?",
+        (
+            Status.SENT.value,
+            today.isoformat(),
+            deadline.isoformat(),
+            today.isoformat(),
+            deadline.isoformat(),
+            case.id,
+        ),
+    )
+    events.append(
+        profile.conn,
+        "status_changed",
+        case_id=case.id,
+        actor="stealth",
+        before=case.status.value,
+        after=Status.SENT.value,
+        reason=f"request sent again ({REASON}), reply due {deadline.isoformat()}",
+    )
 
 
 def _reply_time(raw: bytes) -> datetime | None:
