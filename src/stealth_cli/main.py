@@ -771,6 +771,53 @@ def checklist_command(
         typer.echo(f"[{mark}] {step.title} ({step.id})\n    {step.why}\n    {step.url}")
 
 
+recovery_app = typer.Typer(help="Your recovery code: the way back in, and into your backups.")
+app.add_typer(recovery_app, name="recovery")
+
+
+@recovery_app.command("rotate")
+@guarded
+def recovery_rotate(
+    yes: Annotated[bool, typer.Option("--yes", help="Skip the confirmation.")] = False,
+    profile_id: ProfileOption = None,
+) -> None:
+    """Make a new recovery code (and database key), so the old code opens nothing any more.
+
+    Use it if someone may have seen your code. On Google sign-in, your old backups are deleted
+    and a fresh one is made, because each backup opens with the code from when it was made.
+    """
+    from stealth.mail.factory import open_drive
+
+    store = _store()
+    pid = profile_id or store.active_id()
+    typer.echo("This makes a new recovery code and re-encrypts your profile under a new key.")
+    typer.echo("Your old code will stop working, here and for your backups.")
+    if not yes and not typer.confirm("Make a new recovery code now?", default=False):
+        raise typer.Abort
+    code = store.rotate_recovery(pid)
+    typer.secho(f"\nYour new recovery code: {code}", bold=True)
+    typer.echo(
+        "Write it down or save it in your password manager now. Stealth can't show it again."
+    )
+
+    with store.open(pid) as profile:
+        if not backup.can_back_up(profile):
+            return
+        try:
+            deleted = backup.replace_all(profile, open_drive(profile))
+        except StealthError as exc:
+            typer.secho(
+                f"\nCouldn't replace your Google Drive backups: {exc.message}",
+                fg=typer.colors.YELLOW,
+            )
+            typer.echo(
+                "Old backups still open with the old code (but not anything newer). Run "
+                "`stealth recovery rotate` again when you're online to remove them."
+            )
+            return
+    typer.echo(f"\nDeleted {deleted} old backup(s) from Google Drive and made a fresh one.")
+
+
 @app.command()
 @guarded
 def recover(profile_id: str, code: str) -> None:

@@ -104,4 +104,7 @@ anything, set `STEALTH_GOOGLE_CLIENT_ID` and `STEALTH_GOOGLE_CLIENT_SECRET` befo
   `stealth rebuild` to preview and `stealth rebuild --live` to recreate each company's case from
   the letters in your Sent folder (they all carry "[Ref STL-...]"), with the original dates and
   deadlines, and read the replies again. Nothing is sent. Autopilot is paused afterwards so you
-  can check the result.
+  can check the result.- **A new recovery code.** If someone may have seen your code, run `stealth recovery rotate`
+  with the Stealth app closed. It re-encrypts the profile under a new key, shows a new code once,
+  then deletes your old Drive backups and makes a fresh one. After that the old code opens
+  nothing: not this computer's recovery file, and no backup.

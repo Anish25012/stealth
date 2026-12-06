@@ -31,6 +31,11 @@ def key_name(profile_id: str) -> str:
     return f"db-key:{profile_id}"
 
 
+def pending_key_name(profile_id: str) -> str:
+    """Where a new key waits while the database is being re-keyed, so a crash can't lose it."""
+    return f"db-key-pending:{profile_id}"
+
+
 def new_db_key() -> bytes:
     return os.urandom(KEY_BYTES)
 

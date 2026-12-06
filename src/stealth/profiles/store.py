@@ -16,8 +16,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import sqlcipher3
+
 from stealth.core import clock, paths
-from stealth.core.errors import ProfileError
+from stealth.core.errors import DatabaseKeyError, ProfileError
 from stealth.core.secrets import SecretStore
 from stealth.db import events
 from stealth.db.connection import Connection, migrate, open_db
@@ -223,12 +225,68 @@ class ProfileStore:
         folder = self.root / pid
         if pid not in self.list_ids() or not folder.exists():
             raise ProfileError(f"No profile with id {pid}.")
-        conn = open_db(folder / "stealth.db", keys.load_db_key(self.secrets, pid))
+        conn = self._unlock(pid, folder)
         try:
             migrate(conn)
             yield Profile(id=pid, folder=folder, conn=conn, secrets=self.secrets)
         finally:
             conn.close()
+
+    def _unlock(self, profile_id: str, folder: Path) -> Connection:
+        """Open the database with the keychain's key, finishing an interrupted re-key if needed."""
+        try:
+            return open_db(folder / "stealth.db", keys.load_db_key(self.secrets, profile_id))
+        except DatabaseKeyError:
+            pending = self.secrets.get(keys.pending_key_name(profile_id))
+            if pending is None:
+                raise
+            # A new recovery code was being made when Stealth stopped, after the database took
+            # the new key. Finish the switch.
+            conn = open_db(folder / "stealth.db", bytes.fromhex(pending))
+            keys.save_db_key(self.secrets, profile_id, bytes.fromhex(pending))
+            self.secrets.delete(keys.pending_key_name(profile_id))
+            return conn
+
+    def rotate_recovery(self, profile_id: str) -> str:
+        """A new recovery code, and a new database key under it. Returns the code, shown once.
+
+        The old code stops working for this computer's recovery file. It still opens any backup
+        made before now, which carries the old wrapped key, but such a backup holds the old
+        database key: it doesn't open the database from now on, nor any later backup, which is
+        sealed under the new key. Callers delete the old backups (`backup.replace_all`).
+        """
+        if profile_id not in self.list_ids():
+            raise ProfileError(f"No profile with id {profile_id}.")
+        folder = self.root / profile_id
+        old_key = keys.load_db_key(self.secrets, profile_id)
+        new_key = keys.new_db_key()
+        code = keys.new_recovery_code()
+        pending = folder / "key.wrapped.new"
+        keys.wrap_key(new_key, code, pending)
+        self.secrets.set(keys.pending_key_name(profile_id), new_key.hex())
+        conn = open_db(folder / "stealth.db", old_key)
+        try:
+            # SQLCipher re-encrypts every page. Leave WAL mode first, so no page stays in the
+            # write-ahead log under the old key; `open_db` turns it back on next time.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            try:
+                conn.execute("PRAGMA journal_mode = DELETE")
+            except sqlcipher3.OperationalError as exc:
+                # Something else has the profile open. Nothing has changed yet: undo and say so.
+                self.secrets.delete(keys.pending_key_name(profile_id))
+                pending.unlink()
+                raise ProfileError(
+                    "Stealth is using this profile right now.",
+                    hint="Quit the Stealth app (right-click its icon by the clock, then Quit), "
+                    "then try again.",
+                ) from exc
+            conn.execute(f"""PRAGMA rekey = "x'{new_key.hex()}'" """)
+        finally:
+            conn.close()
+        keys.save_db_key(self.secrets, profile_id, new_key)
+        pending.replace(folder / "key.wrapped")
+        self.secrets.delete(keys.pending_key_name(profile_id))
+        return code
 
     def adopt(self, profile_id: str, db_key: bytes) -> None:
         """List a profile folder that was put back from a backup, and keep its key.
@@ -258,6 +316,7 @@ class ProfileStore:
             raise ProfileError(f"No profile with id {profile_id}.")
         shutil.rmtree(self.root / profile_id)
         self.secrets.delete(keys.key_name(profile_id))
+        self.secrets.delete(keys.pending_key_name(profile_id))
         self.secrets.delete(f"mail-password:{profile_id}")
         self.secrets.delete(f"hibp-api-key:{profile_id}")
         index = self._read_index()

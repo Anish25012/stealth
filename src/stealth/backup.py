@@ -249,3 +249,18 @@ def back_up(profile: Profile, where: BackupStore) -> StoredFile:
         last_backup_result=f"Backed up to your Google Drive ({len(data) // 1024 + 1} KB).",
     )
     return StoredFile(file_id, name, now, len(data))
+
+
+def replace_all(profile: Profile, where: BackupStore) -> int:
+    """After a new recovery code: delete every backup of this profile, then make a fresh one.
+
+    Old backups carry the old wrapped key, so the old code would still open them. Returns how
+    many were deleted.
+    """
+    old = [f.file for f in available(where) if f.profile_id == profile.id]
+    back_up(profile, where)  # first, so a failed upload never leaves no backup at all
+    still_there = {f.file.id for f in available(where)}  # back_up may have trimmed some
+    for item in old:
+        if item.id in still_there:
+            where.delete(item.id)
+    return len(old)

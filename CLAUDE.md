@@ -101,6 +101,8 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   Google sign-in only, to Drive's hidden app folder; the whole profile folder zipped and sealed
   with AES-GCM under a key derived from the database key, with `key.wrapped` in the header, so
   only the recovery code opens it. Newest five kept. Refresh tokens are never in a backup.
+  `stealth recovery rotate` re-keys the database (SQLCipher rekey), wraps the new key under a new
+  code, and replaces the Drive backups, so a leaked code opens nothing.
 - Rebuild from Gmail (`stealth/rebuild.py`, `stealth rebuild [--live]`): recreates cases from
   sent letters' `[Ref STL-...]`, replaying letters and replies in date order with the clock set
   to each one's time. The dry run replays into a throwaway profile. A live rebuild pauses
