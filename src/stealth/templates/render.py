@@ -36,6 +36,15 @@ def format_date(value: date) -> str:
     return f"{value.day} {value.strftime('%B %Y')}"
 
 
+def has_letter(jurisdiction: Jurisdiction, template: str) -> bool:
+    """Whether this country's letters include `template` (some follow-ups are UK-only)."""
+    try:
+        _ENV.get_template(f"{jurisdiction.template_dir}/{template}.j2")
+    except jinja2.TemplateNotFound:
+        return False
+    return True
+
+
 def render(jurisdiction: Jurisdiction, template: str, **context: Any) -> Letter:
     name = f"{jurisdiction.template_dir}/{template}.j2"
     try:
@@ -48,6 +57,50 @@ def render(jurisdiction: Jurisdiction, template: str, **context: Any) -> Letter:
     if not first.startswith("Subject: "):
         raise TemplateRenderError(f"Template {name} must start with a Subject line.")
     return Letter(subject=first.removeprefix("Subject: ").strip(), body=rest.lstrip("\n"))
+
+
+# Calling codes for the countries Stealth writes from, and whether numbers there start with a 0
+# that the international form drops.
+CALLING_CODES = {
+    "GB": ("44", True),
+    "IE": ("353", True),
+    "FR": ("33", True),
+    "DE": ("49", True),
+    "ES": ("34", False),
+    "IT": ("39", False),
+    "NL": ("31", True),
+    "BE": ("32", True),
+    "CH": ("41", True),
+    "AU": ("61", True),
+    "US": ("1", False),
+    "CA": ("1", False),
+}
+
+
+def international(phone: str, country: str) -> str:
+    """A phone number as companies abroad can use it: "07700 900123" becomes "+44 7700 900123".
+
+    Numbers already starting with + or 00 keep their own country code. Anything Stealth can't
+    place is left exactly as the person typed it.
+    """
+    number = phone.strip()
+    if number.startswith("+"):
+        return number
+    if number.startswith("00") and len(number) > 2:
+        return "+" + number[2:].lstrip()
+    code = CALLING_CODES.get(country.upper())
+    if code is None:
+        return number
+    digits, trunk = code
+    if trunk:
+        if not number.startswith("0") or number.startswith("00"):
+            return number
+        return f"+{digits} {number[1:].lstrip()}"
+    if country.upper() in ("US", "CA") and len([c for c in number if c.isdigit()]) == 10:
+        return f"+1 {number}"
+    if country.upper() in ("ES", "IT") and number[:1].isdigit():
+        return f"+{digits} {number}"
+    return number
 
 
 def identity_context(
@@ -81,6 +134,8 @@ def identity_context(
         "names": person.names,
         "emails": person.emails,
         "addresses": person.addresses if "address" in details else [],
-        "phones": person.phones if "phone" in details else [],
+        "phones": [international(p, person.country) for p in person.phones]
+        if "phone" in details
+        else [],
         "date_of_birth": person.date_of_birth if include_dob else None,
     }

@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.responses import Response
 
-from stealth import __version__, alerts, autopilot, backup, cycle
+from stealth import __version__, addresses, alerts, autopilot, backup, cycle
 from stealth.cases import engine
 from stealth.cases.state import Status, find_case
 from stealth.core.errors import ProfileError, StealthError
@@ -579,6 +579,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 mailbox,
                 sleep=state.workspace.sleep,
                 hold_for_approval=True,
+                lookups=addresses.Lookups(
+                    fetch=state.workspace.fetch, blocklist=state.workspace.blocklist()
+                ),
             )
             job.lines += _cycle_summary(report)
             waiting = len(engine.drafts_waiting(profile))
@@ -771,6 +774,21 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
         lines.append(
             f"Autopilot couldn't send a follow-up to: {_names(report.followups_failed)}. "
             "It will try again at the next check."
+        )
+    if report.addresses.readdressed:
+        lines.append(
+            f"Their old address bounced, so Autopilot found a new one and wrote again: "
+            f"{_names(report.addresses.readdressed)}."
+        )
+    if report.addresses.redirected:
+        lines.append(
+            f"A reply named the company that controls your data, so Autopilot wrote to: "
+            f"{_names(report.addresses.redirected)}."
+        )
+    if report.addresses.held:
+        lines.append(
+            f"Autopilot couldn't safely find an address for: {_names(report.addresses.held)}. "
+            "They're under Needs you, with the reason."
         )
     if report.complaints_waiting:
         lines.append(

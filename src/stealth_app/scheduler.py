@@ -17,7 +17,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from stealth import alerts, backup, cycle
+from stealth import addresses, alerts, backup, cycle
 from stealth.backup import BackupStore
 from stealth.breaches import store as breach_store
 from stealth.breaches.provider import BreachKeyError, BreachProvider
@@ -283,6 +283,9 @@ class Scheduler:
                         mailbox,
                         sleep=self.workspace.sleep,
                         hold_for_approval=True,
+                        lookups=addresses.Lookups(
+                            fetch=self.workspace.fetch, blocklist=self.workspace.blocklist()
+                        ),
                     )
                 except MailConnectionError as exc:
                     # Often just no internet yet. Don't use up today's check; try again later.
@@ -326,6 +329,9 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         parts.append(f"{len(report.autopilot_sent)} sent by Autopilot")
     if report.followups:
         parts.append(f"{len(report.followups)} follow-up(s) sent by Autopilot")
+    found = len(report.addresses.readdressed) + len(report.addresses.redirected)
+    if found:
+        parts.append(f"{found} new address(es) found by Autopilot")
     if len(report.send.sent) > len(report.autopilot_sent):
         parts.append(
             f"{len(report.send.sent) - len(report.autopilot_sent)} approved letter(s) sent"

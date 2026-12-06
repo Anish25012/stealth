@@ -25,6 +25,11 @@ EXTENDED = "extended"
 FORM_REQUIRED = "form_required"
 VERIFY_LINK = "verify_link"  # "click the link to confirm your request"
 REFUSED = "refused"
+# "We only know people by their phone's advertising ID or a cookie": they can't find you by name
+# and email, so for this request they hold nothing they can tie to you (Article 11).
+CANT_IDENTIFY = "cant_identify"
+PROCESSOR = "processor"  # "we only process data for our clients: contact them"
+RELATIONSHIP = "relationship"  # "what relationship do you have with us?"
 ACKNOWLEDGED = "acknowledged"  # "we've got it, we'll reply": nothing to do
 AUTO_REPLY = "auto_reply"  # out of office and the like: nothing to do
 UNKNOWN = "unknown"
@@ -38,6 +43,9 @@ LABELS = {
     FORM_REQUIRED: "They want you to use their web form",
     VERIFY_LINK: "They want you to click a link to confirm",
     REFUSED: "They've refused",
+    CANT_IDENTIFY: "They can only find people by a device ID",
+    PROCESSOR: "They say another company controls your data",
+    RELATIONSHIP: "They asked how you know them",
     ACKNOWLEDGED: "Just confirming they got it",
     AUTO_REPLY: "An automatic reply",
     UNKNOWN: "Not sure",
@@ -50,6 +58,9 @@ OUTSTANDING_FIRST = [
     FORM_REQUIRED,
     VERIFY_LINK,
     REFUSED,
+    RELATIONSHIP,
+    PROCESSOR,
+    CANT_IDENTIFY,
     EXTENDED,
     REMOVED,
     NO_DATA,
@@ -136,6 +147,24 @@ RULES = [
         r"(database|systems?|records|files)",
         negatable=False,
     ),
+    _r(
+        NO_DATA,
+        r"\b(did|have|has)\s*(not|n't)\s+(find|found|locate|located|identify|identified)\s+"
+        r"(any|you|your)",
+        negatable=False,
+    ),
+    _r(
+        NO_DATA,
+        r"\b(were|was|have been|had been)\s+unable\s+to\s+(find|locate|identify|match)\s+"
+        r"(any|you|your)(?![\s\S]{0,40}\bwithout\b)",
+        negatable=False,
+    ),
+    _r(
+        NO_DATA,
+        r"\b(not|n't)\s+(stored|held|kept|present|listed|found)\s+(in|on|within)\s+our\s+"
+        r"(database|systems?|records|files)",
+        negatable=False,
+    ),
     _r(NO_DATA, r"\bhold no\s+(personal\s+)?(data|information|records?)", negatable=False),
     _r(NO_DATA, r"\b(nothing|no data)\s+(to delete|to remove|held)", negatable=False),
     # Proof of identity ----------------------------------------------------------------------
@@ -150,6 +179,11 @@ RULES = [
     ),
     _r(ID_REQUESTED, r"\b(photo|photographic|government[- ]issued|valid)\s+(id|identification)\b"),
     _r(ID_REQUESTED, r"\bidentity\s+(verification|check|documents?)", 2.0),
+    _r(
+        ID_REQUESTED,
+        r"\bverify\s+that\s+you\s+(own|are the (owner|subscriber|account holder))",
+        negatable=False,
+    ),
     _r(ID_REQUESTED, r"\b(passport|driving licen[cs]e|driver'?s licen[cs]e)\b", 1.0),
     # More details ---------------------------------------------------------------------------
     _r(
@@ -207,6 +241,28 @@ RULES = [
         1.5,
         negatable=False,
     ),
+    _r(
+        FORM_REQUIRED,
+        r"\b(visit|visiting|use|go to)\s+(our|the|this|[\w.]+'s)\s+[\w\s]{0,30}?(privacy|consumer|"
+        r"user choice|opt[- ]?out)\s+(request\s+|choice\s+)?(portal|page|centre|center|tool)",
+        negatable=False,
+    ),
+    _r(
+        FORM_REQUIRED,
+        r"\b(visit|visiting)\s+(this|our|the)\s+page\b[\s\S]{0,60}?\bopt[- ]?out",
+        negatable=False,
+    ),
+    _r(
+        FORM_REQUIRED,
+        r"\brequest\s+the\s+(removal|deletion|suppression)\s+[\s\S]{0,40}?\b(at|via|using|"
+        r"through|by completing)\b",
+        negatable=False,
+    ),
+    _r(
+        FORM_REQUIRED,
+        r"\bby\s+completing\s+(this|our|the)\s+(online\s+)?(form|web ?form)",
+        negatable=False,
+    ),
     # Click to confirm -----------------------------------------------------------------------
     # The request, or the email address, must be confirmed by visiting a link. Not "verify your
     # identity": that's proof of ID, above.
@@ -254,7 +310,70 @@ RULES = [
         1.5,
         negatable=False,
     ),
+    # Can only find people by a device ID -------------------------------------------------------
+    _r(
+        CANT_IDENTIFY,
+        r"\b(advertising|device|online|digital|cookie|mobile)\s+(advertising\s+)?"
+        r"(id|ids|identifiers?)\b",
+        1.0,
+        negatable=False,
+    ),
+    _r(
+        CANT_IDENTIFY,
+        r"\b(without|absence of|need|needs|require|requires|required|provide|resubmit)\b"
+        r"[\s\S]{0,60}?\b(advertising|device|online|digital|cookie|mobile)\s+(advertising\s+)?"
+        r"(id|ids|identifiers?)\b",
+        negatable=False,
+    ),
+    _r(
+        CANT_IDENTIFY,
+        r"\b(do|does)\s*(not|n't)\s+(generally\s+)?(hold|maintain|collect|store|keep)\b"
+        r"[\s\S]{0,40}?\b(such as|like)\s+(your\s+)?(first and last\s+|full\s+)?"
+        r"(names?|e-?mail)",
+        negatable=False,
+    ),
+    _r(
+        CANT_IDENTIFY,
+        r"\b(systems?|we|platform)\s+(only\s+)?(operate|operates|work|works|rely|relies)\s+on\s+"
+        r"(digital|device|online|pseudonymous|cookie)\s+(ids|identifiers)",
+        negatable=False,
+    ),
+    _r(CANT_IDENTIFY, r"\b(do|does|can)\s*(not|n't)\s+recogni[sz]e\s+you", 1.5, negatable=False),
+    # Another company controls the data -------------------------------------------------------
+    _r(
+        PROCESSOR,
+        r"\b(as|are|is)\s+(only\s+|solely\s+)?an?\s+(service provider\s*/\s*)?"
+        r"(data\s+)?processor\b",
+        negatable=False,
+    ),
+    _r(
+        PROCESSOR,
+        r"\b(contact|reach out to|direct your request to|submit your request to)\s+(the|our|your|"
+        r"that)\s+(relevant\s+)?(data\s+)?(controller|client|customer|app developer|publisher)",
+        1.5,
+        negatable=False,
+    ),
+    # How do you know us? ---------------------------------------------------------------------
+    _r(
+        RELATIONSHIP,
+        r"\b(understand|know|tell us|clarify|confirm)\s+(what|which)\s+(relationship|"
+        r"connection|interaction)\s+you\s+(have|had)",
+        negatable=False,
+    ),
+    _r(
+        RELATIONSHIP,
+        r"\bare you\b[\s\S]{0,12}?\ban?\s+(former|current|existing)\s+(or\s+(current|former)\s+)?"
+        r"(employee|customer|client|user)",
+        1.5,
+        negatable=False,
+    ),
     # Just acknowledging ---------------------------------------------------------------------
+    _r(
+        ACKNOWLEDGED,
+        r"\backnowledge\s+(receipt of\s+)?your\s+(request|e-?mail|message)",
+        negatable=False,
+    ),
+    _r(ACKNOWLEDGED, r"\bwill\s+process\s+(it|your request|this request)\b", 1.5, negatable=False),
     _r(
         ACKNOWLEDGED,
         r"\b(we have|we've|we)\s+(successfully\s+)?received\s+your\s+(request|e-?mail|"
@@ -269,8 +388,8 @@ RULES = [
     ),
     _r(
         ACKNOWLEDGED,
-        r"\b(will|aim to|endeavour to|endeavor to)\s+(respond|reply|get back|be in touch|"
-        r"come back)\b[\s\S]{0,30}\b(within|in|as soon)",
+        r"\b(will|aim to|endeavour to|endeavor to)\s+(respond|reply|get back|"
+        r"(be|get) in touch|come back)\b[\s\S]{0,30}\b(within|in|as soon|at the earliest)",
         1.5,
         negatable=False,
     ),
@@ -314,6 +433,7 @@ QUOTE_STARTS = [
     re.compile(r"^\s*_{8,}\s*$"),
     re.compile(r"^\s*(from|sent|von):\s.+@", re.IGNORECASE),
     re.compile(r"^\s*to the data protection officer", re.IGNORECASE),  # our own letter, pasted
+    re.compile(r"\bi am writing to exercise my rights under\b", re.IGNORECASE),  # ...mid-line
     re.compile(r"^\s*-{2,}\s*forwarded message", re.IGNORECASE),
 ]
 AUTO_SUBJECT = re.compile(
@@ -323,11 +443,19 @@ AUTO_SUBJECT = re.compile(
 DOCUMENTS = re.compile(
     r"\b(passport|driv\w* licen[cs]e|utility bill|bank statement|council tax|birth certificate|"
     r"(national )?(id|identity) card|proof of address|selfie|photo(graphic)? (id|identification)|"
-    r"government[- ]issued|(copy|scan|photo(graph)?|picture|image) of (your |an? )?(photo )?"
+    r"government[- ]issued|(carrier|phone|mobile|telephone)('s)? (bill|statement)|"
+    r"(copy|scan|photo(graph)?|picture|image) of (your |an? )?(photo )?"
     r"(id|identity|identification|documents?)\b)",
     re.IGNORECASE,
 )
 URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
+EMAIL_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", re.IGNORECASE)
+# "Please send your number with the country code": a follow-up can give it in +44 form.
+PHONE_FORMAT = re.compile(
+    r"\b(phone|mobile|telephone)?\s*number\b[\s\S]{0,120}?\b(country code|international format)"
+    r"|\b(country code|international format)\b[\s\S]{0,60}?\bnumber\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -338,6 +466,8 @@ class Classification:
     scores: dict[str, float] = field(default_factory=dict)
     urls: tuple[str, ...] = ()
     documents: bool = False  # it asks for ID documents (passport, licence, bill...)
+    phone_format: bool = False  # it asks for your phone number with its country code
+    addresses: tuple[str, ...] = ()  # email addresses in their own words (not the quoted letter)
 
     @property
     def label(self) -> str:
@@ -431,7 +561,11 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         confident = False  # only "unsubscribed" or "no more marketing": not an erasure
     quote = best.get(kind, (0.0, ""))[1]
     documents = DOCUMENTS.search(text) is not None
-    return Classification(kind, confident, _tidy(quote, words), scores, urls, documents)
+    phone_format = PHONE_FORMAT.search(text) is not None
+    addresses = tuple(dict.fromkeys(a.lower() for a in EMAIL_RE.findall(words)))
+    return Classification(
+        kind, confident, _tidy(quote, words), scores, urls, documents, phone_format, addresses
+    )
 
 
 def _decide(scores: dict[str, float], auto: bool) -> tuple[str, bool]:
@@ -444,6 +578,17 @@ def _decide(scores: dict[str, float], auto: bool) -> tuple[str, bool]:
         strong.discard(REFUSED)  # "unable to delete, as we hold nothing"
         strong.discard(INFO_REQUESTED)
     if ID_REQUESTED in strong:
+        strong.discard(INFO_REQUESTED)
+    if NO_DATA in strong:
+        strong.discard(CANT_IDENTIFY)  # "we searched and found nothing": that's the answer
+        strong.discard(PROCESSOR)  # "nothing as a controller; as a processor, ask the app"
+    if CANT_IDENTIFY in strong:
+        # "Without your advertising ID we're unable to act" isn't a refusal, a form or a request
+        # for your details: they can't find anyone by name and email.
+        strong -= {REFUSED, FORM_REQUIRED, INFO_REQUESTED}
+    if PROCESSOR in strong:
+        strong -= {REFUSED, INFO_REQUESTED}  # "we can't act: contact the controller"
+    if RELATIONSHIP in strong:
         strong.discard(INFO_REQUESTED)
     if EXTENDED in strong and REMOVED not in strong:
         strong.discard(ID_REQUESTED)  # rarely both; the extension is the news

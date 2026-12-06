@@ -12,6 +12,7 @@ from stealth.inbox import responses
 from stealth.registry import details
 from stealth.registry.details import FULL, NAME_EMAIL, WITH_PHONE
 from stealth.registry.loader import load_registry
+from stealth.templates.render import international
 from tests.helpers import email_broker
 
 NOON = datetime(2026, 1, 15, 12, tzinfo=UTC)
@@ -91,7 +92,9 @@ def test_each_letter_carries_only_its_companys_details(drafts, broker_id):
         assert f"Name: {name}" in text
     for address in person.emails:
         assert f"Email: {address}" in text
-    assert all((f"Phone: {p}" in text) == ("phone" in allowed) for p in person.phones)
+    phones = [international(p, person.country) for p in person.phones]
+    assert phones == ["+44 7700 900123"]  # in the form companies abroad can use
+    assert all((f"Phone: {p}" in text) == ("phone" in allowed) for p in phones)
     assert all((f"Address: {a}" in text) == ("address" in allowed) for a in person.addresses)
     assert ("Date of birth: 1990-01-01" in text) == ("date_of_birth" in allowed)
     assert KEEP_LINE in text  # every letter still asks them not to add what they don't hold
@@ -103,7 +106,7 @@ def test_the_preview_uses_the_same_rule(profile):
     report = engine.preview_requests(profile, {i: registry[i] for i in EXAMPLES})
     letters = {p.name.removesuffix("-request.eml"): p.read_text("utf-8") for p in report.written}
     assert set(letters) == set(EXAMPLES)
-    address, phone = profile.person().addresses[0], profile.person().phones[0]
+    address, phone = profile.person().addresses[0], "+44 7700 900123"
     for broker_id, allowed in EXAMPLES.items():
         assert (address in letters[broker_id]) == ("address" in allowed), broker_id
         assert (phone in letters[broker_id]) == ("phone" in allowed), broker_id
@@ -129,7 +132,7 @@ def test_later_letters_follow_the_same_rule(drafts):
     engine.send_requests(drafts, examples, transport, sleep=lambda _s: None, hold_for_approval=True)
     assert len(transport.sent) == 2
     person = drafts.person()
-    address, phone = person.addresses[0], person.phones[0]
+    address, phone = person.addresses[0], "+44 7700 900123"
     for broker_id, full in (("acxiom", False), ("harte-hanks", True)):
         case = find_case(drafts.conn, broker_id)
         assert case.status is Status.SENT

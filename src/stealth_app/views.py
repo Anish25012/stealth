@@ -336,6 +336,7 @@ SUGGESTED_OUTCOME = {
     classifier.ID_REQUESTED: "id_requested",
     classifier.INFO_REQUESTED: "id_requested",
     classifier.EXTENDED: "extended",
+    classifier.CANT_IDENTIFY: "no_data",
 }
 ADVICE = {
     classifier.REMOVED: "If that's right, save it below. Stealth still asks again later, because "
@@ -353,6 +354,14 @@ ADVICE = {
     "it, but it is often the quickest way. If you'd rather not, Stealth keeps the clock running "
     "on your email.",
     classifier.ACKNOWLEDGED: "Nothing to do: their time limit keeps running.",
+    classifier.CANT_IDENTIFY: "They only know people by a phone's advertising ID or a cookie, so "
+    "they can't find anything by your name and email. Stealth records that as held nothing. To "
+    "stop new tracking, see Turn off your phone's advertising ID under Protect yourself.",
+    classifier.PROCESSOR: "They say they only handle data for another company. If they named it, "
+    "Autopilot writes to that company after the usual four checks. If not, you can ask them who "
+    "it is.",
+    classifier.RELATIONSHIP: "On Autopilot, Stealth answers that you know of no relationship with "
+    "them, and asks them to search everything using your first letter's details.",
     classifier.AUTO_REPLY: "Nothing to do: it's an automatic message.",
 }
 

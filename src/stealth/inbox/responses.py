@@ -8,6 +8,8 @@ sent until the person has read the draft and pressed Send; sending restarts the 
 
 from __future__ import annotations
 
+import email
+import email.policy
 import json
 from dataclasses import dataclass, field
 from email.message import EmailMessage
@@ -27,7 +29,7 @@ from stealth.core.errors import ProfileError
 from stealth.inbox import classifier
 from stealth.mail.base import Transport, compose
 from stealth.profiles.store import Profile
-from stealth.templates.render import format_date, identity_context, render
+from stealth.templates.render import format_date, has_letter, identity_context, render
 
 ASKS = {classifier.ID_REQUESTED: "id", classifier.INFO_REQUESTED: "info"}
 
@@ -45,6 +47,8 @@ class Reading:
     scores: dict[str, float] = field(default_factory=dict)
     documents: bool = True  # unknown (stored before this was kept) counts as "asks for documents"
     proven: bool = False  # it provably answers our letter
+    phone_format: bool = False  # they asked for the phone number with its country code
+    addresses: tuple[str, ...] = ()  # email addresses in their own words
 
     @property
     def label(self) -> str:
@@ -71,6 +75,8 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         scores={str(k): float(v) for k, v in data.get("scores", {}).items()},
         documents=bool(data.get("documents", True)),
         proven=bool(data.get("proven", False)),
+        phone_format=bool(data.get("phone_format", False)),
+        addresses=tuple(str(a) for a in data.get("addresses", ())),
     )
 
 
@@ -151,4 +157,100 @@ def send_chase(profile: Profile, case: Case, transport: Transport, *, actor: str
         Status.SENT,
         actor=actor,
         reason=f"asked them to confirm the erasure, reply still due {case.deadline_on.isoformat()}",
+    )
+
+
+# Autopilot's other answers ------------------------------------------------------------------
+
+# The letter each kind of answer uses. None of them restarts the company's clock.
+FOLLOW_UP_LETTERS = {
+    "form": "form_reply",  # "use our form": an email request is valid, deadline unchanged
+    "relationship": "relationship",  # "how do you know us?": I don't; search everything
+    "phone": "phone_number",  # "send your number with its country code": here it is
+}
+
+
+def can_follow_up(profile: Profile, kind: str) -> bool:
+    """Whether this person's letters include this answer. Some are UK-only for now."""
+    return has_letter(jurisdiction_of(profile), FOLLOW_UP_LETTERS[kind])
+
+
+def phone_allowed(profile: Profile, case: Case) -> bool:
+    """The letter Stealth sent them already gave the phone number: only then does it answer
+    "send your number with the country code"."""
+    if not profile.person().phones or case.tier == "extended":
+        return False
+    row = profile.conn.execute(
+        "SELECT path FROM message WHERE case_id = ? AND direction = 'out' AND kind = 'request' "
+        "ORDER BY occurred_at DESC, id DESC LIMIT 1",
+        (case.id,),
+    ).fetchone()
+    if row is None:
+        return False
+    path = profile.folder / row["path"]
+    if not path.exists():
+        return False
+    letter = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
+    body = letter.get_body(preferencelist=("plain",))
+    if body is None:
+        return False
+    return any(line.startswith("Phone: ") for line in str(body.get_content()).splitlines())
+
+
+def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
+    person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
+    assert case.contact and case.last_request_on
+    details = details_for(profile, case)
+    if kind == "phone":
+        details = details | {"phone"}  # only reached when their first letter already had it
+    letter = render(
+        jurisdiction,
+        FOLLOW_UP_LETTERS[kind],
+        ref=case.ref,
+        request_date=format_date(case.last_request_on),
+        deadline=format_date(case.deadline_on) if case.deadline_on else "",
+        **identity_context(person, account, extended=case.tier == "extended", details=details),
+    )
+    message = compose(letter, account.address, case.contact)
+    reading = latest_reading(profile, case)
+    if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
+        message["In-Reply-To"] = reading.rfc_message_id
+        message["References"] = reading.rfc_message_id
+    return message
+
+
+def send_follow_up(
+    profile: Profile, case: Case, kind: str, transport: Transport, *, actor: str
+) -> Case:
+    """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
+    waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
+    if kind in ("form", "relationship") and (
+        case.status is not Status.REPLIED or not case.deadline_on
+    ):
+        raise ProfileError(f"{case.broker_name} has no reply to answer.")
+    if kind == "phone" and not phone_allowed(profile, case):
+        raise ProfileError(f"Stealth doesn't send your phone number to {case.broker_name}.")
+    message = follow_up_message(profile, case, kind)
+    _deliver(
+        profile,
+        case,
+        message,
+        kind if kind != "phone" else "response",
+        transport,
+        _account(profile),
+    )
+    if kind == "phone":
+        return case
+    assert case.deadline_on
+    what = (
+        "told them an email request is valid"
+        if kind == "form"
+        else "told them you know of no relationship, and asked them to search everything"
+    )
+    return transition(
+        profile.conn,
+        case,
+        Status.SENT,
+        actor=actor,
+        reason=f"{what}, reply still due {case.deadline_on.isoformat()}",
     )

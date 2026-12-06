@@ -143,6 +143,24 @@ def _never_a_real_confirmation_link(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(verify, "http_get", refuse)
 
 
+@pytest.fixture(autouse=True)
+def _never_a_real_company_website(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reads a real company's website; tests that look one up pass a fake `fetch`."""
+    from urllib.parse import urlsplit
+
+    from stealth.custom import policy_fetch
+
+    real = policy_fetch.http_get
+
+    def refuse(url: str) -> object:
+        # .test names never exist on the internet: tests that fake the network use them.
+        if (urlsplit(url).hostname or "").endswith(".test"):
+            return real(url)
+        raise AssertionError(f"a test tried to read a real website: {url}")
+
+    monkeypatch.setattr(policy_fetch, "http_get", refuse)
+
+
 @pytest.fixture
 def store(tmp_path: Path) -> ProfileStore:
     return ProfileStore(MemoryStore(), home=tmp_path / "home")

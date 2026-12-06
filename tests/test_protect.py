@@ -47,11 +47,19 @@ def test_the_checklist_covers_what_was_asked_for():
         "dark-web",
         "passwords",
         "phone-scams",
+        "advertising-id",
         "report-scams",
         "social-media",
     ]
     text = " ".join(" ".join((i.title, i.why, *i.steps)) for i in checklist.ITEMS)
-    for must in ("7726", "report@phishing.gov.uk", "0345 070 0707", "2-step verification"):
+    for must in (
+        "7726",
+        "report@phishing.gov.uk",
+        "0345 070 0707",
+        "2-step verification",
+        "Allow Apps to Request to Track",
+        "Delete advertising ID",
+    ):
         assert must in text
 
 
@@ -240,7 +248,7 @@ def test_the_hub_lists_every_step_with_its_links(client):
         for link in item.links:
             href = link.url.replace("&", "&amp;")
             assert f'href="{href}" target="_blank" rel="noopener noreferrer"' in page.text
-    assert "0/10" in page.text
+    assert f"0/{len(checklist.ITEMS)}" in page.text
     assert 'href="/protect" title="Protect yourself" aria-current="page"' in page.text
 
 
@@ -249,10 +257,10 @@ def test_marking_done_from_the_page(client, workspace):
     assert response.status_code == 303
     assert response.headers["location"] == "/protect#tps"
     page = client.get("/protect").text
-    assert "1/10" in page
+    assert f"1/{len(checklist.ITEMS)}" in page
     assert re.search(r'data-item="tps".*?Done', page, re.S)
     post(client, "/protect/social-media/mark", state="not_for_me")
-    assert "1/9" in client.get("/protect").text
+    assert f"1/{len(checklist.ITEMS) - 1}" in client.get("/protect").text
 
 
 def test_a_bad_state_or_item_is_refused_politely(client):

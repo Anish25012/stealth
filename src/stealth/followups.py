@@ -2,7 +2,7 @@
 
 Only on Autopilot, only for a reply that provably answers our letter (threaded, or quoting the
 case reference), and at most once per request round: if the company comes back again, the person
-decides. Three kinds:
+decides. The kinds:
 
 - **ID pushback** (`id`): they asked you to prove who you are, without naming documents. The reply
   is the Article 12(6) letter: an erasure from your own address rarely needs ID, and you don't
@@ -12,6 +12,17 @@ decides. Three kinds:
   minimum details the first letter used for that kind of company, and nothing more.
 - **Chase** (`chase`): they only confirmed an opt-out or unsubscribe, not an erasure. The reply
   asks them to confirm the full erasure. Their original deadline doesn't move.
+- **Form** (`form`): they pointed to a web form or privacy portal. The reply says an email request
+  is valid and asks them to act on it; the deadline doesn't move. Not for people-search sites,
+  whose removal forms the person fills in, as with 192.com.
+- **Relationship** (`relationship`): they asked how the person knows them. The reply says there's
+  no relationship the person knows of, and asks them to search everything, data from partners
+  included, using the first letter's details. The deadline doesn't move.
+- **Phone** (`phone`): they asked for the phone number with its country code. The reply gives it
+  in international form, and only where the first letter already carried the phone number.
+
+The form, relationship and phone answers are UK letters for now; elsewhere these replies go to
+the person.
 
 Nothing here ever sends an ID document, or any detail the person hasn't given Stealth.
 """
@@ -23,7 +34,7 @@ from dataclasses import dataclass
 
 from stealth import autopilot
 from stealth.cases.engine import jurisdiction_of
-from stealth.cases.state import Case, Status, all_cases
+from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
 from stealth.db import events
@@ -36,14 +47,19 @@ REASONS = {
     "id": "they asked you to prove who you are; Stealth explained why that isn't needed",
     "info": "they asked for more details; Stealth sent the ones your first letter used",
     "chase": "they only confirmed an opt-out; Stealth asked them to confirm the erasure",
+    "form": "they pointed to a web form; Stealth told them an email request is valid",
+    "relationship": "they asked how you know them; Stealth said you don't, and to search it all",
+    "phone": "they asked for your number with its country code; Stealth sent it",
 }
+NEW_KINDS = ("form", "relationship", "phone")
+PEOPLE_SEARCH = "people-search"
 VAGUE_ONLY = {classifier.REMOVED, classifier.ACKNOWLEDGED, classifier.AUTO_REPLY}
 
 
 @dataclass(frozen=True)
 class FollowUp:
     case: Case
-    kind: str  # id, info or chase
+    kind: str  # id, info, chase, form, relationship or phone
     reading: Reading
 
 
@@ -57,14 +73,18 @@ def vague(reading: Reading) -> bool:
     )
 
 
-def _already(profile: Profile, case: Case) -> bool:
-    """Autopilot has followed up once this round: a second time is the person's call."""
+def _already(profile: Profile, case: Case, kind: str) -> bool:
+    """Autopilot has followed up once this round: a second time is the person's call.
+
+    Giving the phone number counts on its own: it answers a different question.
+    """
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
         if (
             event["type"] == autopilot.EVENT
             and payload.get("what") in ("response", "chase")
             and payload.get("round") == case.round
+            and (payload.get("asked") != "phone") == (kind != "phone")
         ):
             return True
     return False
@@ -77,9 +97,25 @@ def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
         return None
     if reading.kind == classifier.INFO_REQUESTED and reading.confident:
         return "info"
-    if vague(reading) and not today_overdue:
-        return "chase"  # once the deadline has passed, a person reads it before any complaint
+    if today_overdue:
+        return None  # once the deadline has passed, a person reads it before any complaint
+    if vague(reading):
+        return "chase"
+    if reading.kind == classifier.FORM_REQUIRED and case.category != PEOPLE_SEARCH:
+        return "form"
+    if reading.kind == classifier.RELATIONSHIP and reading.confident:
+        return "relationship"
     return None
+
+
+def _phone(profile: Profile, case: Case, reading: Reading) -> bool:
+    """They asked for the number with its country code, and named no document to go with it."""
+    return (
+        reading.phone_format
+        and not reading.documents
+        and case.status in (Status.REPLIED, Status.NO_DATA, Status.REMOVED, Status.SENT)
+        and responses.phone_allowed(profile, case)
+    )
 
 
 def due(profile: Profile) -> list[FollowUp]:
@@ -96,8 +132,16 @@ def due(profile: Profile) -> list[FollowUp]:
             continue
         overdue = case.deadline_on is not None and today > case.deadline_on
         kind = _kind(case, reading, overdue)
-        if kind and not _already(profile, case):
+        if kind in NEW_KINDS and not responses.can_follow_up(profile, kind):
+            kind = None
+        if kind and not _already(profile, case, kind):
             found.append(FollowUp(case, kind, reading))
+        if (
+            _phone(profile, case, reading)
+            and responses.can_follow_up(profile, "phone")
+            and not _already(profile, case, "phone")
+        ):
+            found.append(FollowUp(case, "phone", reading))
     return found
 
 
@@ -114,6 +158,11 @@ def send_due(
         try:
             if item.kind == "chase":
                 case = responses.send_chase(profile, item.case, transport, actor=autopilot.ACTOR)
+            elif item.kind in NEW_KINDS:
+                current = get_case(profile.conn, item.case.id)  # a phone answer may follow another
+                case = responses.send_follow_up(
+                    profile, current, item.kind, transport, actor=autopilot.ACTOR
+                )
             else:
                 case = responses.send_response(profile, item.case, transport, actor=autopilot.ACTOR)
         except StealthError:

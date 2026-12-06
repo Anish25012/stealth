@@ -888,6 +888,39 @@ def _print_rebuild(report: rebuild_mod.Report, *, live: bool) -> None:
         typer.secho(f"  Didn't fit the history, left out: {step}", fg=typer.colors.YELLOW)
 
 
+@app.command("reread")
+@guarded
+def reread_command(
+    live: Annotated[bool, typer.Option("--live", help="Save the changes.")] = False,
+    profile_id: ProfileOption = None,
+) -> None:
+    """Read the replies waiting for you again, with Stealth's newer rules. Sends nothing.
+
+    Without --live, it only lists what would change.
+    """
+    from stealth.inbox import reread as reread_mod
+
+    with _profile(profile_id) as profile:
+        report = reread_mod.reread(profile, live=live)
+    typer.echo(f"Read again: {report.read} replies.")
+    if not report.changes:
+        typer.echo("Nothing would change." if not live else "Nothing changed.")
+        return
+    moves: dict[tuple[str, str], int] = {}
+    for change in report.changes:
+        key = (change.before.value, change.after.value)
+        moves[key] = moves.get(key, 0) + 1
+    for (before, after), count in sorted(moves.items()):
+        typer.echo(f"  {before} -> {after}: {count}")
+    for change in report.changes:
+        typer.echo(
+            f"  {change.case.broker_name}: {change.before.value} -> {change.after.value} "
+            f"({change.reading})"
+        )
+    if not live:
+        typer.echo("Nothing was changed. Add --live to save these.")
+
+
 @app.command("rebuild")
 @guarded
 def rebuild_command(live: LiveOption = False, profile_id: ProfileOption = None) -> None:

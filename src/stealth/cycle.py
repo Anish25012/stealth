@@ -12,7 +12,7 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
-from stealth import autopilot, followups
+from stealth import addresses, autopilot, followups
 from stealth.cases import engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
@@ -34,6 +34,7 @@ class CycleReport:
     autopilot_sent: list[str] = field(default_factory=list)  # requests Autopilot sent
     followups: list[str] = field(default_factory=list)  # Autopilot answered or chased them
     followups_failed: list[str] = field(default_factory=list)
+    addresses: addresses.Report = field(default_factory=addresses.Report)
     ico_ready: list[str] = field(default_factory=list)
     needs_you: list[str] = field(default_factory=list)
     resends: list[str] = field(default_factory=list)
@@ -94,7 +95,13 @@ def _retry_if_contact_fixed(
 ) -> None:
     """A registry update may have replaced a dead address, which is how fixes reach everyone."""
     broker = brokers.get(case.broker_id)
-    if broker and broker.email and broker.email.lower() != (case.contact or "").lower():
+    if (
+        broker
+        and broker.email
+        and broker.email.lower() != (case.contact or "").lower()
+        # Not back to an address that already bounced (after Autopilot found a new one).
+        and broker.email.lower() not in addresses.bounced_before(profile, case)
+    ):
         transition(
             profile.conn,
             case,
@@ -148,14 +155,21 @@ def run_cycle(
     *,
     sleep: Sleep = time.sleep,
     hold_for_approval: bool = False,
+    lookups: addresses.Lookups | None = None,
 ) -> CycleReport:
-    """A live cycle. See `engine.send_requests` for what `hold_for_approval` changes."""
+    """A live cycle. See `engine.send_requests` for what `hold_for_approval` changes.
+
+    With `lookups` (the desktop app), Autopilot also finds new addresses by itself: see
+    `addresses`. Without them, bounces and named controllers wait for the person.
+    """
     report = CycleReport()
     brokers = custom.with_custom(profile, brokers)
     on_autopilot = autopilot.is_on(profile.settings())
     report.inbox = process_inbox(profile, mailbox, brokers, follow_links=on_autopilot)
     if on_autopilot:
         report.followups, report.followups_failed = followups.send_due(profile, transport, sleep)
+        if lookups is not None:
+            report.addresses = addresses.run(profile, brokers, lookups)
     _update_states(profile, brokers, report, hold=hold_for_approval)
     _send_complaints(profile, transport, sleep, report)
     approved = _autopilot_batch(profile, brokers) if hold_for_approval else []

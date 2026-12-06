@@ -81,7 +81,18 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   says confirmed, no CAPTCHA); anything else goes to Needs you. Follow-ups (`followups.py`),
   once per round and only for proven replies: Article 12(6) pushback on ID requests that name no
   documents, the first letter's details on "more details", a chase on opt-out-only answers
-  (deadline unchanged). `autopilot_from` holds first letters and repeats until a date.
+  (deadline unchanged); and, in UK letters only, "an email request is valid" to a pointer at a
+  web form (not people-search sites), "I know of no relationship; search everything" to "how
+  do you know us?" (both deadline unchanged), and the phone number in +44 form when they ask
+  for the country code and the first letter already had it. Complaints go only for real
+  refusals: "we can only find people by a device ID" (`classifier.CANT_IDENTIFY`) is held
+  nothing (Article 11), never a complaint. Phone numbers in letters are always international
+  (`render.international`). Bounces (`addresses.py`): Autopilot reads the company's own site
+  once per bounced address and writes again only to an address passing the four checks below;
+  a "we're a processor" reply that names exactly one other company's address gets that company
+  written to as a company the person added (same checks, name and email only), and the first
+  case is held nothing. `stealth reread [--live]` re-reads stored replies with newer rules.
+  `autopilot_from` holds first letters and repeats until a date.
   Companies the person adds (`custom/autosend.py`, issue #11) are written to straight away only if
   all four checks pass (own privacy/contact page; the company's or a known parent's domain; a
   privacy contact; not on PhishTank/OpenPhish, checked locally), with name and email only
@@ -115,8 +126,9 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   tracking, recovery playbook, find my old accounts), and Autopilot (PRs #17 to #20).
   Backups to Google Drive and Rebuild from Gmail came in v0.3.2; v0.3.3 adds `stealth recovery
   rotate`, waiting out Gmail's rate limit, one case per company in a rebuild, and
-  `forms --done --on`. v0.3.1 to v0.3.3 are draft releases (not published); older drafts were
-  deleted, their git tags kept.
+  `forms --done --on`; v0.3.4 teaches Autopilot more reply types (above), new addresses after
+  bounces, and the advertising-ID checklist step. v0.3.1 to v0.3.4 are draft releases (not
+  published); older drafts were deleted, their git tags kept.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
   Branding page, publish the app (no verification), sign in again, then publish a release.
