@@ -11,7 +11,7 @@ import logging
 import secrets as pysecrets
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
@@ -289,16 +289,24 @@ def open_cases(profile: Profile, brokers: dict[str, Broker], *, hold: bool = Tru
     return forms
 
 
-def mark_sent(profile: Profile, case: Case, jurisdiction: Jurisdiction, *, actor: str) -> Case:
-    """Start the clock on a request that has just gone out."""
-    today = clock.local_date(jurisdiction.tz)
+def mark_sent(
+    profile: Profile,
+    case: Case,
+    jurisdiction: Jurisdiction,
+    *,
+    actor: str,
+    on: date | None = None,
+) -> Case:
+    """Start the clock on a request that has just gone out, or went out `on` an earlier day."""
+    today = on or clock.local_date(jurisdiction.tz)
     deadline = deadlines.response_deadline(today, jurisdiction)
+    sent = f"request sent on {today.isoformat()}" if on else "request sent"
     return transition(
         profile.conn,
         case,
         Status.SENT,
         actor=actor,
-        reason=f"request sent, reply due {deadline.isoformat()}",
+        reason=f"{sent}, reply due {deadline.isoformat()}",
         round=case.round + 1,
         relevant_time=today,
         deadline_on=deadline,
@@ -526,12 +534,21 @@ def _clock_restarted(
     )
 
 
-def form_done(profile: Profile, broker: str) -> Case:
-    """The person submitted a broker's web form, so its legal clock starts now."""
+def form_done(profile: Profile, broker: str, on: date | None = None) -> Case:
+    """The person submitted a broker's web form, so its legal clock starts: today, or `on` the
+    day they sent it, if they're recording it later."""
     case = find_case(profile.conn, broker)
     if case.status is not Status.AWAITING_FORM:
         raise ProfileError(f"{case.broker_name} isn't waiting for a web form.")
-    return mark_sent(profile, case, jurisdiction_of(profile), actor="you")
+    jurisdiction = jurisdiction_of(profile)
+    today = clock.local_date(jurisdiction.tz)
+    if on is not None and on > today:
+        raise ProfileError("That date is in the future.", hint="Use the day you sent the form.")
+    if on is not None and on < today - timedelta(days=366):
+        raise ProfileError(
+            "That's more than a year ago.", hint="Check the date, or send the form again."
+        )
+    return mark_sent(profile, case, jurisdiction, actor="you", on=None if on == today else on)
 
 
 def add_note(profile: Profile, case: Case, note: str) -> None:

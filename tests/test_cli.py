@@ -563,3 +563,37 @@ def test_recovery_rotate_shows_a_new_code_and_the_old_one_stops_working(ready):
     with pytest.raises(DatabaseKeyError):
         keys.unwrap_text("AAAAA-AAAAA-AAAAA-AAAAA-AAAAA", old)
     assert run("status").exit_code == 0  # still opens
+
+
+def test_a_form_sent_earlier_can_be_recorded_with_its_real_date(ready):
+    from datetime import UTC, date, datetime
+
+    from stealth.cases.state import Status, find_case
+    from stealth.core import clock
+
+    clock.set_time(datetime(2026, 12, 6, 10, tzinfo=UTC))
+    result = run("forms", "--done", "192-com", "--on", "2026-11-24", "--note", "Form confirmed")
+    assert result.exit_code == 0, result.output
+    assert "reply due 2026-12-24" in result.output  # one month from the day it was sent
+    with main._store().open() as profile:
+        case = find_case(profile.conn, "192-com")
+        reasons = [
+            r[0]
+            for r in profile.conn.execute(
+                "SELECT json_extract(payload, '$.reason') FROM event WHERE type = 'status_changed'"
+            )
+        ]
+    assert case.status is Status.SENT
+    assert case.last_request_on == date(2026, 11, 24)
+    assert "request sent on 2026-11-24, reply due 2026-12-24" in reasons
+
+
+def test_a_form_date_must_be_real_and_go_with_done(ready):
+    from datetime import UTC, datetime
+
+    from stealth.core import clock
+
+    clock.set_time(datetime(2026, 12, 6, 10, tzinfo=UTC))
+    assert "in the future" in run("forms", "--done", "192-com", "--on", "2026-12-07").output
+    assert "goes with --done" in run("forms", "--on", "2026-11-24").output
+    assert "isn't a date" in run("forms", "--done", "192-com", "--on", "24 Nov").output

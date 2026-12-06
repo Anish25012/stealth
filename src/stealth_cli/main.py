@@ -672,10 +672,17 @@ def _print_complaints_waiting(cases: list[Case]) -> None:
 @guarded
 def forms(
     done: Annotated[str | None, typer.Option(help="Broker id whose form you've sent.")] = None,
+    on: Annotated[
+        str | None,
+        typer.Option(help="With --done: the day you sent it (YYYY-MM-DD), if not today."),
+    ] = None,
     note: NoteOption = "",
     profile_id: ProfileOption = None,
 ) -> None:
     """List companies that need a web form, and record when you've done one."""
+    sent_on = date.fromisoformat(_iso_date(on)) if on else None
+    if sent_on and not done:
+        raise StealthError("--on goes with --done, to say when you sent that company's form.")
     brokers = _brokers()
     with _profile(profile_id) as profile:
         if done:
@@ -685,7 +692,7 @@ def forms(
                 if narrowed[done].method != "form":
                     raise StealthError(f"{narrowed[done].name} is written to by email, not a form.")
                 engine.open_cases(profile, narrowed)  # this company only; sends nothing
-            case = engine.form_done(profile, done)
+            case = engine.form_done(profile, done, on=sent_on)
             engine.add_note(profile, case, note)
             typer.echo(f"{case.broker_name}: clock started, reply due {case.deadline_on}.")
             return
