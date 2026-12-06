@@ -336,6 +336,138 @@ REPLIES = [
         False,
     ),
     ("empty", "Re: Erasure", "", c.UNKNOWN, False),
+    # Can only find people by a device ID: not a refusal, and nothing tied to a name or email
+    (
+        "ad_id_needed",
+        "Re: Erasure request",
+        "Hello,\n\nWe do not hold traditional information such as your name or email address. "
+        "To act on your request we need your mobile advertising identifier (IDFA or AAID). In the "
+        "absence of such identifiers, we are unable to action your request.",
+        c.CANT_IDENTIFY,
+        True,
+    ),
+    (
+        "ad_id_systems",
+        "Your privacy request",
+        "We are unable to fulfil your request due to a lack of information needed to authenticate "
+        "it. We do not generally maintain information such as your first and last name. Our "
+        "systems operate on digital identifiers and therefore do not recognise you.",
+        c.CANT_IDENTIFY,
+        True,
+    ),
+    (
+        "ad_id_via_form",
+        "Re: Request",
+        "Please resubmit your request with the Mobile Advertising ID of your device via the "
+        "privacy request form on our website.",
+        c.CANT_IDENTIFY,
+        True,
+    ),
+    # Searched and found nothing, said in more ways
+    (
+        "did_not_find",
+        "Re: Your request",
+        "We conducted a database search for the email address you provided and did not find any "
+        "records. We have added the address to our global opt-out list.",
+        c.NO_DATA,
+        True,
+    ),
+    (
+        "not_stored_in_database",
+        "Re: Erasure request",
+        "We have checked that your addresses are not stored in our database. We have nevertheless "
+        "added them to our suppression list.",
+        c.NO_DATA,
+        True,
+    ),
+    (
+        "unable_to_identify_in_records",
+        "Re: Erasure request",
+        "We have reviewed these systems and were unable to identify your email address in our "
+        "records. Separately, as a service provider / processor we handle data for app developers: "
+        "please contact the app developer directly.",
+        c.NO_DATA,
+        True,
+    ),
+    (
+        "unable_to_identify_without_more",
+        "Re: Erasure request",
+        "We are unable to identify you without your account number. Please provide more details.",
+        c.INFO_REQUESTED,
+        True,
+    ),
+    # Another company controls the data
+    (
+        "processor_named",
+        "Re: Erasure request",
+        "We act as a data processor on behalf of our clients. Please contact the controller, "
+        "Example Retail Ltd, at privacy@example-retail.test, who decides how your data is used.",
+        c.PROCESSOR,
+        True,
+    ),
+    # How do you know us?
+    (
+        "relationship_question",
+        "Re: Privacy request",
+        "We would be happy to help. The first step is to understand what relationship you have "
+        "with us. Are you: A) a former or current employee B) a business client C) someone who "
+        "uses a mobile app with our ads? Please reply and tell us which applies.",
+        c.RELATIONSHIP,
+        True,
+    ),
+    # Acknowledged, in two more shapes
+    (
+        "acknowledge_and_process",
+        "Re: Erasure request",
+        "Thank you for contacting us. We are contacting you to acknowledge your request and will "
+        "process it using the information you provided.",
+        c.ACKNOWLEDGED,
+        True,
+    ),
+    (
+        "ticket_with_our_letter_pasted",
+        "Ticket received",
+        "Hello! We have received your request. Your ticket number is: 48213. They will get in "
+        "touch with you at the earliest.\nTicket Description - To the Data Protection Officer, I "
+        "am writing to exercise my rights under the UK GDPR. Please erase all personal data and I "
+        "object to processing for direct marketing.",
+        c.ACKNOWLEDGED,
+        True,
+    ),
+    # Pointers to a form or opt-out page
+    (
+        "consumer_portal",
+        "Re: Privacy",
+        "We kindly ask that you visit our Consumer Privacy Request Portal and select the option "
+        "you want.",
+        c.FORM_REQUIRED,
+        True,
+    ),
+    (
+        "opt_out_page_button",
+        "Re: Your data",
+        "If you would like to opt out, you can easily do so by visiting this page and clicking the "
+        "purple opt-out button.",
+        c.FORM_REQUIRED,
+        True,
+    ),
+    (
+        "removal_by_online_form",
+        "Re: Remove my details",
+        "Dear Sir or Madam, you can request the removal and permanent suppression of your details "
+        "by completing this online form.",
+        c.FORM_REQUIRED,
+        True,
+    ),
+    # Proof the phone number is yours, with a document: the person's call
+    (
+        "phone_bill",
+        "Re: Request",
+        "To process your request, we need to verify that you own the phone number you provided. "
+        "Please send it with the country code, along with a redacted carrier's bill.",
+        c.ID_REQUESTED,
+        True,
+    ),
 ]
 
 
@@ -376,3 +508,25 @@ def test_auto_reply_headers_count():
 def test_quoted_text_is_ignored():
     assert "verify my identity" not in c.own_words("Fine.\n" + OUR_LETTER)
     assert c.own_words("Ok\n-----Original Message-----\nFrom: x@y\nerase") == "Ok"
+
+
+def test_a_reply_asking_for_the_phone_number_with_its_country_code_is_flagged():
+    result = c.classify(
+        "Re: Erasure request",
+        "Your addresses are not stored in our database. We could not process the phone number "
+        "because it does not include a country code. Please reply with the number in "
+        "international format.",
+    )
+    assert (result.kind, result.confident) == (c.NO_DATA, True)
+    assert result.phone_format and not result.documents
+
+
+def test_a_phone_bill_counts_as_a_document():
+    result = c.classify("Re", "Please send a redacted carrier's bill confirming the number.")
+    assert result.documents
+
+
+def test_addresses_in_their_own_words_are_kept_but_not_ours_quoted():
+    body = "Please contact privacy@example-retail.test.\n\n" + OUR_LETTER
+    result = c.classify("Re", body)
+    assert result.addresses == ("privacy@example-retail.test",)

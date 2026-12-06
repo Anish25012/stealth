@@ -12,9 +12,15 @@ accounts they haven't marked Delete, replies Stealth can't read with confidence,
 (the ICO only takes them through its own website), and letters to optional (extended) companies.
 
 It answers or chases a company once per request (see `followups`): polite pushback on an ID
-request that names no documents, the first letter's details when asked for more, and a chase when
-a reply only confirms an opt-out. A start date (`autopilot_from`) holds first letters and repeats
-until that day; everything else carries on.
+request that names no documents, the first letter's details when asked for more, a chase when a
+reply only confirms an opt-out, "an email request is valid" when they point to a web form, an
+answer to "how do you know us?", and the phone number in international form when they ask for
+the country code. A reply saying they can only find people by a device ID is held nothing, not a
+refusal, so no complaint goes. When a letter bounces, or a reply names the company that really
+controls the data, it finds the address on that company's own website (see `addresses`).
+
+A start date (`autopilot_from`) holds first letters and repeats until that day; everything else
+carries on.
 
 It also opens a company's "click to confirm your request" link, under the strict rules in
 `inbox.verify`.
@@ -46,6 +52,7 @@ WHAT = {
     "chase": "Chased a vague answer",
     "verify": "Confirmation link opened",
     "custom": "Letter to a company you added",
+    "readdress": "Wrote again to a new address",
 }
 
 

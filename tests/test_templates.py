@@ -7,7 +7,7 @@ from stealth.core.errors import TemplateRenderError
 from stealth.core.jurisdictions import UK
 from stealth.profiles.models import MailAccount, Person
 from stealth.registry.details import FULL
-from stealth.templates.render import format_date, identity_context, render
+from stealth.templates.render import format_date, identity_context, international, render
 
 ACCOUNT = MailAccount("smtp", "test.person@example.org")
 
@@ -55,8 +55,26 @@ def test_erasure_letter_contains_every_required_clause(person, phrase):
 
 def test_letter_lists_all_the_persons_details(person):
     text = body(letter(person))
-    for value in [*person.names, *person.emails, *person.addresses, *person.phones]:
+    for value in [*person.names, *person.emails, *person.addresses]:
         assert value in text
+    assert "Phone: +44 7700 900123" in text  # international form, so companies abroad can use it
+
+
+@pytest.mark.parametrize(
+    ("typed", "country", "expected"),
+    [
+        ("07700 900123", "GB", "+44 7700 900123"),
+        ("+44 7700 900123", "GB", "+44 7700 900123"),
+        ("0044 7700 900123", "GB", "+44 7700 900123"),
+        ("+1 202 555 0143", "GB", "+1 202 555 0143"),  # someone else's code is kept
+        ("085 123 4567", "IE", "+353 85 123 4567"),
+        ("202 555 0143", "US", "+1 202 555 0143"),
+        ("7700 900123", "GB", "7700 900123"),  # can't place it: left as typed
+        ("07700 900123", "ZZ", "07700 900123"),
+    ],
+)
+def test_phone_numbers_go_out_in_international_form(typed, country, expected):
+    assert international(typed, country) == expected
 
 
 def test_subject_carries_the_reference(person):

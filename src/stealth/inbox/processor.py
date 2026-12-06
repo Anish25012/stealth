@@ -53,7 +53,15 @@ ACTS_ON = (
     classifier.ID_REQUESTED,
     classifier.EXTENDED,
     classifier.REFUSED,
+    classifier.CANT_IDENTIFY,
 )
+# A reply kind, and the outcome it records. "Can only find people by a device ID" is recorded as
+# held nothing: they can't tie anything to the name and email the letter gave (Article 11).
+OUTCOME_OF = {classifier.CANT_IDENTIFY: "no_data"}
+
+
+def outcome_of(kind: str) -> str:
+    return OUTCOME_OF.get(kind, kind)
 
 
 @dataclass
@@ -285,7 +293,11 @@ def _act_on(
         return
     if proven and reading.confident and reading.kind in ACTS_ON and _can_apply(case, reading):
         apply_outcome(
-            profile, case, reading.kind, actor="stealth", reason=f"reply read: {reading.label}"
+            profile,
+            case,
+            outcome_of(reading.kind),
+            actor="stealth",
+            reason=f"reply read: {reading.label}",
         )
         report.resolved.append((case.broker_name, reading.label))
         return
@@ -295,7 +307,7 @@ def _act_on(
 
 
 def _can_apply(case: Case, reading: Classification) -> bool:
-    target = OUTCOMES[reading.kind]
+    target = OUTCOMES[outcome_of(reading.kind)]
     if target is Status.EXTENDED and case.relevant_time is None:
         return False
     if target is Status.REFUSED and case.complaint_on:
@@ -337,5 +349,7 @@ def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
         "urls": list(reading.urls),
         "scores": reading.scores,
         "documents": reading.documents,
+        "phone_format": reading.phone_format,
+        "addresses": list(reading.addresses),
         "proven": proven,
     }

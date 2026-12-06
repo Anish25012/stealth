@@ -23,8 +23,9 @@ from stealth.core import clock
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.paths import app_home, remove_folder
 from stealth.core.secrets import KeyringStore, MemoryStore
+from stealth.custom import policy_fetch
 from stealth.custom.blocklist import Blocklist, FeedBlocklist, FixedBlocklist
-from stealth.custom.policy_fetch import Page, http_get
+from stealth.custom.policy_fetch import Page
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.devmail.sites import LocalPeopleSearch, demo_fetch
 from stealth.mail.base import Mailbox, Transport
@@ -112,7 +113,7 @@ class RealWorkspace:
         time.sleep(seconds)
 
     def fetch(self, url: str) -> Page:
-        return http_get(url)
+        return policy_fetch.http_get(url)  # looked up here, so tests can refuse it
 
     def search_window(self) -> SearchWindow:
         if self._window is None:

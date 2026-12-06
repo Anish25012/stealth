@@ -1,0 +1,17 @@
+Subject: Re: Erasure request [Ref {{ ref }}]
+
+To the Data Protection Officer,
+
+Thank you for your reply about my request of {{ request_date }}, reference {{ ref }}.
+
+{% include "_shared/on_behalf.j2" %}You asked for my phone number in international format, with the country code. Here it is:
+
+{% for phone in phones %}Phone: {{ phone }}
+{% endfor %}
+Please erase any personal data linked to {% if phones|length > 1 %}these numbers{% else %}this number{% endif %} as my request asked, and confirm when you have done so.
+
+Please reply to this email address, quoting reference {{ ref }}.
+
+Yours faithfully,
+
+{{ sign_off }}

@@ -27,6 +27,7 @@ OFFICIAL_HOSTS = frozenset(
         "uk.norton.com",  # Norton
         "www.ncsc.gov.uk",  # National Cyber Security Centre
         "support.apple.com",  # Apple help pages
+        "www.apple.com",  # Apple: Apple Advertising & Privacy
     }
 )
 
@@ -277,6 +278,50 @@ ITEMS: tuple[Item, ...] = (
                 "Google: caller ID and spam protection",
                 "https://support.google.com/phoneapp/answer/3459196?hl=en-GB",
                 _SELF,
+            ),
+        ),
+        recheck_days=365,
+        recheck_text="Check once a year, and when you get a new phone.",
+    ),
+    Item(
+        id="advertising-id",
+        title="Turn off your phone's advertising ID",
+        why=(
+            "Your phone gives apps an advertising ID, so ad companies can link what you do across "
+            "apps. Some of them told Stealth they can only find your data by that ID. Turning it "
+            "off, or deleting it, stops new tracking without giving the ID to anyone."
+        ),
+        steps=(
+            "iPhone: go to Settings, then Privacy & Security, then Tracking, and turn off Allow "
+            "Apps to Request to Track. Apps that ask are then treated as if you'd said no. On "
+            "the same screen you can also stop the apps you allowed before.",
+            "iPhone: you can also go to Settings, then Privacy & Security, then Apple Advertising, "
+            "and turn off Personalised Ads.",
+            "Android: open Settings, tap Privacy, then Ads, then Delete advertising ID, and "
+            "confirm. Apps then get a string of zeros instead of an ID. If your phone doesn't "
+            "show that, open Settings, then Google, then All services, and tap Ads.",
+            "Reset or delete it again on any new phone.",
+        ),
+        links=(
+            Link(
+                "Apple: if an app would like to track your activity",
+                "https://support.apple.com/en-gb/102420",
+                "Apple's own site, checked 6 December 2026",
+            ),
+            Link(
+                "Apple Advertising & Privacy",
+                "https://www.apple.com/uk/legal/privacy/data/en/apple-advertising",
+                "Apple's own site, checked 6 December 2026",
+            ),
+            Link(
+                "Google: reset or delete your advertising ID",
+                "https://support.google.com/googleplay/android-developer/answer/6048248?hl=en-GB",
+                "Google's own help, checked 6 December 2026",
+            ),
+            Link(
+                "Google: how personalised ads work on Android",
+                "https://support.google.com/My-Ad-Center-Help/answer/12155656?hl=en-GB",
+                "Google's own help, checked 6 December 2026",
             ),
         ),
         recheck_days=365,
