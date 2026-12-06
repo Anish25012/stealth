@@ -96,12 +96,16 @@ class Matcher:
         self.cases = all_cases(profile.conn)
         self.by_ref = {c.ref: c for c in self.cases}
         self.by_id = {c.id: c for c in self.cases}
-        self.sent_ids = {
-            r["rfc_message_id"]: r["case_id"]
-            for r in profile.conn.execute(
-                "SELECT rfc_message_id, case_id FROM message WHERE direction = 'out'"
-            )
-        }
+        self.sent_ids = {}
+        for row in profile.conn.execute(
+            "SELECT rfc_message_id, case_id, subject FROM message WHERE direction = 'out'"
+        ):
+            self.sent_ids[row["rfc_message_id"]] = row["case_id"]
+            # A letter on file under an older reference (a rebuilt profile that had two) still
+            # belongs to this case, so a reply quoting it does too.
+            older = REF_RE.search(row["subject"] or "")
+            if older and older.group() not in self.by_ref and row["case_id"] in self.by_id:
+                self.by_ref[older.group()] = self.by_id[row["case_id"]]
         self.domains: dict[int, set[str]] = {}
         for case in self.cases:
             names = {case.broker_domain.lower()}

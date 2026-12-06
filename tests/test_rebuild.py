@@ -267,3 +267,69 @@ def test_mail_from_a_company_before_the_first_letter_is_ignored(profile):
     assert find_case(profile.conn, "acme").status is Status.SENT
     incoming = profile.conn.execute("SELECT count(*) FROM message WHERE direction = 'in'")
     assert incoming.fetchone()[0] == 0
+
+
+def test_two_first_letters_to_one_company_make_one_case_with_the_later_deadline(profile):
+    # The old profile was set up twice, so the company got a second first letter, new reference.
+    gmail = FakeGmail(
+        [
+            letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 11, 8)),
+            letter("privacy@acme.example", "STL-0000BBBB", _at(2026, 11, 24)),
+        ],
+        # They answer quoting the first reference, not threaded: it's still proven.
+        [
+            IncomingMail(
+                _mail(
+                    "dpo@acme.example",
+                    OWN,
+                    "Your request STL-0000AAAA",
+                    _at(2026, 11, 30),
+                    "We do not hold any personal data about you.",
+                    msgid="<r-quoted@co>",
+                )
+            )
+        ],
+    )
+    report = rebuild.rebuild(profile, gmail, BROKERS)
+    assert report.already == [] and report.skipped_steps == []
+    [case] = all_cases(profile.conn)
+    assert case.ref == "STL-0000BBBB"  # the reference the company saw last
+    assert case.status is Status.NO_DATA  # the quoted older reference proved the reply
+    assert case.last_request_on == date(2026, 11, 24)
+    [outcome] = report.cases
+    assert outcome.requests == 2
+
+
+def test_a_second_first_letter_while_waiting_moves_the_deadline_later(profile):
+    gmail = FakeGmail(
+        [
+            letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 11, 8)),
+            letter("privacy@acme.example", "STL-0000BBBB", _at(2026, 11, 24)),
+        ]
+    )
+    rebuild.rebuild(profile, gmail, BROKERS)
+    case = find_case(profile.conn, "acme")
+    assert case.status is Status.SENT
+    assert case.deadline_on == date(2026, 12, 24)  # from the newer letter: never complain early
+    assert case.round == 1  # the same request, asked twice
+
+
+def test_a_second_first_letter_after_a_no_data_reply_is_a_new_round(profile):
+    gmail = FakeGmail(
+        [
+            letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 11, 8)),
+            letter("privacy@acme.example", "STL-0000BBBB", _at(2026, 11, 24)),
+        ],
+        [
+            reply(
+                "dpo@acme.example",
+                "STL-0000AAAA",
+                _at(2026, 11, 10),
+                "We do not hold any personal data about you.",
+            )
+        ],
+    )
+    rebuild.rebuild(profile, gmail, BROKERS)
+    case = find_case(profile.conn, "acme")
+    assert case.status is Status.SENT and case.round == 2
+    assert case.deadline_on == date(2026, 12, 24)
