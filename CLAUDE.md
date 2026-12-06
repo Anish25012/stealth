@@ -113,8 +113,10 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 
 - Phases 1, 2 and 3 are done (Phase 3: breach monitoring, credit report reminders, Cifas
   tracking, recovery playbook, find my old accounts), and Autopilot (PRs #17 to #20).
-  Backups to Google Drive and Rebuild from Gmail came in v0.3.2. v0.3.1 and v0.3.2 are draft
-  releases (not published); older drafts were deleted, their git tags kept.
+  Backups to Google Drive and Rebuild from Gmail came in v0.3.2; v0.3.3 adds `stealth recovery
+  rotate`, waiting out Gmail's rate limit, one case per company in a rebuild, and
+  `forms --done --on`. v0.3.1 to v0.3.3 are draft releases (not published); older drafts were
+  deleted, their git tags kept.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
   Branding page, publish the app (no verification), sign in again, then publish a release.
@@ -122,10 +124,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   Access (`docs/google-sign-in.md`).
 - Not yet tried against the real services: HIBP breach checks. The Gmail sign-up scan has run
   on the maintainer's real inbox (183 companies found).
-- The maintainer's real profile was lost in a factory reset (December 2026). The plan: a fresh
-  `stealth init` with Google sign-in on the new laptop, then `stealth rebuild` (dry run first).
-  Older Stealth versions can't open a profile with settings they don't know, so don't go back
-  below v0.3.2 once it has run.
+- The maintainer's real profile was lost in a factory reset (December 2026) and rebuilt from
+  Gmail on 6 December 2026 (66 cases; recovery code rotated; open register and 192.com
+  re-marked as of 24 Nov). Autopilot is off until the maintainer turns it back on. Older
+  Stealth versions can't open a profile with settings they don't know, so don't go back below
+  v0.3.2 once it has run.
 - Next: Phase 4 is plan-only (ask before building).
 
 ## Quirks seen on the maintainer's Windows PC
