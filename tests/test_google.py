@@ -31,6 +31,7 @@ class FakeGoogle:
         self.inbox = {}  # id -> (raw bytes, labels)
         self.expire_next = False
         self.access = "access-1"
+        self.threads = {}  # message id -> thread id
 
     def __call__(self, method, url, headers, body):
         self.requests.append((method, url, headers, body))
@@ -62,9 +63,17 @@ class FakeGoogle:
                 listing["nextPageToken"] = str(start + 2)
             return 200, json.dumps(listing).encode()
         if path.startswith("messages/"):
-            raw, labels = self.inbox[path.split("/")[1].split("?")[0]]
+            message_id = path.split("/")[1].split("?")[0]
+            raw, labels = self.inbox[message_id]
             encoded = base64.urlsafe_b64encode(raw).decode().rstrip("=")
-            return 200, json.dumps({"raw": encoded, "labelIds": labels}).encode()
+            thread = self.threads.get(message_id, "")
+            return 200, json.dumps(
+                {"raw": encoded, "labelIds": labels, "threadId": thread}
+            ).encode()
+        if path.startswith("threads/"):
+            thread = path.split("/")[1].split("?")[0]
+            ids = [m for m, t in self.threads.items() if t == thread]
+            return 200, json.dumps({"messages": [{"id": i} for i in ids]}).encode()
         return 404, b"{}"
 
 
@@ -78,10 +87,15 @@ def test_pkce_challenge_is_the_s256_of_the_verifier():
     assert 43 <= len(verifier) <= 128
 
 
-def test_the_sign_in_url_asks_for_send_and_read_only():
+def test_the_sign_in_url_asks_for_send_read_and_its_own_drive_folder_only():
     url = google_oauth.auth_url(CLIENT, "http://127.0.0.1:5000", "chal", "st", hint="a@gmail.com")
     query = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
     assert query["scope"] == [BOTH]
+    assert set(BOTH.split()) == {
+        "https://www.googleapis.com/auth/gmail.send",
+        "https://www.googleapis.com/auth/gmail.readonly",
+        "https://www.googleapis.com/auth/drive.appdata",
+    }
     assert "gmail.modify" not in url
     assert query["code_challenge_method"] == ["S256"]
     assert query["access_type"] == ["offline"]
@@ -138,6 +152,14 @@ def test_unticking_a_permission_on_googles_screen_is_explained():
     sign_in.close()
     with pytest.raises(MailAuthError, match="wasn't allowed to read"):
         gmail_api.finish_sign_in(sign_in, google_oauth.Callback(code="c"), google)
+
+
+def test_leaving_the_drive_box_unticked_still_signs_in():
+    google = FakeGoogle(scope=" ".join(google_oauth.REQUIRED_SCOPES))
+    sign_in = google_oauth.start(CLIENT)
+    sign_in.close()
+    address, _token = gmail_api.finish_sign_in(sign_in, google_oauth.Callback(code="c"), google)
+    assert address == "person@gmail.com"
 
 
 def test_a_revoked_sign_in_says_how_to_fix_it():
@@ -239,3 +261,46 @@ def test_a_google_account_without_a_client_or_token_says_sign_in_again(profile, 
     profile.save_mail_account(google_account("person@gmail.com", is_own_mailbox=True), "r")
     with pytest.raises(ProfileError, match="isn't signed in to Google"):
         open_mail(profile)
+
+
+# Rebuilding from Gmail ------------------------------------------------------------------------
+
+
+def _queries(google):
+    return [
+        urllib.parse.parse_qs(r[1].split("?", 1)[1])["q"][0]
+        for r in google.requests
+        if "messages?" in r[1]
+    ]
+
+
+def test_sent_letters_are_found_by_their_reference_and_carry_their_thread():
+    google = FakeGoogle()
+    google.inbox["s1"] = (b"Subject: Erasure request [Ref STL-0000ABCD]\r\n\r\nx", ["SENT"])
+    google.threads["s1"] = "t1"
+    mailbox = gmail_api.GmailApiMailbox(gmail_api.GmailSession(CLIENT, "refresh-1", google))
+    [found] = mailbox.sent_letters()
+    assert found.thread_id == "t1"
+    [query] = _queries(google)
+    assert "from:me" in query and '"Ref STL"' in query and "-in:trash" in query
+
+
+def test_a_thread_is_read_whole():
+    google = FakeGoogle()
+    google.inbox["s1"] = (b"Subject: letter\r\n\r\nx", ["SENT"])
+    google.inbox["r1"] = (b"Subject: Re: letter\r\n\r\ny", ["INBOX"])
+    google.threads.update({"s1": "t1", "r1": "t1"})
+    mailbox = gmail_api.GmailApiMailbox(gmail_api.GmailSession(CLIENT, "refresh-1", google))
+    assert len(mailbox.thread("t1")) == 2
+
+
+def test_replies_are_searched_by_reference_and_by_company_domains_in_batches():
+    google = FakeGoogle()
+    mailbox = gmail_api.GmailApiMailbox(gmail_api.GmailSession(CLIENT, "refresh-1", google))
+    domains = [f"co{n}.example" for n in range(25)]
+    mailbox.replies_since(date(2026, 10, 1), domains)
+    queries = _queries(google)
+    assert len(queries) == 3  # the reference, then 20 domains, then 5
+    assert all(q.startswith("after:2026/09/30 -from:me") for q in queries)
+    assert "from:(co0.example OR co1.example" in queries[1]
+    assert "co24.example" in queries[2]

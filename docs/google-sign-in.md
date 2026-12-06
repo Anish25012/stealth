@@ -10,12 +10,15 @@ Stealth can connect to a Gmail account in two ways:
 
 ## What Stealth can and can't do with your Gmail
 
-Stealth asks Google for two permissions only:
+Stealth asks Google for two mail permissions, and one optional Drive permission:
 
 | Permission | Why |
 |---|---|
 | Send email on your behalf (`gmail.send`) | To send the letters you approve |
-| View your email messages and settings (`gmail.readonly`) | To spot companies' replies |
+| View your email messages and settings (`gmail.readonly`) | To spot companies' replies, and to rebuild your cases from your Sent folder if you lose your profile |
+| See, create and delete its own configuration data in your Google Drive (`drive.appdata`) | Optional. Weekly encrypted backups, in a hidden folder only Stealth can use. It can't see any of your own files |
+
+If you untick the Drive box, everything works except backups.
 
 It doesn't ask to change, label, move or delete anything, so it can't. Its sign-in (a "refresh
 token") is kept in Windows Credential Manager on your computer and never leaves it, except to
@@ -34,7 +37,7 @@ an outside firm. That isn't worth it for a free tool shared with family and frie
 this for personal use with fewer than 100 people
 ([Google's rules](https://support.google.com/cloud/answer/13464323)).
 
-To carry on: choose **Advanced**, then **Go to Stealth (unsafe)**, then tick both permission boxes
+To carry on: choose **Advanced**, then **Go to Stealth (unsafe)**, then tick the permission boxes
 and choose **Continue**. You only see this when signing in.
 
 ## For maintainers: setting up the Google Cloud project
@@ -44,8 +47,8 @@ appears on the sign-in screen. Use a separate Google account if you'd rather not
 
 1. **Create a project.** Go to <https://console.cloud.google.com/>, choose the project picker at
    the top, then **New project**. Call it "Stealth" and choose **Create**. Make sure it's selected.
-2. **Turn on the Gmail API.** Go to **APIs & Services** › **Library**, search for "Gmail API",
-   open it and choose **Enable**.
+2. **Turn on the Gmail and Drive APIs.** Go to **APIs & Services** › **Library**, search for
+   "Gmail API", open it and choose **Enable**. Do the same for "Google Drive API" (for backups).
 3. **Branding.** Go to **Google Auth Platform** (<https://console.cloud.google.com/auth/overview>)
    and choose **Get started**. Enter:
    - App name: `Stealth`
@@ -55,11 +58,12 @@ appears on the sign-in screen. Use a separate Google account if you'd rather not
    Agree to the policy and choose **Create**. Don't upload a logo: a logo needs Google's brand
    review before it shows, and the app works without one. You can add the home page
    (`https://github.com/Anish25012/stealth`) and privacy policy links on the **Branding** page.
-4. **Permissions.** Go to **Data Access** › **Add or remove scopes**. Paste these two in "Manually
-   add scopes", choose **Add to table**, then **Update** and **Save**:
+4. **Permissions.** Go to **Data Access** › **Add or remove scopes**. Paste these three in
+   "Manually add scopes", choose **Add to table**, then **Update** and **Save**:
    ```
    https://www.googleapis.com/auth/gmail.send
    https://www.googleapis.com/auth/gmail.readonly
+   https://www.googleapis.com/auth/drive.appdata
    ```
 5. **Publish it.** Go to **Audience** and choose **Publish app**, then **Confirm**. It will say
    the app needs verification: **don't submit it for verification**. Publishing matters: while
@@ -88,3 +92,16 @@ anything, set `STEALTH_GOOGLE_CLIENT_ID` and `STEALTH_GOOGLE_CLIENT_SECRET` befo
   total. Plenty for family and friends; past that, the app would need Google's verification.
 - **100 sign-ins per person.** Each Google account keeps at most 100 live sign-ins for this app.
   Past that, Google ends the oldest. Stealth only uses the newest, so this never causes trouble.
+
+## Backups and rebuilding
+
+- **Backups.** Once a week the desktop app saves an encrypted copy of the profile (cases, replies,
+  evidence) to Stealth's hidden app folder in your Google Drive, and keeps the newest five. It's
+  encrypted on your computer first; only your recovery code opens it. `stealth backup` makes one
+  now. On a new computer, choose **Restore from a backup** on the first setup screen, or run
+  `stealth restore`.
+- **Rebuild from Gmail.** With no backup, set Stealth up again with Google sign-in, then run
+  `stealth rebuild` to preview and `stealth rebuild --live` to recreate each company's case from
+  the letters in your Sent folder (they all carry "[Ref STL-...]"), with the original dates and
+  deadlines, and read the replies again. Nothing is sent. Autopilot is paused afterwards so you
+  can check the result.

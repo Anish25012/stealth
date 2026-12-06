@@ -26,7 +26,7 @@ from email.message import EmailMessage
 
 from stealth import autopilot
 from stealth.cases.engine import OUTCOMES, apply_outcome, jurisdiction_of, mark_sent, save_message
-from stealth.cases.state import TRANSITIONS, Case, Status, all_cases, transition
+from stealth.cases.state import TRANSITIONS, Case, Status, all_cases, get_case, transition
 from stealth.core import clock
 from stealth.db import events
 from stealth.inbox import classifier, verify
@@ -89,7 +89,7 @@ def _domain_matches(sender_domain: str, domains: set[str]) -> bool:
     return any(sender_domain == d or sender_domain.endswith(f".{d}") for d in domains)
 
 
-class _Matcher:
+class Matcher:
     """Finds the case a message belongs to, strongest evidence first."""
 
     def __init__(self, profile: Profile, brokers: dict[str, Broker]) -> None:
@@ -178,53 +178,66 @@ def process_inbox(
 
     `follow_links` (Autopilot): open "click to confirm" links that pass `verify`'s rules.
     """
-    jurisdiction = jurisdiction_of(profile)
+    today = clock.local_date(jurisdiction_of(profile).tz)
+    matcher = Matcher(profile, brokers)
+    report = InboxReport()
+    for item in mailbox.fetch_since(_earliest_date(profile, today)):
+        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get)
+    return report
+
+
+def handle(
+    profile: Profile,
+    matcher: Matcher,
+    raw: bytes,
+    report: InboxReport,
+    *,
+    follow_links: bool = False,
+    get: verify.Get | None = None,
+) -> None:
+    """Read one email and act on it. Each message is handled once, however often it's seen."""
     account = profile.mail_account()
     own = account.address.lower() if account else ""
-    today = clock.local_date(jurisdiction.tz)
-    matcher = _Matcher(profile, brokers)
-    report = InboxReport()
+    message = email.message_from_bytes(raw, policy=email.policy.default)
+    message_id = str(message.get("Message-ID") or hashlib.sha256(raw).hexdigest())
+    if _seen(profile, message_id):
+        return
+    sender = email.utils.parseaddr(str(message.get("From", "")))[1].lower()
+    text = _body_text(message)
 
-    for item in mailbox.fetch_since(_earliest_date(profile, today)):
-        message = email.message_from_bytes(item.raw, policy=email.policy.default)
-        message_id = str(message.get("Message-ID") or hashlib.sha256(item.raw).hexdigest())
-        if _seen(profile, message_id):
-            continue
-        sender = email.utils.parseaddr(str(message.get("From", "")))[1].lower()
-        text = _body_text(message)
+    if _is_bounce(message, sender):
+        case = matcher.match_bounce(text)
+        if case and PERMANENT_STATUS.search(text):
+            case = get_case(profile.conn, case.id)  # it may have moved since the matcher looked
+            _record(profile, case, raw, message_id, sender, message, "bounce")
+            _flag_contact(profile, case)
+            if case.status in CAN_BOUNCE:
+                transition(profile.conn, case, Status.BOUNCED, reason="email bounced")
+            report.bounces.append(case.broker_name)
+        return
 
-        if _is_bounce(message, sender):
-            case = matcher.match_bounce(text)
-            if case and PERMANENT_STATUS.search(text):
-                _record(profile, case, item.raw, message_id, sender, message, "bounce")
-                _flag_contact(profile, case)
-                if case.status in CAN_BOUNCE:
-                    transition(profile.conn, case, Status.BOUNCED, reason="email bounced")
-                report.bounces.append(case.broker_name)
-            continue
-
-        if sender == own:
-            continue  # our own BCC copy
-        case, proven = matcher.match(message, sender, text)
-        if case is None:
-            report.unmatched += 1
-            continue
-        reading = classifier.classify(str(message.get("Subject", "")), text, message)
-        _record(profile, case, item.raw, message_id, sender, message, "reply", reading, proven)
-        events.append(
-            profile.conn,
-            "reply_received",
-            case_id=case.id,
-            sender=sender,
-            reading=reading.kind,
-            confident=reading.confident,
-        )
-        if follow_links and _verified(
-            profile, case, reading, proven, message, matcher.domains[case.id], get, report
-        ):
-            continue
-        _act_on(profile, case, reading, proven, report)
-    return report
+    if sender == own:
+        return  # our own BCC copy
+    case, proven = matcher.match(message, sender, text)
+    if case is None:
+        report.unmatched += 1
+        return
+    case = get_case(profile.conn, case.id)
+    reading = classifier.classify(str(message.get("Subject", "")), text, message)
+    _record(profile, case, raw, message_id, sender, message, "reply", reading, proven)
+    events.append(
+        profile.conn,
+        "reply_received",
+        case_id=case.id,
+        sender=sender,
+        reading=reading.kind,
+        confident=reading.confident,
+    )
+    if follow_links and _verified(
+        profile, case, reading, proven, message, matcher.domains[case.id], get, report
+    ):
+        return
+    _act_on(profile, case, reading, proven, report)
 
 
 def _verified(

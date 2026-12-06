@@ -41,4 +41,12 @@
   </fieldset>
   <div class="button-row"><button class="button" type="submit">Continue {{ icon("arrow-right") }}</button></div>
 </form>
+{% if google %}
+<section class="card">
+  <h2>Used Stealth before, on another computer?</h2>
+  <p>If you backed up to Google Drive, you can put everything back: your cases, replies and
+  evidence. You'll need your recovery code.</p>
+  <p><a class="button secondary" href="/setup/restore">Restore from a backup</a></p>
+</section>
+{% endif %}
 {% endblock %}

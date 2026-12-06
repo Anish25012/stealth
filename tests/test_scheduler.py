@@ -221,3 +221,34 @@ def test_start_with_windows_writes_and_removes_the_run_entry(monkeypatch):
     finally:
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\StealthTests\Run")
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\StealthTests")
+
+
+# Weekly backups ------------------------------------------------------------------------------
+
+
+def test_a_weekly_backup_goes_to_drive_and_a_refusal_is_said_once(store):
+    from stealth import alerts
+    from stealth.profiles.models import google_account
+    from tests.test_backup import FakeDrive
+
+    profile_id, _code = store.create()
+    with store.open(profile_id) as profile:
+        profile.save_person(Person(display_name="Sam Sample", names=["Sam Sample"]))
+        profile.save_mail_account(google_account("sam@gmail.com", is_own_mailbox=True), "r")
+        profile.save_settings(auto_run=False)  # only the backup, here
+    drive = FakeDrive()
+    clock.set_time(MONDAY_10AM)
+    scheduler = Scheduler(Workspace(store, {}), now=clock.now, backups=lambda _p: drive)
+    scheduler.started -= STARTUP_GRACE
+    scheduler.tick()
+    scheduler.tick()
+    assert len(drive.stored) == 1  # once a week, not every tick
+
+    drive.refuse = True
+    clock.set_time(MONDAY_10AM + timedelta(days=7))
+    scheduler.tick()
+    clock.set_time(MONDAY_10AM + timedelta(days=8))
+    scheduler.tick()
+    with store.open(profile_id) as profile:
+        said = alerts.open_alerts(profile, "backup:")
+    assert [a.title for a in said] == ["Backups to Google Drive have stopped"]

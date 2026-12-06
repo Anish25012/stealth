@@ -16,7 +16,8 @@ from typing import Annotated, Any, ParamSpec, TypeVar
 
 import typer
 
-from stealth import __version__, autopilot, checklist, cycle
+from stealth import __version__, autopilot, backup, checklist, cycle
+from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases
 from stealth.core import paths
@@ -270,8 +271,10 @@ def init() -> None:
     typer.echo(f"\nProfile created: {profile_id}")
     typer.secho(f"Your recovery code: {recovery_code}", bold=True)
     typer.echo("Write this down and keep it safe. It's the only way back in if this computer's")
-    typer.echo("keychain is lost, and Stealth can't show it again.")
+    typer.echo("keychain is lost, and Stealth can't show it again. It also opens your backups.")
     typer.echo("\nNext: `stealth send` to preview your letters.")
+    if use_google:
+        typer.echo("Lost an earlier profile? `stealth rebuild` puts its cases back from Gmail.")
 
 
 CLEARABLE = {"other-names": "names", "addresses": "addresses", "phones": "phones"}
@@ -776,6 +779,133 @@ def recover(profile_id: str, code: str) -> None:
     store.restore_key(profile_id, code)
     store.set_active(profile_id)
     typer.echo("Restored.")
+
+
+def _gmail(profile: Profile) -> gmail_api.GmailApiMailbox:
+    _transport, mailbox = open_mail(profile)
+    if not isinstance(mailbox, gmail_api.GmailApiMailbox):
+        raise StealthError(
+            "Rebuilding from Gmail needs Google sign-in.",
+            hint="Run `stealth google` to sign in with Google, then try again.",
+        )
+    return mailbox
+
+
+def _print_rebuild(report: rebuild_mod.Report, *, live: bool) -> None:
+    verb = "Recreated" if live else "Would recreate"
+    typer.secho(f"{verb} {len(report.cases)} cases.", bold=True)
+    tally: dict[str, int] = {}
+    for item in report.cases:
+        tally[item.status] = tally.get(item.status, 0) + 1
+    if tally:
+        typer.echo("  " + "  ".join(f"{k}: {v}" for k, v in sorted(tally.items())))
+    for item in sorted(report.cases, key=lambda c: c.first_sent):
+        letters = f"{item.requests} letter{'s' if item.requests != 1 else ''}"
+        if item.complaints:
+            letters += f", {item.complaints} complaint{'s' if item.complaints != 1 else ''}"
+        if item.follow_ups:
+            letters += f", {item.follow_ups} follow-up{'s' if item.follow_ups != 1 else ''}"
+        due = f" due {item.deadline}" if item.deadline else ""
+        nxt = f" next {item.next_action}" if item.next_action else ""
+        typer.echo(
+            f"  {item.company:<34.34} {item.ref}  first sent {item.first_sent}  {letters}, "
+            f"{item.replies} repl{'y' if item.replies == 1 else 'ies'} -> {item.status}{due}{nxt}"
+        )
+    typer.echo(
+        f"Replies read: {report.replies_read}. Mail from those companies not tied to a letter: "
+        f"{report.replies_unmatched}."
+    )
+    if report.unmatched:
+        typer.secho(
+            f"{len(report.unmatched)} references aren't in the broker list (usually companies you "
+            "added yourself), so they're left out. Add those companies again to write to them:",
+            fg=typer.colors.YELLOW,
+        )
+        for planned in report.unmatched:
+            domain = planned.to.rsplit("@", 1)[-1]
+            typer.echo(
+                f"  {planned.ref}  to someone at {domain}, first sent {planned.first_sent.date()}"
+            )
+    if report.to_self:
+        typer.echo(f"Left out {report.to_self} test letters to your own address.")
+    if report.already:
+        typer.echo(f"Already written to on this profile, left alone: {', '.join(report.already)}")
+    for step in report.skipped_steps:
+        typer.secho(f"  Didn't fit the history, left out: {step}", fg=typer.colors.YELLOW)
+
+
+@app.command("rebuild")
+@guarded
+def rebuild_command(live: LiveOption = False, profile_id: ProfileOption = None) -> None:
+    """Recreate lost cases from the Stealth letters in your Gmail. Preview first; --live to save.
+
+    Reads your mailbox only. Nothing is sent.
+    """
+    brokers = _brokers()
+    with _profile(profile_id) as profile:
+        from stealth.custom import store as custom
+
+        brokers = custom.with_custom(profile, brokers)
+        mailbox = _gmail(profile)
+        typer.echo("Reading the Stealth letters in your Gmail. This can take a few minutes...")
+        if not live:
+            report = rebuild_mod.preview(profile, mailbox, brokers)
+            _print_rebuild(report, live=False)
+            typer.echo("Nothing was changed. Add --live to recreate these cases for real.")
+            return
+        report = rebuild_mod.rebuild(profile, mailbox, brokers)
+    _print_rebuild(report, live=True)
+    if report.cases:
+        typer.secho(
+            "Autopilot is paused so you can check these first. "
+            "Turn it back on with `stealth autopilot on`.",
+            fg=typer.colors.YELLOW,
+        )
+
+
+@app.command("backup")
+@guarded
+def backup_command(profile_id: ProfileOption = None) -> None:
+    """Back up this profile, encrypted, to your Google Drive now. The app does it weekly."""
+    from stealth.mail.factory import open_drive
+
+    with _profile(profile_id) as profile:
+        stored = backup.back_up(profile, open_drive(profile))
+    typer.echo(f"Backed up ({stored.size // 1024 + 1} KB) to Stealth's own folder in your Drive.")
+    typer.echo("To restore it on another computer: `stealth restore`, with your recovery code.")
+
+
+@app.command()
+@guarded
+def restore() -> None:
+    """Put a profile back from its Google Drive backup, using your recovery code."""
+    from stealth.mail.google_drive import Drive
+
+    address, token = _google_sign_in()
+    client = google_oauth.client()
+    assert client is not None  # _google_sign_in checked
+    drive = Drive(gmail_api.GmailSession(client, token))
+    found = backup.newest_per_profile(drive)
+    if not found:
+        raise StealthError(
+            f"There are no Stealth backups in the Google Drive of {address}.",
+            hint="Backups are made weekly by the desktop app, or with `stealth backup`.",
+        )
+    for number, item in enumerate(found, 1):
+        when = item.file.created.astimezone().strftime("%Y-%m-%d %H:%M")
+        typer.echo(f"  {number}. Profile {item.profile_id}, backed up {when}")
+    choice = typer.prompt("Which one", default=1, type=int) if len(found) > 1 else 1
+    if not 1 <= choice <= len(found):
+        raise StealthError("Choose one of the numbers listed.")
+    data = drive.download(found[choice - 1].file.id)
+    code = str(typer.prompt("Your recovery code", hide_input=True))
+    store = _store()
+    restored = backup.open_backup(store, data, code)
+    with store.open(restored) as profile:
+        previous = profile.mail_account()
+        own = previous.is_own_mailbox if previous else True
+        profile.save_mail_account(google_account(address, is_own_mailbox=own), password=token)
+    typer.secho(f"Restored profile {restored}, signed in as {address}.", fg=typer.colors.GREEN)
 
 
 @app.command()

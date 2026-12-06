@@ -6,6 +6,7 @@ from stealth.core.errors import ProfileError
 from stealth.mail import google_oauth
 from stealth.mail.base import Mailbox, Transport
 from stealth.mail.gmail_api import GmailApiMailbox, GmailApiTransport, GmailSession
+from stealth.mail.google_drive import Drive
 from stealth.mail.smtp_imap import ImapMailbox, SmtpTransport
 from stealth.profiles.models import GOOGLE_PROVIDER
 from stealth.profiles.store import Profile
@@ -33,3 +34,14 @@ def open_mail(profile: Profile) -> tuple[Transport, Mailbox]:
             hint="Run `stealth password` to enter it again.",
         )
     return SmtpTransport(account, secret), ImapMailbox(account, secret)
+
+
+def open_drive(profile: Profile) -> Drive:
+    """Stealth's backup folder in the Google Drive of the account this profile signed in with."""
+    _transport, mailbox = open_mail(profile)
+    if not isinstance(mailbox, GmailApiMailbox):
+        raise ProfileError(
+            "Backups to Google Drive need Google sign-in.",
+            hint="Sign in with Google in Settings (or run `stealth google`) to turn them on.",
+        )
+    return Drive(mailbox.session)

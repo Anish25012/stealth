@@ -61,7 +61,15 @@ def unwrap_key(code: str, path: Path) -> bytes:
     """Recover the database key from `path` using the recovery code."""
     if not path.exists():
         raise ProfileError("This profile has no recovery file.")
-    body = {k: base64.b64decode(v) for k, v in json.loads(path.read_text("utf-8")).items()}
+    return unwrap_text(code, path.read_text("utf-8"))
+
+
+def unwrap_text(code: str, wrapped: str) -> bytes:
+    """Recover the database key from the contents of a `key.wrapped` file."""
+    try:
+        body = {k: base64.b64decode(v) for k, v in json.loads(wrapped).items()}
+    except (ValueError, AttributeError) as exc:
+        raise ProfileError("This profile's recovery file is damaged.") from exc
     try:
         return AESGCM(_derive(code, body["s"])).decrypt(body["n"], body["c"], None)
     except InvalidTag as exc:

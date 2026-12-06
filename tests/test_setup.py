@@ -359,3 +359,46 @@ def test_settings_can_switch_an_app_password_profile_to_google(client, store, ma
     page = client.get("/settings").text
     assert "Signing in with Google" in page
     assert "Sign in with Google again" in page
+
+
+# Restoring from a backup ---------------------------------------------------------------------
+
+
+def test_restoring_a_backup_from_setup_puts_the_profile_back(
+    client, store, google, tmp_path, monkeypatch
+):
+    from stealth import backup
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles.models import Person, google_account
+    from stealth.profiles.store import ProfileStore
+    from stealth_app import setup_wizard
+    from tests.test_backup import FakeDrive
+
+    # The old computer, which made a backup before it was lost.
+    old = ProfileStore(MemoryStore(), home=tmp_path / "old-computer")
+    old_id, code = old.create()
+    drive = FakeDrive()
+    with old.open(old_id) as profile:
+        profile.save_person(Person(display_name="Sam Sample", names=["Sam Sample"]))
+        profile.save_mail_account(google_account("sam@example.org", is_own_mailbox=True), "old")
+        backup.back_up(profile, drive)
+    monkeypatch.setattr(setup_wizard, "Drive", lambda _session: drive)
+
+    assert "Restore from a backup" in client.get("/setup").text
+    post(client, "/setup/restore/google")
+    _google_answers(client, code="the-code")
+    assert client.get("/setup/restore/google").headers["location"] == "/setup/restore"
+    page = client.get("/setup/restore").text
+    assert f"Profile {old_id}" in page
+
+    [file_id] = drive.stored
+    wrong = post(client, "/setup/restore", backup=file_id, code="AAAAA-AAAAA-AAAAA-AAAAA-AAAAA")
+    assert "match this profile" in wrong.text
+    assert store.list_ids() == []
+
+    done = post(client, "/setup/restore", backup=file_id, code=code)
+    assert done.headers["location"] == "/"
+    with store.open() as profile:
+        assert profile.id == old_id
+        assert profile.person().display_name == "Sam Sample"
+        assert profile.secrets.get(profile.mail_secret_name) == "refresh-token"  # the new sign-in

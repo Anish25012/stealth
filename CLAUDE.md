@@ -94,24 +94,36 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Other countries (EU/EEA, Switzerland, California, Canada, Australia) get lighter, clearly
   labelled letters. Quebec isn't covered.
 - Outlook/Hotmail aren't supported (Microsoft dropped app passwords). Gmail uses Google sign-in,
-  with only the `gmail.send` and `gmail.readonly` scopes, as an unverified app under Google's
+  with only the `gmail.send` and `gmail.readonly` scopes, plus the optional `drive.appdata` scope
+  for backups (unticking it only turns backups off), as an unverified app under Google's
   personal-use (<100 users) exemption.
+- Backups (`stealth/backup.py`, setting `backup_drive`): weekly from the app's scheduler, on
+  Google sign-in only, to Drive's hidden app folder; the whole profile folder zipped and sealed
+  with AES-GCM under a key derived from the database key, with `key.wrapped` in the header, so
+  only the recovery code opens it. Newest five kept. Refresh tokens are never in a backup.
+- Rebuild from Gmail (`stealth/rebuild.py`, `stealth rebuild [--live]`): recreates cases from
+  sent letters' `[Ref STL-...]`, replaying letters and replies in date order with the clock set
+  to each one's time. The dry run replays into a throwaway profile. A live rebuild pauses
+  Autopilot. Letters to companies not in the broker list are listed, never guessed.
 - Phase 4 (form pre-fill, mobile app) is plan-only: ask before building.
 
 ## Where things stand
 
 - Phases 1, 2 and 3 are done (Phase 3: breach monitoring, credit report reminders, Cifas
   tracking, recovery playbook, find my old accounts), and Autopilot (PRs #17 to #20).
-  v0.3.1 is the only draft release (not published); older drafts were deleted, their git tags
-  kept.
+  Backups to Google Drive and Rebuild from Gmail came in v0.3.2. v0.3.1 and v0.3.2 are draft
+  releases (not published); older drafts were deleted, their git tags kept.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
-  Branding page, publish the app (no verification), sign in again, then publish v0.3.1.
+  Branding page, publish the app (no verification), sign in again, then publish a release.
+  For v0.3.2's backups: enable the Google Drive API and add the `drive.appdata` scope under Data
+  Access (`docs/google-sign-in.md`).
 - Not yet tried against the real services: HIBP breach checks. The Gmail sign-up scan has run
   on the maintainer's real inbox (183 companies found).
-- The maintainer's real profile: Autopilot off until they choose; `autopilot_from` is
-  2026-12-01 so its ~62 waiting drafts don't go before then. v0.3.0 can't open a profile that has
-  `autopilot_from` saved (unknown setting), so set it only once v0.3.1 is installed.
+- The maintainer's real profile was lost in a factory reset (December 2026). The plan: a fresh
+  `stealth init` with Google sign-in on the new laptop, then `stealth rebuild` (dry run first).
+  Older Stealth versions can't open a profile with settings they don't know, so don't go back
+  below v0.3.2 once it has run.
 - Next: Phase 4 is plan-only (ask before building).
 
 ## Quirks seen on the maintainer's Windows PC

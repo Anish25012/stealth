@@ -31,26 +31,37 @@
 
   <h2>Google user data</h2>
   <p>If you choose <strong>Sign in with Google</strong>, Stealth asks Google for two permissions
-  for your Gmail account, and uses them only for these purposes:</p>
+  for your Gmail account, and one optional permission for your Google Drive, and uses them only
+  for these purposes:</p>
   <ul>
     <li><strong>Send email on your behalf</strong> (<code>gmail.send</code>): to send the removal
     requests and follow-up letters that you approve, from your own address.</li>
     <li><strong>View your email messages and settings</strong> (<code>gmail.readonly</code>): to
     find companies' replies to those requests, so Stealth can tell whether they've removed your
-    data and keep a copy as evidence. Stealth also reads your Gmail address, to send from it.</li>
+    data and keep a copy as evidence. Stealth also reads your Gmail address, to send from it. If
+    you lose your profile, it can read the letters it sent earlier (they carry a "Ref STL-"
+    reference) to put your cases back.</li>
+    <li><strong>See, create and delete its own configuration data in your Google Drive</strong>
+    (<code>drive.appdata</code>), optional: to keep weekly backups of your profile in a hidden
+    folder that only Stealth can use. Each backup is encrypted on your computer before it's
+    uploaded, and only your recovery code can open it, so Google can't read it. Stealth can't see
+    any of your own Drive files. If you untick this permission, there are simply no backups.</li>
   </ul>
   <p>Stealth can't change, label, move or delete anything in your mailbox.</p>
   <ul>
     <li><strong>Where it goes:</strong> Stealth talks to Google directly from your computer. Messages
     it reads are processed on your computer, and only replies to your requests are kept, in the
-    encrypted file described above. Nothing is sent to us or anyone else.</li>
+    encrypted file described above. The only copy that leaves your computer is the encrypted
+    backup in your own Google Drive. Nothing is sent to us or anyone else.</li>
     <li><strong>Sharing:</strong> we don't share, sell or transfer Google user data to anyone. It
     isn't used for advertising, and it isn't used to develop or train AI or machine-learning
     models. No person reads it.</li>
     <li><strong>Keeping and deleting it:</strong> your Google sign-in (a "refresh token") stays in
     your computer's password store until you remove it. You can end Stealth's access at any time at
     <a href="https://myaccount.google.com/connections">myaccount.google.com/connections</a>, and
-    deleting your profile in Stealth deletes everything it kept.</li>
+    deleting your profile in Stealth deletes everything it kept on your computer. Stealth keeps
+    its newest five backups in Drive; you can delete them in Google Drive's Settings, under
+    Manage apps.</li>
   </ul>
   <p>Stealth's use and transfer of information received from Google APIs adheres to the
   <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services
