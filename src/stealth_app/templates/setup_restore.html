@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% from "_macros.html" import error_summary, csrf_field, icon %}
+{% block main %}
+<div class="page-head">
+  <div>
+    <h1>Restore from a backup</h1>
+    {% if backups is none %}
+    <p>Stealth keeps weekly encrypted backups in a hidden folder of its own in your Google Drive.
+    Sign in with the Google account you used with Stealth before, and Stealth will look for
+    them.</p>
+    {% else %}
+    <p>Signed in as {{ address }}. Choose a backup and enter your recovery code: the code from
+    when you first set Stealth up, in five groups of five.</p>
+    {% endif %}
+  </div>
+</div>
+{{ error_summary(errors) }}
+{% if backups is none %}
+<form method="post" action="/setup/restore/google" class="card">
+  {{ csrf_field(csrf) }}
+  <div class="button-row">
+    <button class="button" type="submit">Sign in with Google</button>
+    <a class="button secondary" href="/setup">Back</a>
+  </div>
+</form>
+{% elif not backups %}
+<section class="card">
+  <p>There are no Stealth backups in this Google account's Drive.</p>
+  <p class="muted">If you used Stealth with Gmail before but have no backup, set Stealth up
+  again, then use "Rebuild from Gmail" (<code>stealth rebuild</code>) to put your cases back
+  from the letters in your Sent folder.</p>
+  <p><a class="button secondary" href="/setup">Set up Stealth again</a></p>
+</section>
+{% else %}
+<form method="post" action="/setup/restore" class="card">
+  {{ csrf_field(csrf) }}
+  <fieldset>
+    <legend>Backup</legend>
+    <div class="choices">
+      {% for item in backups %}
+      <div class="choice"><input type="radio" id="b-{{ loop.index }}" name="backup" value="{{ item.file.id }}"{% if loop.first %} checked{% endif %}>
+        <label for="b-{{ loop.index }}">Profile {{ item.profile_id }}, backed up {{ item.file.created.astimezone().strftime("%d %B %Y at %H:%M") }}</label></div>
+      {% endfor %}
+    </div>
+  </fieldset>
+  <div class="field{% if errors.code %} has-error{% endif %}">
+    <label for="f-code">Recovery code</label>
+    {% if errors.code %}<p class="error">{{ errors.code }}</p>{% endif %}
+    <input id="f-code" name="code" autocomplete="off" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX-XXXXX">
+  </div>
+  <div class="button-row"><button class="button" type="submit">Restore {{ icon("arrow-right") }}</button></div>
+</form>
+{% endif %}
+{% endblock %}

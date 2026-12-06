@@ -174,6 +174,28 @@
     <p class="muted">No email account is set up, so Stealth can't send letters yet.</p>
     {% endif %}
   </section>
+
+  {% if account and account.provider == "gmail-oauth" and not demo %}
+  <section class="card" aria-labelledby="backup-h">
+    <h2 id="backup-h">Backups</h2>
+    <p>Once a week Stealth saves an encrypted copy of everything (your cases, replies and
+    evidence) to a hidden folder of its own in your Google Drive. Only your recovery code can
+    open it, so Google can't read it. On a new computer, choose "Restore from a backup" when you
+    set Stealth up.</p>
+    <dl class="facts">
+      <div><dt>Last backup</dt><dd>{{ settings.last_backup[:10] if settings.last_backup else "None yet" }}</dd></div>
+      {% if settings.last_backup_result %}<div><dt>Last try</dt><dd>{{ settings.last_backup_result }}</dd></div>{% endif %}
+    </dl>
+    <form method="post" action="/settings/backup" class="stack">
+      {{ csrf_field(csrf) }}
+      <div class="choice"><input type="checkbox" id="f-backup" name="backup_drive" value="yes"{% if settings.backup_drive %} checked{% endif %}><label for="f-backup">Back up to Google Drive every week</label></div>
+      <div class="button-row">
+        <button class="button secondary" type="submit">Save</button>
+        <button class="button secondary" type="submit" name="now" value="yes">Back up now</button>
+      </div>
+    </form>
+  </section>
+  {% endif %}
 </div>
 <div>
   <section class="card" aria-labelledby="send-h">

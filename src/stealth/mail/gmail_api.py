@@ -37,11 +37,19 @@ class GmailSession:
         self.http = http
         self._access: str | None = None
 
+    def access_token(self) -> str:
+        """A current access token, fetched with the refresh token when there isn't one."""
+        if self._access is None:
+            self._access = google_oauth.refresh(self.client, self.refresh_token, self.http)
+        return self._access
+
+    def expired(self) -> None:
+        """The token was refused: fetch a fresh one next time."""
+        self._access = None
+
     def call(self, method: str, path: str, body: dict[str, object] | None = None) -> dict[str, Any]:
         for attempt in (1, 2):
-            if self._access is None:
-                self._access = google_oauth.refresh(self.client, self.refresh_token, self.http)
-            headers = {"Authorization": f"Bearer {self._access}"}
+            headers = {"Authorization": f"Bearer {self.access_token()}"}
             data = None
             if body is not None:
                 headers["Content-Type"] = "application/json"
@@ -108,25 +116,74 @@ class GmailApiMailbox:
         # Gmail's `after:` is exclusive and by day, so ask from the day before. Inbox and spam,
         # matching what IMAP's INBOX would hold plus replies Gmail misfiled.
         after = (since - timedelta(days=1)).strftime("%Y/%m/%d")
-        query = f"after:{after} -in:sent -in:drafts -in:trash"
+        return self.search(f"after:{after} -in:sent -in:drafts -in:trash", spam=True)
+
+    def sent_letters(self) -> list[IncomingMail]:
+        """Every letter Stealth sent from this account: they all carry "[Ref STL-...]".
+
+        From the account itself, so a sent copy (Google sign-in) or a BCC copy (app password)
+        both count. Callers check the reference properly; this only narrows the search.
+        """
+        return self.search('from:me subject:"Ref STL" -in:drafts -in:trash', spam=False)
+
+    def search(self, query: str, *, spam: bool) -> list[IncomingMail]:
+        """Every message matching a Gmail search, up to MAX_MESSAGES, never from the bin."""
         found: list[IncomingMail] = []
         page = ""
         while len(found) < MAX_MESSAGES:
-            params = {"q": query, "maxResults": str(PAGE_SIZE), "includeSpamTrash": "true"}
+            params = {"q": query, "maxResults": str(PAGE_SIZE)}
+            if spam:
+                params["includeSpamTrash"] = "true"
             if page:
                 params["pageToken"] = page
             listing = self.session.call("GET", f"messages?{urllib.parse.urlencode(params)}")
             for item in listing.get("messages", []):
                 if "TRASH" in item.get("labelIds", []):
                     continue
-                message = self.session.call("GET", f"messages/{item['id']}?format=raw")
-                if "TRASH" in message.get("labelIds", []):
-                    continue
-                found.append(IncomingMail(raw=base64.urlsafe_b64decode(message["raw"] + "==")))
+                mail = self._fetch(str(item["id"]))
+                if mail is not None:
+                    found.append(mail)
             page = str(listing.get("nextPageToken", ""))
             if not page:
                 break
         return found
+
+    def _fetch(self, message_id: str) -> IncomingMail | None:
+        """One message, whole, or None if it's in the bin."""
+        message = self.session.call("GET", f"messages/{message_id}?format=raw")
+        if "TRASH" in message.get("labelIds", []):
+            return None
+        raw = base64.urlsafe_b64decode(message["raw"] + "==")
+        return IncomingMail(raw=raw, thread_id=str(message.get("threadId", "")))
+
+    # Rebuilding a lost profile (stealth.rebuild) ------------------------------------------------
+
+    def thread(self, thread_id: str) -> list[IncomingMail]:
+        """Every message in one Gmail conversation, such as a letter and the replies to it."""
+        listing = self.session.call(
+            "GET", f"threads/{urllib.parse.quote(thread_id)}?format=minimal"
+        )
+        found = []
+        for item in listing.get("messages", []):
+            mail = self._fetch(str(item["id"]))
+            if mail is not None:
+                found.append(mail)
+        return found
+
+    def replies_since(self, since: date, domains: list[str]) -> list[IncomingMail]:
+        """Mail that may answer Stealth letters: quoting a case reference, or from one of these
+        companies' domains. Not from you, spam included, never the bin."""
+        after = (since - timedelta(days=1)).strftime("%Y/%m/%d")
+        base = f"after:{after} -from:me -in:drafts -in:trash"
+        queries = [f'{base} "STL"']
+        for start in range(0, len(domains), 20):  # Gmail queries have a length limit
+            chunk = " OR ".join(domains[start : start + 20])
+            queries.append(f"{base} from:({chunk})")
+        found: dict[bytes, IncomingMail] = {}
+        for query in queries:
+            for mail in self.search(query, spam=True):
+                found.setdefault(mail.raw, mail)
+        return list(found.values())
 
 
 def finish_sign_in(

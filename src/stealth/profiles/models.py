@@ -38,6 +38,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "autopilot": False,
     "autopilot_explained": False,
     "autopilot_from": None,
+    # Weekly encrypted backups to the person's Google Drive (stealth.backup), on Google sign-in.
+    "backup_drive": True,
+    "last_backup": None,  # ISO time of the last backup that worked
+    "last_backup_try": None,  # ISO time of the last attempt, worked or not
+    "last_backup_result": "",
 }
 
 
@@ -65,6 +70,10 @@ class Settings:
     autopilot: bool = False
     autopilot_explained: bool = False
     autopilot_from: str | None = None  # ISO date: no first letters or repeats before it
+    backup_drive: bool = True
+    last_backup: str | None = None
+    last_backup_try: str | None = None
+    last_backup_result: str = ""
 
 
 @dataclass

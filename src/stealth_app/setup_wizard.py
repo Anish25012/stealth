@@ -17,10 +17,12 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
+from stealth import backup
 from stealth.cases import engine
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.jurisdictions import choices
 from stealth.mail import gmail_api, google_oauth
+from stealth.mail.google_drive import Drive
 from stealth.profiles.models import (
     MICROSOFT_DOMAINS,
     PROVIDERS,
@@ -64,6 +66,10 @@ class Draft:
     recovery_code: str | None = None
     values: dict[str, str] = field(default_factory=dict)  # last form, to refill after an error
     google: google_oauth.SignIn | None = None  # a Google sign-in waiting for the browser
+    # Restoring from a backup: the Google account signed in to, and its refresh token, held
+    # only until the backup is opened.
+    restore_address: str = ""
+    restore_token: str = ""
 
 
 def _lines(text: str) -> list[str]:
@@ -120,7 +126,15 @@ def install(app: FastAPI, state: State) -> None:
         if current.profile_id is not None:
             drafts.pop("current")  # a finished or abandoned run: start again cleanly
             current = draft()
-        return step(request, "setup_who.html", 1, methods=CONSENT_METHODS, errors={}, values={})
+        return step(
+            request,
+            "setup_who.html",
+            1,
+            methods=CONSENT_METHODS,
+            errors={},
+            values={},
+            google=google_oauth.client() is not None,
+        )
 
     @app.post("/setup/who")
     async def who(request: Request) -> Response:
@@ -137,7 +151,13 @@ def install(app: FastAPI, state: State) -> None:
                 errors["agreed"] = "Stealth can only write for someone who has agreed to it."
         if errors:
             return step(
-                request, "setup_who.html", 1, methods=CONSENT_METHODS, errors=errors, values=form
+                request,
+                "setup_who.html",
+                1,
+                methods=CONSENT_METHODS,
+                errors=errors,
+                values=form,
+                google=google_oauth.client() is not None,
             )
         current.helper_name = form.get("helper_name", "").strip()
         current.consent_method = form.get("consent_method", "")
@@ -362,6 +382,112 @@ def install(app: FastAPI, state: State) -> None:
         if "current" in reconnecting:
             reconnecting.pop("current").close()
         return redirect("/settings")
+
+    # Or restore from a backup in Google Drive (stealth.backup) ------------------------------
+
+    def restore_page(request: Request, errors: dict[str, str]) -> Response:
+        current = draft()
+        backups = None
+        if current.restore_token:
+            client = google_oauth.client()
+            assert client is not None
+            drive = Drive(gmail_api.GmailSession(client, current.restore_token))
+            backups = backup.newest_per_profile(drive)
+        return render(
+            request,
+            "setup_restore.html",
+            title="Restore from a backup",
+            backups=backups,
+            address=current.restore_address,
+            errors=errors,
+        )
+
+    @app.get("/setup/restore", response_class=HTMLResponse)
+    def restore_start_page(request: Request) -> Response:
+        if google_oauth.client() is None:
+            return redirect("/setup")
+        return restore_page(request, {})
+
+    @app.post("/setup/restore/google")
+    async def restore_sign_in(request: Request) -> Response:
+        await read_form(request)
+        current = draft()
+        client = google_oauth.client()
+        if client is None:
+            return redirect("/setup")
+        if current.google is not None:
+            current.google.close()
+        current.google = google_oauth.start(client)
+        google_oauth.open_browser(current.google.url)
+        return redirect("/setup/restore/google")
+
+    @app.get("/setup/restore/google", response_class=HTMLResponse)
+    def restore_wait(request: Request) -> Response:
+        current = draft()
+        sign_in = current.google
+        if sign_in is None:
+            return redirect("/setup/restore")
+        answer = sign_in.poll()
+        if answer is None:
+            return render(
+                request,
+                "setup_google.html",
+                title="Sign in with Google",
+                url=sign_in.url,
+                cancel_url="/setup/restore/google/cancel",
+                cancel_label="Cancel",
+            )
+        current.google = None
+        try:
+            current.restore_address, current.restore_token = gmail_api.finish_sign_in(
+                sign_in, answer
+            )
+        except StealthError as exc:
+            return restore_page(request, {"google": exc.message + (f" {exc.hint or ''}")})
+        return redirect("/setup/restore")
+
+    @app.post("/setup/restore/google/cancel")
+    async def restore_cancel(request: Request) -> Response:
+        await read_form(request)
+        current = draft()
+        if current.google is not None:
+            current.google.close()
+            current.google = None
+        return redirect("/setup/restore")
+
+    @app.post("/setup/restore")
+    async def restore_open(request: Request) -> Response:
+        form = _flat(await read_form(request))
+        current = draft()
+        client = google_oauth.client()
+        if not current.restore_token or client is None:
+            return redirect("/setup/restore")
+        if not form.get("code", "").strip():
+            return restore_page(request, {"code": "Enter your recovery code."})
+        drive = Drive(gmail_api.GmailSession(client, current.restore_token))
+        chosen = form.get("backup", "")
+        if chosen not in {f.file.id for f in backup.newest_per_profile(drive)}:
+            return restore_page(request, {"backup": "Choose one of the backups listed."})
+        data = drive.download(chosen)
+        if not state.workspace.lock.acquire(blocking=False):
+            raise StealthError("Stealth is busy with something else right now.")
+        try:
+            store = state.workspace.store
+            try:
+                restored = backup.open_backup(store, data, form["code"])
+            except StealthError as exc:
+                return restore_page(request, {"code": exc.message + (f" {exc.hint or ''}")})
+            with store.open(restored) as profile:
+                previous = profile.mail_account()
+                own = previous.is_own_mailbox if previous else True
+                profile.save_mail_account(
+                    google_account(current.restore_address, is_own_mailbox=own),
+                    password=current.restore_token,
+                )
+        finally:
+            state.workspace.lock.release()
+        drafts.pop("current", None)  # forget the token held for this
+        return redirect("/")
 
     # 4. Recovery code -----------------------------------------------------------------------
 

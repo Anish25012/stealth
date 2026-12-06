@@ -11,8 +11,10 @@ sign-in means nobody has to make an app password. This follows Google's guidance
   in open-source code gives nobody access to anyone's mail. Only the refresh token does, and that
   lives in the computer's keychain.
 
-Two permissions only: send mail, and read it. Not "modify", so Stealth still can't change or
-delete anything in the mailbox, just as with IMAP.
+Two mail permissions only: send mail, and read it. Not "modify", so Stealth still can't change or
+delete anything in the mailbox, just as with IMAP. A third, optional permission lets Stealth keep
+its own encrypted backups in a hidden app folder in the person's Google Drive (`drive.appdata`): it
+can't see any of their other files. Unticking it on Google's screen only turns backups off.
 """
 
 from __future__ import annotations
@@ -42,7 +44,9 @@ TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - a URL, not a p
 REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 SEND_SCOPE = "https://www.googleapis.com/auth/gmail.send"
 READ_SCOPE = "https://www.googleapis.com/auth/gmail.readonly"
-SCOPES = (SEND_SCOPE, READ_SCOPE)
+DRIVE_SCOPE = "https://www.googleapis.com/auth/drive.appdata"  # backups: its own folder only
+REQUIRED_SCOPES = (SEND_SCOPE, READ_SCOPE)
+SCOPES = (*REQUIRED_SCOPES, DRIVE_SCOPE)
 TIMEOUT = 30
 SIGN_IN_MINUTES = 5
 
@@ -84,12 +88,21 @@ def https_request(
     method: str, url: str, headers: dict[str, str], body: bytes | None
 ) -> tuple[int, bytes]:
     """One HTTPS request, verified against the OS trust store. Returns (status, body)."""
+    status, _headers, data = https_request_with_headers(method, url, headers, body)
+    return status, data
+
+
+def https_request_with_headers(
+    method: str, url: str, headers: dict[str, str], body: bytes | None
+) -> tuple[int, dict[str, str], bytes]:
+    """As `https_request`, with the response headers too (lower-case names)."""
     request = urllib.request.Request(url, data=body, headers=headers, method=method)  # noqa: S310
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT, context=tls.context()) as response:  # noqa: S310
-            return response.status, response.read()
+            found = {k.lower(): v for k, v in response.headers.items()}
+            return response.status, found, response.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         raise MailConnectionError(
             "Stealth couldn't reach Google.",
@@ -296,7 +309,7 @@ def exchange(sign_in: SignIn, code: str, http_: Http = https_request) -> Tokens:
         raise MailAuthError("Google didn't finish the sign-in.", hint="Try signing in again.")
     # Google's consent screen lets people untick individual permissions.
     granted = set(str(data.get("scope", "")).split())
-    if not set(SCOPES) <= granted:
+    if not set(REQUIRED_SCOPES) <= granted:
         missing = "read" if READ_SCOPE not in granted else "send"
         raise MailAuthError(
             f"Stealth wasn't allowed to {missing} your email.",

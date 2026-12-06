@@ -1,0 +1,247 @@
+"""Encrypted backups to Google Drive, and restoring them with the recovery code."""
+
+import io
+import json
+import zipfile
+from datetime import UTC, datetime, timedelta
+
+import pytest
+
+from stealth import backup
+from stealth.cases.state import all_cases, create_case
+from stealth.core import clock
+from stealth.core.errors import DatabaseKeyError, MailAuthError, ProfileError
+from stealth.core.secrets import MemoryStore
+from stealth.mail import google_oauth
+from stealth.mail.gmail_api import GmailSession
+from stealth.mail.google_drive import FILES, UPLOAD, Drive, StoredFile
+from stealth.profiles.models import google_account
+from stealth.profiles.store import ProfileStore
+
+NOW = datetime(2026, 12, 6, 9, tzinfo=UTC)
+
+
+class FakeDrive:
+    """Stealth's Drive app folder, in memory."""
+
+    def __init__(self):
+        self.stored: dict[str, tuple[str, bytes, datetime]] = {}
+        self.refuse = False
+
+    def upload(self, name, data):
+        if self.refuse:
+            raise MailAuthError("Stealth isn't allowed to keep backups in your Google Drive.")
+        file_id = f"f{len(self.stored)}"
+        self.stored[file_id] = (name, data, clock.now())
+        return file_id
+
+    def files(self, prefix=""):
+        found = [
+            StoredFile(i, n, when, len(d))
+            for i, (n, d, when) in self.stored.items()
+            if n.startswith(prefix)
+        ]
+        return sorted(found, key=lambda f: f.created, reverse=True)
+
+    def download(self, file_id):
+        return self.stored[file_id][1]
+
+    def delete(self, file_id):
+        del self.stored[file_id]
+
+
+@pytest.fixture
+def google_profile(store, person):
+    profile_id, code = store.create()
+    with store.open(profile_id) as profile:
+        profile.save_person(person)
+        profile.save_mail_account(google_account("person@gmail.com", is_own_mailbox=True), "r")
+        create_case(
+            profile.conn,
+            broker_id="acme",
+            broker_name="Acme Ltd",
+            broker_domain="acme.example",
+            category="data-aggregator",
+            method="email",
+            contact="privacy@acme.example",
+            tier="core",
+            template="erasure",
+            ref="STL-0000AAAA",
+        )
+        (profile.evidence / "acme").mkdir()
+        (profile.evidence / "acme" / "letter.eml").write_bytes(b"Subject: hello\r\n\r\nbody")
+        yield profile, code
+
+
+def _new_computer(tmp_path):
+    return ProfileStore(MemoryStore(), home=tmp_path / "new-computer")
+
+
+def test_a_backup_is_encrypted_and_restores_everything(google_profile, tmp_path):
+    profile, code = google_profile
+    clock.set_time(NOW)
+    drive = FakeDrive()
+    backup.back_up(profile, drive)
+    ((name, data, _),) = drive.stored.values()
+    assert name.startswith(f"stealth-backup-{profile.id}-")
+    assert b"Acme" not in data and b"hello" not in data and b"PK" not in data[60:200]
+
+    store = _new_computer(tmp_path)
+    restored = backup.open_backup(store, data, code)
+    assert restored == profile.id
+    assert store.active_id() == profile.id
+    with store.open(restored) as copy:
+        assert [c.ref for c in all_cases(copy.conn)] == ["STL-0000AAAA"]
+        assert (copy.evidence / "acme" / "letter.eml").read_bytes().startswith(b"Subject: hello")
+        assert copy.person().display_name == "Test Person"
+    assert profile.settings().last_backup == NOW.isoformat()
+
+
+def test_the_wrong_recovery_code_opens_nothing(google_profile, tmp_path):
+    profile, _code = google_profile
+    drive = FakeDrive()
+    backup.back_up(profile, drive)
+    data = next(iter(drive.stored.values()))[1]
+    store = _new_computer(tmp_path)
+    with pytest.raises(DatabaseKeyError):
+        backup.open_backup(store, data, "AAAAA-AAAAA-AAAAA-AAAAA-AAAAA")
+    assert store.list_ids() == []
+    assert not (store.root / profile.id).exists()
+
+
+def test_a_tampered_backup_is_refused(google_profile, tmp_path):
+    profile, code = google_profile
+    drive = FakeDrive()
+    backup.back_up(profile, drive)
+    data = bytearray(next(iter(drive.stored.values()))[1])
+    data[-5] ^= 0xFF
+    with pytest.raises(ProfileError, match="damaged"):
+        backup.open_backup(_new_computer(tmp_path), bytes(data), code)
+
+
+def test_restoring_never_overwrites_a_profile_already_here(google_profile, store):
+    profile, code = google_profile
+    drive = FakeDrive()
+    backup.back_up(profile, drive)
+    data = next(iter(drive.stored.values()))[1]
+    with pytest.raises(ProfileError, match="already on this computer"):
+        backup.open_backup(store, data, code)
+
+
+def test_a_backup_cant_write_outside_its_folder(google_profile, tmp_path):
+    profile, code = google_profile
+    data = backup.seal(profile)
+    header, header_bytes, _sealed = backup._parse(data)
+    # Build a hostile archive sealed with the right key, to prove the path check is what stops it.
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    from stealth.profiles import keys
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("../escaped.txt", "x")
+    db_key = keys.unwrap_text(code, str(header["wrapped"]))
+    sealed = AESGCM(backup._backup_key(db_key)).encrypt(
+        bytes.fromhex(str(header["nonce"])), buffer.getvalue(), header_bytes
+    )
+    hostile = backup.MAGIC + len(header_bytes).to_bytes(4, "big") + header_bytes + sealed
+    store = _new_computer(tmp_path)
+    with pytest.raises(ProfileError, match="damaged") as refused:
+        backup.open_backup(store, hostile, code)
+    assert "outside" in (refused.value.hint or "")
+    assert not (store.root / "escaped.txt").exists()
+    assert not (store.root / profile.id).exists()
+
+
+def test_only_the_newest_five_are_kept(google_profile):
+    profile, _code = google_profile
+    drive = FakeDrive()
+    for day in range(7):
+        clock.set_time(NOW + timedelta(days=7 * day))
+        backup.back_up(profile, drive)
+    assert len(drive.stored) == backup.KEEP
+    newest = backup.newest_per_profile(drive)
+    assert [f.profile_id for f in newest] == [profile.id]
+    assert newest[0].file.created == NOW + timedelta(days=42)
+
+
+def test_backups_are_weekly_and_retried_daily_after_a_failure(google_profile):
+    profile, _code = google_profile
+    clock.set_time(NOW)
+    assert backup.due(profile, NOW)
+    backup.back_up(profile, FakeDrive())
+    assert not backup.due(profile, NOW + timedelta(days=6))
+    assert backup.due(profile, NOW + timedelta(days=7))
+
+    clock.set_time(NOW + timedelta(days=7))
+    broken = FakeDrive()
+    broken.refuse = True
+    with pytest.raises(MailAuthError):
+        backup.back_up(profile, broken)
+    assert "isn't allowed" in profile.settings().last_backup_result
+    assert not backup.due(profile, NOW + timedelta(days=7, hours=12))
+    assert backup.due(profile, NOW + timedelta(days=8))
+
+
+def test_no_backups_without_google_sign_in_or_when_turned_off(profile, google_profile):
+    assert not backup.due(profile, NOW)  # app-password mail: no Drive
+    google, _code = google_profile
+    google.save_settings(backup_drive=False)
+    assert not backup.due(google, NOW)
+
+
+# The Drive client, against a pretend Google ------------------------------------------------
+
+
+class FakeDriveApi:
+    def __init__(self, status=200):
+        self.status = status
+        self.requests = []
+        self.files = {}
+
+    def __call__(self, method, url, headers, body):
+        self.requests.append((method, url, headers, body))
+        if self.status != 200:
+            return self.status, {}, b'{"error": {"message": "insufficient scopes"}}'
+        if method == "POST" and url.startswith(UPLOAD):
+            meta = json.loads(body)
+            assert meta["parents"] == ["appDataFolder"]
+            self.pending = meta["name"]
+            return 200, {"location": f"{UPLOAD}?upload_id=abc"}, b""
+        if method == "PUT":
+            self.files["id1"] = (self.pending, body)
+            return 200, {}, b'{"id": "id1"}'
+        if method == "GET" and url.startswith(f"{FILES}?"):
+            listing = [
+                {"id": i, "name": n, "createdTime": "2026-12-06T09:00:00Z", "size": str(len(d))}
+                for i, (n, d) in self.files.items()
+            ]
+            return 200, {}, json.dumps({"files": listing}).encode()
+        if method == "GET" and url.endswith("alt=media"):
+            return 200, {}, self.files["id1"][1]
+        return 404, {}, b"{}"
+
+
+def _session():
+    def token(method, url, headers, body):
+        assert url == google_oauth.TOKEN_URL
+        return 200, b'{"access_token": "a"}'
+
+    return GmailSession(google_oauth.Client("id", "s"), "refresh", token)
+
+
+def test_drive_uploads_to_its_app_folder_only_and_reads_back():
+    api = FakeDriveApi()
+    drive = Drive(_session(), api)
+    assert drive.upload("stealth-backup-abc-x.bin", b"sealed") == "id1"
+    assert [f.name for f in drive.files("stealth-backup-")] == ["stealth-backup-abc-x.bin"]
+    assert drive.download("id1") == b"sealed"
+    listing = next(r[1] for r in api.requests if r[0] == "GET" and "spaces=" in r[1])
+    assert "spaces=appDataFolder" in listing
+    assert all(r[2]["Authorization"] == "Bearer a" for r in api.requests)
+
+
+def test_drive_without_permission_says_sign_in_again():
+    drive = Drive(_session(), FakeDriveApi(status=403))
+    with pytest.raises(MailAuthError, match="isn't allowed to keep backups"):
+        drive.files()

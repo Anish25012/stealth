@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.responses import Response
 
-from stealth import __version__, alerts, autopilot, cycle
+from stealth import __version__, alerts, autopilot, backup, cycle
 from stealth.cases import engine
 from stealth.cases.state import Status, find_case
 from stealth.core.errors import ProfileError, StealthError
@@ -29,6 +29,7 @@ from stealth.core.logging_scrub import add_known_values
 from stealth.custom import store as custom
 from stealth.inbox import responses
 from stealth.mail import google_oauth
+from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
 from stealth_app import autostart, monthly, updates, views
@@ -545,6 +546,17 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with changing(state) as profile:
             profile.save_settings(auto_complaints=first(form, "auto_complaints") == "yes")
         return redirect("/settings#complaints-h")
+
+    @app.post("/settings/backup")
+    async def backup_setting(request: Request) -> Response:
+        form = await read_form(request)
+        if state.workspace.demo:
+            raise StealthError("The demo has nothing to back up.", hint="Leave the demo first.")
+        with changing(state) as profile:
+            profile.save_settings(backup_drive=first(form, "backup_drive") == "yes")
+            if first(form, "now") == "yes":
+                backup.back_up(profile, open_drive(profile))
+        return redirect("/settings#backup-h")
 
     @app.get("/help", response_class=HTMLResponse)
     def help_page(request: Request) -> Response:

@@ -17,13 +17,15 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from stealth import alerts, cycle
+from stealth import alerts, backup, cycle
+from stealth.backup import BackupStore
 from stealth.breaches import store as breach_store
 from stealth.breaches.provider import BreachKeyError, BreachProvider
 from stealth.core import clock
 from stealth.core.errors import MailAuthError, MailConnectionError, StealthError
 from stealth.core.logging_scrub import add_known_values
 from stealth.profiles.models import Settings
+from stealth.profiles.store import Profile
 from stealth_app import monthly, updates, views
 from stealth_app.workspace import Workspace
 
@@ -74,6 +76,7 @@ class Scheduler:
         check_updates: Callable[[], updates.CheckResult] | None = None,
         update_state: Callable[[], updates.UpdateState] = updates.load,
         breach_provider: Callable[[str], BreachProvider] | None = None,
+        backups: Callable[[Profile], BackupStore] | None = None,
     ) -> None:
         self.workspace = workspace  # always the real one: the demo looks after itself
         self.notify = notify or (lambda _title, _message: None)
@@ -84,6 +87,8 @@ class Scheduler:
         # None in tests too: given an API key, makes the provider that checks Have I Been Pwned.
         self.breach_provider = breach_provider
         self._breach_retry_at: dict[str, datetime] = {}
+        # None in tests too: opens Stealth's backup folder in the profile's Google Drive.
+        self.backups = backups
         self.started = now()
         self._retry_at: dict[str, datetime] = {}
         self._stop = threading.Event()
@@ -125,8 +130,38 @@ class Scheduler:
             outcomes.append(outcome)
             self._announce_report(profile_id)
             self._check_breaches(profile_id, now)
+            self._back_up(profile_id, now)
             self._announce_alerts(profile_id)
         return outcomes
+
+    def _back_up(self, profile_id: str, now: datetime) -> None:
+        """The weekly encrypted backup to Google Drive. A failure says so once, then retries."""
+        if self.backups is None:
+            return
+        if not self.workspace.lock.acquire(blocking=False):
+            return  # busy: the next tick will do it
+        try:
+            with self.workspace.store.open(profile_id) as profile:
+                if not backup.due(profile, now):
+                    return
+                try:
+                    backup.back_up(profile, self.backups(profile))
+                except MailAuthError as exc:
+                    if alerts.open_alerts(profile, "backup:"):
+                        return  # already said, and not dismissed yet
+                    alerts.add_alert(
+                        profile,
+                        "backup:permission",
+                        title="Backups to Google Drive have stopped",
+                        message=f"{exc.message} {exc.hint or ''}".strip(),
+                        link="/settings#mail-h",
+                    )
+                except StealthError as exc:
+                    log.info("backup didn't finish: %s", exc.message)
+        except Exception:  # a backup must never stop the daily checks
+            log.exception("backup failed")
+        finally:
+            self.workspace.lock.release()
 
     def _check_breaches(self, profile_id: str, now: datetime) -> None:
         """Check Have I Been Pwned when it's due. New breaches become alerts for the tray."""

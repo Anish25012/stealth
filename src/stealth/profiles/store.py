@@ -230,6 +230,23 @@ class ProfileStore:
         finally:
             conn.close()
 
+    def adopt(self, profile_id: str, db_key: bytes) -> None:
+        """List a profile folder that was put back from a backup, and keep its key.
+
+        The database is opened first, so a folder that doesn't match the key is never listed.
+        """
+        conn = open_db(self.root / profile_id / "stealth.db", db_key)
+        try:
+            migrate(conn)
+        finally:
+            conn.close()
+        keys.save_db_key(self.secrets, profile_id, db_key)
+        index = self._read_index()
+        if profile_id not in index["profiles"]:
+            index["profiles"].append(profile_id)
+        index["active"] = profile_id
+        self._write_index(index)
+
     def restore_key(self, profile_id: str, code: str) -> None:
         """Put a profile's key back in the keychain using its recovery code."""
         key = keys.unwrap_key(code, self.root / profile_id / "key.wrapped")
