@@ -227,7 +227,8 @@ def test_the_scheduler_checks_reloads_the_list_and_mentions_a_new_version(store)
 
     def check():
         calls.append(1)
-        return updates.CheckResult(updates.UpdateState(), list_updated=True, new_app="0.2.0")
+        state = updates.UpdateState(latest_app="9.2.0")
+        return updates.CheckResult(state, list_updated=True, new_app="9.2.0")
 
     start = datetime(2026, 11, 7, 12, tzinfo=UTC)
     times = iter([start, start + timedelta(hours=1)])
@@ -241,9 +242,7 @@ def test_the_scheduler_checks_reloads_the_list_and_mentions_a_new_version(store)
     scheduler.tick()
     assert calls == [1]
     assert workspace._brokers is None  # the next use loads the new list
-    assert notices == [
-        ("Stealth update", "Stealth 0.2.0 is out. Open Settings in Stealth to download it.")
-    ]
+    assert notices == [("Stealth update", "Stealth 9.2.0 is out. Open Stealth to install it.")]
 
 
 def test_without_a_checker_the_scheduler_never_goes_online(store):

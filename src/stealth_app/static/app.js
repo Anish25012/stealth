@@ -110,3 +110,34 @@ document.querySelectorAll('input[name="theme"], input[name="accent"]').forEach((
     requestAnimationFrame(step);
   });
 })();
+
+// "Stealth X is available. Install now?" The check runs as Stealth starts, so the first page can
+// load before the answer's in: ask again for a while. Settings has the same choice as a plain button.
+(() => {
+  if (!("askForUpdate" in document.documentElement.dataset)) return;
+  const busy = document.body.classList.contains("refreshing");
+  if (busy || location.pathname.startsWith("/setup") || !window.HTMLDialogElement) return;
+  let tries = 40;
+  const ask = async () => {
+    const response = await fetch("/updates/offer").catch(() => null);
+    if (response?.status === 202 && --tries > 0) setTimeout(ask, 4000);
+    if (response?.status !== 200) return;
+    const holder = document.createElement("div");
+    holder.innerHTML = await response.text();
+    const sheet = holder.querySelector("dialog");
+    // Never on top of another sheet: the next page will offer it.
+    if (!sheet || document.querySelector("dialog[open]")) return;
+    document.body.append(sheet);
+    // "Not now", Escape and a click outside all close it, and all mean not until the next launch.
+    sheet.addEventListener("close", () => {
+      const csrf = sheet.querySelector('input[name="csrf"]').value;
+      fetch("/updates/later", { method: "POST", body: new URLSearchParams({ csrf }) });
+      sheet.remove();
+    });
+    sheet.addEventListener("click", (event) => {
+      if (event.target === sheet) sheet.close();
+    });
+    sheet.showModal();
+  };
+  ask();
+})();

@@ -118,6 +118,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   sent letters' `[Ref STL-...]`, replaying letters and replies in date order with the clock set
   to each one's time. The dry run replays into a throwaway profile. A live rebuild pauses
   Autopilot. Letters to companies not in the broker list are listed, never guessed.
+- In-app updates (`stealth_app/app_update.py`): checked at launch and daily, installed only after
+  "Install now", Windows installed copies only. The installer comes from GitHub only, must match
+  `SHA256SUMS`, and `SHA256SUMS` must be signed with the broker list's key (`SHA256SUMS.sig`, made by
+  `tools/sign_checksums.py` in the release job). The installer opens as a normal window, never
+  silently. Releases before 0.3.5 have no signature, so they can't be installed this way.
 - Phase 4 (form pre-fill, mobile app) is plan-only: ask before building.
 
 ## Where things stand

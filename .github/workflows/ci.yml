@@ -115,6 +115,27 @@ jobs:
           Start-Sleep 3
           if (Test-Path $app) { throw "uninstall left the app behind" }
 
+      # An in-app update keeps the installer's file locked while it runs (app_update.locked), so
+      # check that a real installer still works that way.
+      - name: Install with the installer's file locked, as an in-app update does (Windows)
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+
+          from stealth_app import app_update
+
+          setup = Path(Path("dist/artifact.txt").read_text("utf-8").strip())
+          quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+          with app_update.locked(setup):
+              code = subprocess.run([str(setup), *quiet]).returncode
+          assert code == 0, f"the installer exited {code}"
+          app = Path(os.environ["LOCALAPPDATA"], "Programs", "Stealth")
+          assert (app / "Stealth.exe").exists(), "not installed"
+          subprocess.run([str(app / "unins000.exe"), *quiet[:2]], check=True)
+
       - name: Mount, smoke test (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -176,6 +197,18 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: cd artifacts && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      # Installed copies only accept an update whose checksums are signed with this key, the same
+      # one that signs the broker list. Whatever is installed here can reach the key, so it's only
+      # what signing needs, at exact versions with known hashes.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: "python -m pip install --require-hashes --only-binary :all: -r tools/sign-requirements.txt"
+      - name: Sign the checksums
+        env:
+          PYTHONPATH: src
+          BROKER_LIST_KEY: ${{ secrets.BROKER_LIST_KEY }}
+        run: python tools/sign_checksums.py artifacts
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: artifacts/*

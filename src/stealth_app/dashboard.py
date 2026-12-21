@@ -32,7 +32,7 @@ from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import autostart, monthly, updates, views
+from stealth_app import app_update, autostart, monthly, updates, views
 from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
 
 CSRF_FIELD = "csrf"
@@ -60,10 +60,23 @@ class State:
     jobs: Jobs
     demo: DemoWorkspace | None = None
     phone: Any = None  # a running phone.PhoneView, if phone view is on
+    # Whether this launch's look for updates is still running, and the version turned down since
+    # launch. "Not now" lasts until Stealth next starts, so it isn't saved.
+    updates_pending: Callable[[], bool] = lambda: False
+    update_declined: str | None = None
 
     @property
     def workspace(self) -> Workspace:
         return self.demo or self.real
+
+
+def offered_update(state: State) -> str | None:
+    """The newer version to ask about in the window, unless it was turned down since launch."""
+    found = updates.load()
+    version = updates.newer_app(found) if found.enabled else None
+    if state.workspace.demo or not app_update.supported() or version == state.update_declined:
+        return None
+    return version
 
 
 def render(
@@ -87,6 +100,8 @@ def render(
     page = TEMPLATES.get_template(name).render(
         csrf=state.csrf,
         demo=state.workspace.demo,
+        # Only then does the page's script ask for the "Install now?" sheet.
+        ask_for_update=state.updates_pending() or offered_update(state) is not None,
         version=__version__,
         path=request.url.path,
         jurisdiction=jurisdiction,
@@ -446,6 +461,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         phone = state.phone if state.phone is not None and state.phone.active() else None
         return {
             "updates": updates.load(),
+            "new_app": updates.newer_app(updates.load()),
+            "can_install": app_update.supported(),
             "list_version": updates.list_version(),
             "phone": phone,
         }
@@ -484,6 +501,49 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         if result.list_updated:
             state.real.forget_brokers()
         return redirect("/settings#updates-h")
+
+    @app.get("/updates/offer")
+    def update_offer(request: Request) -> Response:
+        """The "Install now?" sheet, for the window to show. 202 means ask again shortly."""
+        pending = state.updates_pending()  # before reading the result, or it could be missed
+        version = offered_update(state)
+        if version is None:
+            return Response(status_code=202 if pending else 204)
+        return render(
+            request, "update_offer.html", new_app=version, page=app_update.release_page(version)
+        )
+
+    @app.post("/updates/later")
+    async def update_later(request: Request) -> Response:
+        await read_form(request)
+        state.update_declined = updates.newer_app(updates.load())
+        return Response(status_code=204)
+
+    @app.post("/updates/install")
+    async def update_install(request: Request) -> Response:
+        """The person said yes: download the new version, check it and open its installer."""
+        form = await read_form(request)
+        version = updates.newer_app(updates.load())
+        if not app_update.supported() or version is None or first(form, "version") != version:
+            raise StealthError(
+                "There's no update to install.", hint="Choose Check now in Settings to look again."
+            )
+
+        def work(job: Job) -> None:
+            def progress(done: int, total: int | None) -> None:
+                size = (
+                    f"{done // 1_000_000} of {total // 1_000_000}" if total else done // 1_000_000
+                )
+                job.lines[-1] = f"Downloading from GitHub: {size} MB"
+
+            app_update.install(version, job.lines.append, progress)
+
+        # The job holds the real profiles' lock until the installer closes, so Stealth can't be
+        # in the middle of a check or a send when the installer asks it to quit.
+        job = state.jobs.start(
+            state.real, f"Updating to Stealth {version}", work, next_url="/settings#updates-h"
+        )
+        return redirect(f"/jobs/{job.id}")
 
     @app.post("/settings/automation")
     async def automation(request: Request) -> Response:
