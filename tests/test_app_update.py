@@ -38,7 +38,7 @@ def _private(key):
 def key(monkeypatch):
     pair = Ed25519PrivateKey.generate()
     public = base64.b64encode(pair.public_key().public_bytes_raw()).decode()
-    monkeypatch.setattr(signing, "PUBLIC_KEY", public)
+    monkeypatch.setattr(signing, "UPDATE_PUBLIC_KEY", public)
     return _private(pair)
 
 
@@ -105,6 +105,7 @@ def test_install_opens_the_checked_file(install, tmp_path):
     [
         "tampered",
         "wrong key",
+        "broker-list key",
         "edited sums",
         "missing signature",
         "other version",
@@ -124,6 +125,11 @@ def test_unsafe_downloads_are_removed(problem, install, release, key, tmp_path, 
     elif problem == "wrong key":
         other = _private(Ed25519PrivateKey.generate())
         release["SHA256SUMS.sig"] = Response(signing.sign(SUMS, other).encode())
+    elif problem == "broker-list key":  # a real project key, but not the one for updates
+        pair = Ed25519PrivateKey.generate()
+        public = base64.b64encode(pair.public_key().public_bytes_raw()).decode()
+        monkeypatch.setattr(signing, "BROKER_LIST_PUBLIC_KEY", public)
+        release["SHA256SUMS.sig"] = Response(signing.sign(SUMS, _private(pair)).encode())
     elif problem == "edited sums":
         release["SHA256SUMS"] = Response(SUMS.replace(b"  ", b" *"))
     elif problem == "missing signature":
@@ -448,11 +454,11 @@ def test_sign_checksums(case, code, key, tmp_path, monkeypatch):
         (tmp_path / "extra.exe").write_bytes(DATA)
     (tmp_path / "SHA256SUMS").write_bytes(sums)
     if case == "no key":
-        monkeypatch.delenv("BROKER_LIST_KEY", raising=False)
+        monkeypatch.delenv("UPDATE_SIGNING_KEY", raising=False)
     else:
         if case == "wrong key":
             key = _private(Ed25519PrivateKey.generate())
-        monkeypatch.setenv("BROKER_LIST_KEY", key)
+        monkeypatch.setenv("UPDATE_SIGNING_KEY", key)
     monkeypatch.setattr(sys, "argv", ["tools/sign_checksums.py", str(tmp_path)])
     with pytest.raises(SystemExit) as exit_info:
         runpy.run_path(sys.argv[0], run_name="__main__")

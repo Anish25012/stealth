@@ -178,6 +178,8 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [test, package]
     runs-on: ubuntu-latest
+    # The update key is this environment's secret. Only `v*` tags and `main` can use it.
+    environment: release-signing
     permissions:
       contents: write
       id-token: write
@@ -197,8 +199,8 @@ jobs:
           merge-multiple: true
       - name: Checksums
         run: cd artifacts && sha256sum * > SHA256SUMS && cat SHA256SUMS
-      # Installed copies only accept an update whose checksums are signed with this key, the same
-      # one that signs the broker list. Whatever is installed here can reach the key, so it's only
+      # Installed copies only accept an update whose checksums are signed with the update key,
+      # which signs nothing else. Whatever is installed here can reach the key, so it's only
       # what signing needs, at exact versions with known hashes.
       - uses: actions/setup-python@v5
         with:
@@ -207,7 +209,7 @@ jobs:
       - name: Sign the checksums
         env:
           PYTHONPATH: src
-          BROKER_LIST_KEY: ${{ secrets.BROKER_LIST_KEY }}
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
         run: python tools/sign_checksums.py artifacts
       - uses: actions/attest-build-provenance@v2
         with:
