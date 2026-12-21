@@ -115,6 +115,27 @@ jobs:
           Start-Sleep 3
           if (Test-Path $app) { throw "uninstall left the app behind" }
 
+      # An in-app update keeps the installer's file locked while it runs (app_update.locked), so
+      # check that a real installer still works that way.
+      - name: Install with the installer's file locked, as an in-app update does (Windows)
+        if: runner.os == 'Windows'
+        shell: python
+        run: |
+          import os
+          import subprocess
+          from pathlib import Path
+
+          from stealth_app import app_update
+
+          setup = Path(Path("dist/artifact.txt").read_text("utf-8").strip())
+          quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+          with app_update.locked(setup):
+              code = subprocess.run([str(setup), *quiet]).returncode
+          assert code == 0, f"the installer exited {code}"
+          app = Path(os.environ["LOCALAPPDATA"], "Programs", "Stealth")
+          assert (app / "Stealth.exe").exists(), "not installed"
+          subprocess.run([str(app / "unins000.exe"), *quiet[:2]], check=True)
+
       - name: Mount, smoke test (macOS)
         if: runner.os == 'macOS'
         run: |

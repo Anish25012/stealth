@@ -6,7 +6,8 @@ the person has chosen "Install now":
 1. download the release's `SHA256SUMS` and its signature, and the Windows installer, from GitHub;
 2. check the signature against the project's key built into the app (`registry/signing.py`), then
    check the installer against its line in `SHA256SUMS`;
-3. read the installer back from disk, check it again, and open it.
+3. lock the installer's file, check it again, and open it. The lock stays until the installer has
+   closed, so the file that runs is the file that was checked.
 
 The installer isn't code-signed, so these checks are what stands between a swapped file and this
 computer. If any of them fails, the download is deleted and nothing runs. The installer opens as
@@ -30,8 +31,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
-from collections.abc import Callable
-from contextlib import AbstractContextManager
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 from typing import IO, Any, Protocol
 from urllib.parse import urlsplit
@@ -52,7 +53,9 @@ MAX_TEXT = 64 * 1024
 MAX_INSTALLER = 300 * 1024 * 1024  # it's about 60 MB
 CHUNK = 256 * 1024
 TIMEOUT = 30
-MAX_SECONDS = 60 * 60  # for one whole download, however slowly it trickles in
+MAX_SECONDS = (
+    60 * 60
+)  # for one whole download, however slowly it trickles in (give or take TIMEOUT)
 INSTALLER_WAIT = 30 * 60  # how long the installer's window may hold up daily checks
 
 Progress = Callable[[int, int | None], None]
@@ -61,7 +64,7 @@ Progress = Callable[[int, int | None], None]
 class Response(Protocol):
     headers: Any
 
-    def read(self, amount: int, /) -> bytes: ...
+    def read1(self, amount: int, /) -> bytes: ...
 
 
 Open = Callable[[str], AbstractContextManager[Response]]
@@ -160,7 +163,9 @@ def _stream(
             length = str(response.headers.get("Content-Length") or "")
             total = int(length) if length.isdigit() else None
             done = 0
-            while chunk := response.read(CHUNK):
+            # read1 hands over what has arrived instead of waiting to fill the buffer, so no single
+            # read outlasts TIMEOUT and the deadline below is looked at often enough to hold.
+            while chunk := response.read1(CHUNK):
                 done += len(chunk)
                 if done > limit:
                     raise UpdateError(f"{name} was far bigger than expected, so it was stopped.")
@@ -223,6 +228,43 @@ def _check_file(path: Path, checksum: str) -> None:
 
 
 # Installing -------------------------------------------------------------------------------
+
+
+@contextmanager
+def locked(path: Path) -> Iterator[None]:
+    """Keep the file from being changed, replaced or deleted until the block ends.
+
+    Windows only, where the installer runs. Reading and running the file still work. Raises
+    OSError if something has it open for writing.
+    """
+    if sys.platform != "win32":  # only tests get here
+        yield
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CreateFileW.argtypes = [
+        wintypes.LPCWSTR,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.LPVOID,
+        wintypes.DWORD,
+        wintypes.DWORD,
+        wintypes.HANDLE,
+    ]
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, share_read, open_existing = 0x80000000, 0x1, 3
+    # Sharing for reading only: while this handle is open, Windows refuses anyone else's attempt
+    # to write to, delete or rename the file.
+    handle = kernel32.CreateFileW(str(path), generic_read, share_read, None, open_existing, 0, None)
+    if handle in (None, wintypes.HANDLE(-1).value):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        yield
+    finally:
+        kernel32.CloseHandle(handle)
 
 
 def launch(installer: Path) -> subprocess.Popen[bytes]:
@@ -296,10 +338,11 @@ def install(
         raise UpdateError(f"Stealth {version} isn't newer than this version.")
     try:
         installer, checksum = download(version, say, progress, open_, home)
-        _check_file(installer, checksum)  # again, right before it runs
-        process = _start(run, installer)
-        say("The installer is open. Follow its steps: it closes Stealth while it updates")
-        code = process.wait(timeout=INSTALLER_WAIT)
+        with locked(installer):
+            _check_file(installer, checksum)  # again, now that nothing can change it
+            process = _start(run, installer)
+            say("The installer is open. Follow its steps: it closes Stealth while it updates")
+            code = process.wait(timeout=INSTALLER_WAIT)
         if code != 0:
             raise UpdateError("The installer was closed before it finished.")
     except subprocess.TimeoutExpired:  # still open, so its file stays

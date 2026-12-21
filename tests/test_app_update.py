@@ -3,10 +3,12 @@
 import base64
 import hashlib
 import io
+import os
 import runpy
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import Mock
 from urllib.error import HTTPError
 from urllib.request import Request
@@ -139,9 +141,9 @@ def test_unsafe_downloads_are_removed(problem, install, release, key, tmp_path, 
     elif problem == "oversized":
         monkeypatch.setattr(app_update, "MAX_INSTALLER", len(DATA) - 1)
     elif problem == "disconnected":
-        release[NAME].read = Mock(side_effect=[DATA[:3], OSError("lost connection")])
+        release[NAME].read1 = Mock(side_effect=[DATA[:3], OSError("lost connection")])
     elif problem == "unexpected error":  # neither an UpdateError nor an OSError
-        release[NAME].read = Mock(side_effect=[DATA[:3], ValueError("bad port")])
+        release[NAME].read1 = Mock(side_effect=[DATA[:3], ValueError("bad port")])
     elif problem == "too slow":
         monkeypatch.setattr(app_update, "MAX_SECONDS", -1)
     elif problem == "swapped":
@@ -162,6 +164,85 @@ def test_unsafe_downloads_are_removed(problem, install, release, key, tmp_path, 
     assert isinstance(error.value, app_update.UnsafeUpdate) is not broken
     assert (app_update.release_page(VERSION) in error.value.hint) is broken
     assert ("Don't install" in error.value.hint) is not broken
+
+
+def test_a_trickling_download_stops_at_the_deadline(install, release, tmp_path, monkeypatch):
+    """A server sending a byte at a time, each just inside the connection's own timeout."""
+    clock = [0.0]
+
+    def trickle(_amount):
+        clock[0] += app_update.TIMEOUT - 1
+        return b"x"
+
+    release[NAME].read1 = Mock(side_effect=trickle)
+    release[NAME].read = Mock(side_effect=AssertionError("would wait to fill the whole buffer"))
+    monkeypatch.setattr(app_update.time, "monotonic", lambda: clock[0])
+    with pytest.raises(app_update.UpdateError, match="took too long"):
+        install()
+    assert clock[0] <= app_update.MAX_SECONDS + app_update.TIMEOUT
+    install.run.assert_not_called()
+    assert not (tmp_path / "updates").exists()
+
+
+windows_only = pytest.mark.skipif(sys.platform != "win32", reason="the installer is Windows only")
+
+
+@windows_only
+def test_the_installer_cant_be_changed_while_it_is_open(install, tmp_path):
+    attempts = []
+
+    def run(path):
+        for change in (
+            lambda: path.write_bytes(b"replacement"),
+            path.unlink,
+            lambda: path.rename(path.with_name("moved.exe")),
+        ):
+            with pytest.raises(PermissionError):
+                change()
+            attempts.append(path.read_bytes())
+        return install.run.return_value
+
+    install.run.side_effect = run
+    install()
+    assert attempts == [DATA] * 3
+    (tmp_path / "updates" / NAME).unlink()  # unlocked again once the installer has closed
+
+
+@windows_only
+def test_a_locked_installer_still_runs(key, tmp_path):
+    """The lock mustn't stop Windows starting the program: a real one, through the real launcher."""
+    program = Path(os.environ["SYSTEMROOT"], "System32", "whoami.exe").read_bytes()
+    sums = f"{hashlib.sha256(program).hexdigest()}  {NAME}\n".encode()
+    assets = {"SHA256SUMS": sums, "SHA256SUMS.sig": signing.sign(sums, key).encode(), NAME: program}
+    said = []
+    app_update.install(
+        VERSION,
+        said.append,
+        Mock(),
+        open_=lambda url: Response(assets[url.removeprefix(BASE)]),
+        home=tmp_path,
+        current="1.0.0",
+    )
+    assert said[-1].startswith("Installed.")
+
+
+@windows_only
+def test_something_still_writing_to_the_installer_stops_the_update(install, monkeypatch):
+    check = app_update._check_file
+    held = []
+
+    def hold_open(path, checksum):
+        check(path, checksum)
+        held.append(path.open("ab"))  # as a program still writing to it would
+
+    monkeypatch.setattr(app_update, "_check_file", hold_open)
+    try:
+        with pytest.raises(app_update.UpdateError, match="Couldn't save the download"):
+            install()
+    finally:
+        for handle in held:
+            handle.close()
+    install.run.assert_not_called()
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "0.9.9", "2.0.0-beta"])
