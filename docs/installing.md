@@ -11,6 +11,7 @@ app downloads by itself.
 | `Stealth-<version>-macos-<arch>.dmg` | Mac. Built and checked in CI, but untested on a real Mac ([#1](https://github.com/Anish25012/stealth/issues/1)) |
 | `Stealth-<version>-linux-<arch>.tar.gz` | Linux. Best effort |
 | `SHA256SUMS` | The checksum of every file above |
+| `SHA256SUMS.sig` | The project's signature on that list, which Stealth checks before updating itself |
 
 The installer doesn't need administrator rights. It installs to
 `%LOCALAPPDATA%\Programs\Stealth` and adds Stealth to the Start menu.
@@ -66,10 +67,24 @@ fails, don't run the file, and please [open an issue](https://github.com/Anish25
 
 ## Updating
 
-Stealth checks GitHub for a new version once a day (you can turn this off in **Settings** ›
-**Updates**). When there is one, it tells you in Settings and with a notice by the clock. It
-doesn't download or install anything itself: download the new installer from the Releases page
-and run it over the old one. Your records and settings are kept.
+Stealth checks GitHub for a new version when it starts and once a day (you can turn this off in
+**Settings** › **Updates**). When there is one, it asks **"Install now?"**, with a notice by the
+clock if its window is closed. Nothing is downloaded unless you say yes. **Not now** asks again
+next time Stealth starts.
+
+If you choose **Install now**, Stealth:
+
+1. downloads the installer from this project's GitHub releases, and nowhere else;
+2. checks that `SHA256SUMS` is signed with the project's key, and that the installer matches it.
+   If either check fails, it deletes the download and installs nothing;
+3. opens the installer's normal window for you to follow. The installer closes Stealth, updates it
+   and offers to open it again. Your records and settings are kept.
+
+Windows doesn't usually show the SmartScreen warning for a file Stealth downloads itself, but
+antivirus or Smart App Control may still block it. If that happens, or on Mac and Linux, download
+the new version from the Releases page and install it over the old one.
+
+This works from version 0.3.5. Update older versions by hand, once.
 
 The list of companies is different: it updates by itself, and only if it's signed with the
 project's key. A list that has been tampered with, or an older one, is ignored. See
@@ -88,7 +103,8 @@ Credential Manager under "stealth-privacy" until you delete it there, or revoke 
    version, and commit.
 2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
 3. CI builds and tests on every platform as usual. The release job then checks the tag matches
-   the version, writes `SHA256SUMS`, records build provenance, and creates a **draft** release
+   the version, writes `SHA256SUMS`, signs it with the broker list's key (the `BROKER_LIST_KEY`
+   secret), records build provenance, and creates a **draft** release
    with every file attached.
 4. Read the draft on GitHub, install the Windows build on a real PC, then publish it. Apps only
    see published releases, never drafts or prereleases.

@@ -1,0 +1,16 @@
+{# The sheet app.js shows when there's a newer version. Closing it any other way is "Not now". #}
+{% from "_macros.html" import csrf_field, icon %}
+<dialog class="sheet" id="update-offer" aria-labelledby="update-offer-h">
+  <form method="post" action="/updates/install">
+    {{ csrf_field(csrf) }}<input type="hidden" name="version" value="{{ new_app }}">
+    <span class="glyph l tone-accent">{{ icon("download", "l") }}</span>
+    <h2 id="update-offer-h">Stealth {{ new_app }} is available. Install now?</h2>
+    <p>You have {{ version }}. Stealth will download the new version from GitHub, check it's genuine,
+    then open the installer for you to follow. Your data is kept.</p>
+    <p><a href="{{ page }}" target="_blank" rel="noopener noreferrer">What's new</a> (opens in your web browser)</p>
+    <div class="button-row">
+      <button class="button secondary" type="submit" formmethod="dialog" autofocus>Not now</button>
+      <button class="button" type="submit">Install now</button>
+    </div>
+  </form>
+</dialog>

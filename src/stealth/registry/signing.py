@@ -3,7 +3,8 @@
 A checksum published next to the list proves nothing: anyone who can change one can change the
 other. So the list is signed with ed25519. The public key below ships inside the app; the private
 key lives only in the project's GitHub Actions secrets (and its maintainer's offline backup).
-A downloaded list is used only if its signature checks out against this key.
+A downloaded list is used only if its signature checks out against this key. The same key signs
+each release's `SHA256SUMS`, which `stealth_app/app_update.py` checks before installing an update.
 """
 
 from __future__ import annotations
