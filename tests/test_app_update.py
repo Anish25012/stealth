@@ -294,6 +294,15 @@ def test_no_offer(client, reason, monkeypatch):
     assert client.get("/updates/offer").status_code == (202 if reason == "pending" else 204)
 
 
+def test_pages_only_ask_when_there_may_be_an_offer(client):
+    state = client.app.state.dashboard
+    assert "data-ask-for-update" in client.get("/help").text
+    post(client, "later")
+    assert "data-ask-for-update" not in client.get("/help").text
+    state.updates_pending = lambda: True
+    assert "data-ask-for-update" in client.get("/help").text
+
+
 @pytest.mark.parametrize("action", ["install", "later", "check"])
 def test_update_posts_need_csrf(client, action, monkeypatch):
     check = Mock()

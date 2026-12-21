@@ -114,6 +114,7 @@ document.querySelectorAll('input[name="theme"], input[name="accent"]').forEach((
 // "Stealth X is available. Install now?" The check runs as Stealth starts, so the first page can
 // load before the answer's in: ask again for a while. Settings has the same choice as a plain button.
 (() => {
+  if (!("askForUpdate" in document.documentElement.dataset)) return;
   const busy = document.body.classList.contains("refreshing");
   if (busy || location.pathname.startsWith("/setup") || !window.HTMLDialogElement) return;
   let tries = 40;

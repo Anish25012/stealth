@@ -1,6 +1,6 @@
 {% from "_macros.html" import icon, csrf_field %}
 <!DOCTYPE html>
-<html lang="en-GB">
+<html lang="en-GB"{% if ask_for_update %} data-ask-for-update{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">

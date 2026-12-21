@@ -70,6 +70,15 @@ class State:
         return self.demo or self.real
 
 
+def offered_update(state: State) -> str | None:
+    """The newer version to ask about in the window, unless it was turned down since launch."""
+    found = updates.load()
+    version = updates.newer_app(found) if found.enabled else None
+    if state.workspace.demo or not app_update.supported() or version == state.update_declined:
+        return None
+    return version
+
+
 def render(
     request: Request,
     name: str,
@@ -91,6 +100,8 @@ def render(
     page = TEMPLATES.get_template(name).render(
         csrf=state.csrf,
         demo=state.workspace.demo,
+        # Only then does the page's script ask for the "Install now?" sheet.
+        ask_for_update=state.updates_pending() or offered_update(state) is not None,
         version=__version__,
         path=request.url.path,
         jurisdiction=jurisdiction,
@@ -495,10 +506,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
     def update_offer(request: Request) -> Response:
         """The "Install now?" sheet, for the window to show. 202 means ask again shortly."""
         pending = state.updates_pending()  # before reading the result, or it could be missed
-        found = updates.load()
-        version = updates.newer_app(found) if found.enabled else None
-        if state.workspace.demo or not app_update.supported() or version == state.update_declined:
-            version = None
+        version = offered_update(state)
         if version is None:
             return Response(status_code=202 if pending else 204)
         return render(
