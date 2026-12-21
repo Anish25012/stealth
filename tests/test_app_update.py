@@ -111,6 +111,8 @@ def test_install_opens_the_checked_file(install, tmp_path):
         "short",
         "oversized",
         "disconnected",
+        "unexpected error",
+        "too slow",
         "swapped",
     ],
 )
@@ -138,6 +140,10 @@ def test_unsafe_downloads_are_removed(problem, install, release, key, tmp_path, 
         monkeypatch.setattr(app_update, "MAX_INSTALLER", len(DATA) - 1)
     elif problem == "disconnected":
         release[NAME].read = Mock(side_effect=[DATA[:3], OSError("lost connection")])
+    elif problem == "unexpected error":  # neither an UpdateError nor an OSError
+        release[NAME].read = Mock(side_effect=[DATA[:3], ValueError("bad port")])
+    elif problem == "too slow":
+        monkeypatch.setattr(app_update, "MAX_SECONDS", -1)
     elif problem == "swapped":
         check = app_update._check_file
 
@@ -151,7 +157,11 @@ def test_unsafe_downloads_are_removed(problem, install, release, key, tmp_path, 
         install()
     install.run.assert_not_called()
     assert not (tmp_path / "updates").exists()
-    assert app_update.release_page(VERSION) in error.value.hint
+    # A download that merely failed can be fetched by hand; one that failed a check mustn't be.
+    broken = problem in ("short", "oversized", "disconnected", "unexpected error", "too slow")
+    assert isinstance(error.value, app_update.UnsafeUpdate) is not broken
+    assert (app_update.release_page(VERSION) in error.value.hint) is broken
+    assert ("Don't install" in error.value.hint) is not broken
 
 
 @pytest.mark.parametrize("version", ["1.0.0", "0.9.9", "2.0.0-beta"])
@@ -335,12 +345,26 @@ def test_install_waits_for_an_idle_workspace(client):
 
 
 @pytest.mark.parametrize(
-    ("case", "code"), [("valid", 0), ("wrong key", 1), ("no installer", 1), ("no key", 2)]
+    ("case", "code"),
+    [
+        ("valid", 0),
+        ("wrong key", 1),
+        ("no installer", 1),
+        ("changed file", 1),
+        ("unlisted file", 1),
+        ("missing file", 1),
+        ("no key", 2),
+    ],
 )
 def test_sign_checksums(case, code, key, tmp_path, monkeypatch):
     sums = SUMS.replace(VERSION.encode(), __version__.encode())
     if case == "no installer":
         sums = f"{DIGEST}  stealth-linux.zip\n".encode()
+    if case != "missing file":
+        name = sums.decode().split()[1]
+        (tmp_path / name).write_bytes(b"changed" if case == "changed file" else DATA)
+    if case == "unlisted file":
+        (tmp_path / "extra.exe").write_bytes(DATA)
     (tmp_path / "SHA256SUMS").write_bytes(sums)
     if case == "no key":
         monkeypatch.delenv("BROKER_LIST_KEY", raising=False)

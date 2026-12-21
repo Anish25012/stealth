@@ -76,7 +76,8 @@ If you choose **Install now**, Stealth:
 
 1. downloads the installer from this project's GitHub releases, and nowhere else;
 2. checks that `SHA256SUMS` is signed with the project's key, and that the installer matches it.
-   If either check fails, it deletes the download and installs nothing;
+   If either check fails, it deletes the download and installs nothing. Don't install that version
+   by hand either;
 3. opens the installer's normal window for you to follow. The installer closes Stealth, updates it
    and offers to open it again. Your records and settings are kept.
 

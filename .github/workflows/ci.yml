@@ -177,13 +177,15 @@ jobs:
       - name: Checksums
         run: cd artifacts && sha256sum * > SHA256SUMS && cat SHA256SUMS
       # Installed copies only accept an update whose checksums are signed with this key, the same
-      # one that signs the broker list.
+      # one that signs the broker list. Whatever is installed here can reach the key, so it's only
+      # what signing needs, at exact versions with known hashes.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e .
+      - run: "python -m pip install --require-hashes --only-binary :all: -r tools/sign-requirements.txt"
       - name: Sign the checksums
         env:
+          PYTHONPATH: src
           BROKER_LIST_KEY: ${{ secrets.BROKER_LIST_KEY }}
         run: python tools/sign_checksums.py artifacts
       - uses: actions/attest-build-provenance@v2

@@ -27,6 +27,7 @@ import os
 import re
 import subprocess
 import sys
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -51,6 +52,7 @@ MAX_TEXT = 64 * 1024
 MAX_INSTALLER = 300 * 1024 * 1024  # it's about 60 MB
 CHUNK = 256 * 1024
 TIMEOUT = 30
+MAX_SECONDS = 60 * 60  # for one whole download, however slowly it trickles in
 INSTALLER_WAIT = 30 * 60  # how long the installer's window may hold up daily checks
 
 Progress = Callable[[int, int | None], None]
@@ -67,6 +69,10 @@ Open = Callable[[str], AbstractContextManager[Response]]
 
 class UpdateError(StealthError):
     """The update was stopped. Nothing was installed."""
+
+
+class UnsafeUpdate(UpdateError):
+    """The release failed a safety check, so nobody should be sent to install it by hand."""
 
 
 def release_page(version: str) -> str:
@@ -113,7 +119,7 @@ def from_github(url: str) -> bool:
 def _require_github(url: str) -> None:
     if not from_github(url):
         host = urlsplit(url).hostname
-        raise UpdateError(f"The download pointed away from GitHub (to {host}), so it was stopped.")
+        raise UnsafeUpdate(f"The download pointed away from GitHub (to {host}), so it was stopped.")
 
 
 class _StayOnGitHub(urllib.request.HTTPRedirectHandler):
@@ -148,6 +154,7 @@ def _stream(
 ) -> None:
     """Pass a download to `sink` piece by piece. Raises unless all of it arrived."""
     name = url.rsplit("/", 1)[-1]
+    deadline = time.monotonic() + MAX_SECONDS
     try:
         with open_(url) as response:
             length = str(response.headers.get("Content-Length") or "")
@@ -157,11 +164,15 @@ def _stream(
                 done += len(chunk)
                 if done > limit:
                     raise UpdateError(f"{name} was far bigger than expected, so it was stopped.")
+                if time.monotonic() > deadline:
+                    raise UpdateError(f"The download of {name} took too long, so it was stopped.")
                 sink(chunk)
                 progress(done, total)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            raise UpdateError(f"This release has no {name} on GitHub.") from exc
+            # Without its signed checksums a release can't be checked at all.
+            kind = UnsafeUpdate if name in (SUMS, SIGNATURE) else UpdateError
+            raise kind(f"This release has no {name} on GitHub.") from exc
         raise UpdateError(f"GitHub answered {exc.code} for {name}.") from exc
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         raise UpdateError(f"Couldn't download {name}: {getattr(exc, 'reason', exc)}.") from exc
@@ -185,11 +196,11 @@ def parse_sums(data: bytes) -> dict[str, str]:
     try:
         lines = data.decode("ascii").splitlines()
     except UnicodeDecodeError as exc:
-        raise UpdateError("The release's list of checksums is garbled.") from exc
+        raise UnsafeUpdate("The release's list of checksums is garbled.") from exc
     for line in lines:
         match = SUMS_LINE.match(line)
         if match is None or match[2] in sums:
-            raise UpdateError("The release's list of checksums is garbled.")
+            raise UnsafeUpdate("The release's list of checksums is garbled.")
         sums[match[2]] = match[1]
     return sums
 
@@ -197,10 +208,10 @@ def parse_sums(data: bytes) -> dict[str, str]:
 def expected_checksum(version: str, sums: bytes, signature: bytes) -> str:
     """The installer's checksum, from a list that's signed by the project."""
     if not signing.verify(sums, signature):
-        raise UpdateError("The release's checksums aren't signed by the Stealth project.")
+        raise UnsafeUpdate("The release's checksums aren't signed by the Stealth project.")
     checksum = parse_sums(sums).get(installer_name(version))
     if checksum is None:
-        raise UpdateError(f"The release's checksums don't cover Stealth {version} for Windows.")
+        raise UnsafeUpdate(f"The release's checksums don't cover Stealth {version} for Windows.")
     return checksum
 
 
@@ -208,7 +219,7 @@ def _check_file(path: Path, checksum: str) -> None:
     with path.open("rb") as handle:
         actual = hashlib.file_digest(handle, "sha256").hexdigest()
     if not hmac.compare_digest(actual, checksum):
-        raise UpdateError("The installer doesn't match its published checksum.")
+        raise UnsafeUpdate("The installer doesn't match its published checksum.")
 
 
 # Installing -------------------------------------------------------------------------------
@@ -296,6 +307,13 @@ def install(
             "The installer has been open for a while, so Stealth stopped waiting for it.",
             hint="Finish or close the installer whenever you like.",
         ) from None
+    except UnsafeUpdate as exc:
+        clean_up(home)
+        raise UnsafeUpdate(
+            exc.message,
+            hint="Nothing was installed. Don't install this version by hand either. Try again "
+            f"later, and if it still fails, report it: https://github.com/{REPO}/issues",
+        ) from exc
     except (UpdateError, OSError) as exc:
         clean_up(home)
         message = (
@@ -305,6 +323,14 @@ def install(
         )
         raise UpdateError(
             message,
+            hint="The new version wasn't installed. You can try again from Settings, or download "
+            f"it yourself: {release_page(version)}",
+        ) from exc
+    except Exception as exc:  # such as a redirect to an address that makes no sense
+        log.exception("the update stopped unexpectedly")
+        clean_up(home)
+        raise UpdateError(
+            "The update stopped because of an unexpected problem.",
             hint="The new version wasn't installed. You can try again from Settings, or download "
             f"it yourself: {release_page(version)}",
         ) from exc

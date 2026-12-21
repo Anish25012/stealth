@@ -247,8 +247,8 @@ def _shoot_theme(
     # Browsers ask for /favicon.ico on their own; the app window never shows one.
     page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
     page.goto(server.login_url())  # type: ignore[attr-defined]
-    # Every page asks if there's an update once it loads. Moving on before it's answered cancels
-    # the request, which would be reported as a failed one, so let each page settle first.
+    # Let each page settle before moving on: leaving one mid-load cancels its requests, which would
+    # be reported as failed ones on the next page.
     page.wait_for_load_state("networkidle")
     base, csrf = server.base_url, server.dashboard.csrf  # type: ignore[attr-defined]
     demo_started = False

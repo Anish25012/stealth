@@ -8,6 +8,12 @@ download, check a signed `SHA256SUMS`, then open the normal installer. Branch `i
 
 v0.3.4 is published. The branch is rebased on `main`, with its checks passing locally.
 
+**Security review (2026-12-21):** Codex declined to review the updater, so a separate Claude reviewer
+did it. Nothing critical or high. Fixed: a release that fails a check no longer suggests a manual
+download, any error deletes the download, downloads stop after an hour, and the release job installs
+only the hash-pinned `tools/sign-requirements.txt` and checks every file before signing. Still open,
+for the maintainer to decide: `broker-list.yml` still installs the unpinned app beside the same key.
+
 **Next steps, in order**
 1. Waiting for the maintainer's review of the pull request from `in-app-updates`. Fix anything
    CI or the review finds.
