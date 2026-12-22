@@ -62,6 +62,16 @@ def mark_added(profile: Profile, addresses: Iterable[str]) -> None:
 
 
 def sync(profile: Profile) -> None:
+    from stealth import senders
+
+    current = {a.lower() for a in profile.person().emails}
+    main = profile.mail_account()
+    for account in senders.connected(profile):
+        if account.address.lower() not in current or (
+            main and main.address.lower() == account.address.lower()
+        ):
+            senders.disconnect(profile, account.address)
+
     with profile.conn:
         profile.conn.execute("BEGIN IMMEDIATE")
         mark_added(profile, profile.person().emails)

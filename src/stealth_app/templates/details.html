@@ -52,6 +52,9 @@
 <section class="card" aria-labelledby="d-{{ key }}-h">
   <h2 id="d-{{ key }}-h">{{ "Other names" if key == "name" else kind.title }}</h2>
   <p class="muted">{{ kind.hint }}</p>
+  {% if key == "email" and not demo and lists[key]|length > 1 %}
+  <p class="muted small">Only iCloud and Yahoo can be connected as extra mailboxes. Google and Microsoft aren't supported.</p>
+  {% endif %}
   {% if lists[key] %}
   <ul class="rows detail-rows">
     {% for value in lists[key] %}
@@ -85,6 +88,17 @@
           {% endif %}
         </span>
       </div>
+      {% if status and not is_mailbox and not demo and value in supported %}
+      <form method="post" action="/details/sender" class="detail-check">
+        {{ csrf_field(csrf) }}<input type="hidden" name="address" value="{{ value }}">
+        {% if value.lower() in connected %}
+        <span class="small">Connected: Stealth can send from this address</span>
+        <button class="button plain small" name="action" value="disconnect" aria-label="Disconnect {{ value }}">Disconnect</button>
+        {% else %}
+        <button class="button plain small" aria-label="Send from this address too, {{ value }}">Send from this address too</button>
+        {% endif %}
+      </form>
+      {% endif %}
       {% if status and status.state == "unverified" %}
       <div class="detail-check">
         {% if status.code_pending %}

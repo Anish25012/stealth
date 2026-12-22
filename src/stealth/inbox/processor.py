@@ -185,6 +185,7 @@ def process_inbox(
     *,
     follow_links: bool = False,
     get: verify.Get | None = None,
+    own: str | None = None,
 ) -> InboxReport:
     """Match new mail to cases. Safe to run repeatedly: each message is handled once.
 
@@ -194,7 +195,7 @@ def process_inbox(
     matcher = Matcher(profile, brokers)
     report = InboxReport()
     for item in mailbox.fetch_since(_earliest_date(profile, today)):
-        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get)
+        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get, own=own)
     return report
 
 
@@ -206,10 +207,13 @@ def handle(
     *,
     follow_links: bool = False,
     get: verify.Get | None = None,
+    own: str | None = None,
 ) -> None:
     """Read one email and act on it. Each message is handled once, however often it's seen."""
-    account = profile.mail_account()
-    own = account.address.lower() if account else ""
+    if own is None:
+        account = profile.mail_account()
+        own = account.address if account else ""
+    own = own.lower()
     message = email.message_from_bytes(raw, policy=email.policy.default)
     message_id = str(message.get("Message-ID") or hashlib.sha256(raw).hexdigest())
     if _seen(profile, message_id):

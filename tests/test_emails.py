@@ -46,7 +46,7 @@ def test_upgrade(store, person, monkeypatch):
             before = tables(old.conn)
     with store.open() as upgraded:
         after = tables(upgraded.conn)
-        assert after.keys() >= {"email_check", "email_followup"}
+        assert after.keys() >= {"email_check", "email_followup", "extra_mailbox", "sender_request"}
         assert {name: after[name] for name in before} == before
 
 

@@ -298,6 +298,7 @@ class Scheduler:
                         mailbox,
                         sleep=self.workspace.sleep,
                         hold_for_approval=True,
+                        mail_for=self.workspace.mail_for,
                         lookups=addresses.Lookups(
                             fetch=self.workspace.fetch, blocklist=self.workspace.blocklist()
                         ),
