@@ -5,56 +5,56 @@
 and clearer "Needs you" items, and a polish pass.
 
 ## Done
-- The redesign is on `main` (PR #34, squash-merged). Notes on it are in CLAUDE.md and the
-  pull request.
-- CI: the macOS test and build jobs are optional (PR #35). Windows and Ubuntu are required. A
-  release is drafted without a Mac build if none finished. `tests/test_workflows.py` pins this.
+- 0.4.0 (the redesign) is published: PRs #34, #35 (macOS jobs optional in CI) and #36. The
+  installer, checksums, update-key signature and build record were checked before publishing,
+  and 0.3.5's own update check sees 0.4.0. The maintainer installs it themselves from the app.
 - This repo's git email is the maintainer's GitHub no-reply address (local git config).
-- With Autopilot on, no page says "nothing is sent without your OK" (test in
-  `tests/test_autopilot.py`).
 
-## In progress: 0.4.0
-Branch `release-0.4.0`: version 0.4.0 (`pyproject.toml`, `src/stealth/__init__.py`,
-`site/index.html`), `packaging/release-notes.md`, fresh `docs/screenshots`, `site/og.jpg` and
-`site/dashboard.png`, the website's colours.
+## In progress: multiple emails and the sending mailbox (branch `multiple-emails`)
+A **draft** pull request, waiting for the maintainer. **Don't merge or release it.**
 
-Steps, in order:
-1. Merge PR #35 when Windows and Ubuntu are green, then the 0.4.0 pull request the same way.
-2. `git tag v0.4.0` on the merge commit and push the tag. CI drafts the release.
-3. Check the draft: the Windows job's install, upgrade and locked-file steps passed; the
-   installer's SHA-256 matches `SHA256SUMS`; `SHA256SUMS.sig` verifies with the update key
-   (`stealth.updates` / `tools/sign_checksums.py`); `gh attestation verify`.
-4. If all pass, publish the release (the maintainer has said yes for 0.4.0). Check the release
-   page, the public download and the website.
-5. Confirm an installed 0.3.5 sees 0.4.0, without installing: the maintainer clicks
-   "Install now" themselves.
+What's in it:
+- `stealth/emails.py` with migration `0010_emails.sql`: checking an extra address with a
+  6-digit code (30 minutes, 5 tries, at most one a minute and 5 a day), and one short follow-up
+  (`extra_email.j2` in every country's letters) to companies already written to without a new
+  address. Follow-ups go only for the exact (company, address) pairs the person ticked, within
+  the daily limit (the rest at the next daily checks, `cycle.run_cycle`), with name, the new
+  address and the reference only. A send that fails or stops partway is left as "may have gone"
+  (`state = 'sending'`) and is never repeated unless the person presses "Send it again anyway".
+- `stealth/profiles/details.py`: `changed_person`, moved from the command line, used by both.
+- "Your details" (`stealth_app/details.py`, `/details`, linked from Settings): add, change and
+  remove emails, names, addresses and phones. Setup has one box per email and "Add another email".
+- The mailbox step (`stealth/mail/providers.py`, `_mailbox_form.html`): asks for the address
+  first and shows only what fits (Google, an app password with that provider's steps, or "can't
+  be connected" for Microsoft). me.com, mac.com and icloud.com are iCloud. `/settings/mailbox`
+  reconnects or changes the mailbox without touching history.
+- `docs/mail-sign-in-research.md`: Microsoft sign-in (not built) and Google's 100-user limit.
+
+Decisions made on the way (the maintainer may want to change them):
+- An address that isn't verified is still used in letters, so an old address that can't get
+  mail any more can be kept. Verifying is a check for the person, not a gate.
+- Turning down a follow-up doesn't keep the address out of later letters to that company:
+  letters always list the person's current details. The page says so.
+- Companies that have already answered (deleted or held nothing) aren't written to again; the
+  new address goes in the next repeat request.
+- Adding an address always asks before any follow-up goes, with Autopilot on or off.
+
+Known limits:
+- After a change to a different mailbox, replies to letters already sent still go to the old
+  address; Stealth sees them only if they reach the new mailbox. The page says so. Reading the
+  old mailbox as well would need a second stored account.
+- After such a change, the "more details" reply letters still say the email comes from the same
+  address as the original request (`response.j2`). Not changed here: it is letter wording.
+- `stealth details --email ...` can still drop the sending mailbox's address from the list;
+  the app refuses to.
+- The daily limit is checked per send, not reserved across two copies of Stealth running at once.
 
 ## Next, in this order (maintainer's briefs, 22 December 2026)
 Stop only if something would send real letters, publish, cost money or can't be undone. Use
 made-up data and local test servers; never the real profile, except the read-only look below.
 Codex reviews each. Don't merge or release any of them.
 
-1. **Multiple emails and connecting a mailbox** (branch from `main` after 0.4.0).
-   - A "Your details" page reachable from Settings: add, edit and remove emails, names,
-     addresses and phones, reusing `stealth_cli.main.changed_person`. No limit of three. Setup
-     gets one row per email with "Add another email".
-   - Verify each extra email with a short code sent from the connected mailbox; unverified
-     addresses can be kept, marked "Not verified".
-   - On adding an email: list companies already written to without it and offer one short
-     follow-up each, under the Autopilot, approval, daily-limit and minimum-details rules, never
-     twice. On removing one: say past letters can't be unsent. Breach checks and previews use
-     the new list.
-   - The mailbox step: rename it so it doesn't read as an account login; say Stealth has no
-     account; ask only "What's your email address?", work out the provider and show the right
-     option (Google, or an app password with that provider's steps). Treat me.com, mac.com and
-     icloud.com as iCloud, tested with made-up addresses. Changing or reconnecting the mailbox
-     in Settings must keep history and replies to earlier letters. The sending mailbox and the
-     extra addresses are separate things.
-   - Microsoft sign-in is **not** being built. Put the research in `docs/` (free, but needs a
-     Microsoft directory, which for most people means an Azure free account that asks for a
-     card; an individual can't be a verified publisher; least permissions are Graph `Mail.Send`
-     and `Mail.Read`). Also say where Google's 100-user limit stands and the options; change
-     nothing there.
+1. **Multiple emails and connecting a mailbox**: built, see above.
 2. **Needs you** (may build on 1). First a read-only table of the maintainer's real Needs you
    items from the clean worktree in CLAUDE.md: company, why, could it be automated. Nothing
    sent or changed, nothing of theirs in commits or logs. Then: don't ask for forms on US-only

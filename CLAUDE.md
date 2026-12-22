@@ -127,6 +127,13 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   list, each a secret in its own GitHub environment with no other copy. Signing jobs install only
   hash-pinned packages. From 0.3.5 the app reads `brokers-2.json`; `brokers.json` stays frozen for
   older copies, which trust the retired first key. Never print, copy or back up a private key.
+- Several email addresses (`stealth/emails.py`, "Your details" at `/details`): every address in
+  the person's details goes in letters, verified or not; verifying sends a short code from the
+  sending mailbox. A newly added address is offered as one short follow-up (`extra_email.j2`) to
+  companies with an open request that weren't told, only for the pairs the person ticks, within
+  the daily limit, never twice: a send that fails partway is left "may have gone" and repeated
+  only if the person says so. The sending mailbox is a separate thing (`/settings/mailbox`).
+  Microsoft sign-in isn't built (`docs/mail-sign-in-research.md`).
 - Phase 4 (form pre-fill, mobile app) is plan-only: ask before building.
 
 ## Where things stand
