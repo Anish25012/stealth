@@ -11,7 +11,7 @@ and clearer "Needs you" items, and a polish pass.
 - This repo's git email is the maintainer's GitHub no-reply address (local git config).
 
 ## In progress: multiple emails and the sending mailbox (branch `multiple-emails`)
-A **draft** pull request, waiting for the maintainer. **Don't merge or release it.**
+Draft pull request #37, waiting for the maintainer. **Don't merge or release it.**
 
 What's in it:
 - `stealth/emails.py` with migration `0010_emails.sql`: checking an extra address with a
@@ -48,6 +48,41 @@ Known limits:
 - `stealth details --email ...` can still drop the sending mailbox's address from the list;
   the app refuses to.
 - The daily limit is checked per send, not reserved across two copies of Stealth running at once.
+
+## In progress: Needs you (branch `needs-you`, built on `multiple-emails`)
+Goal: far fewer things under Needs you, and what's left obvious. Ends as a **draft** pull request
+with a before-and-after dry run of the maintainer's own list. **Send nothing real; don't merge.**
+
+The maintainer's real list was read once, read-only (`tools/needs_report.py`, run from the clean
+worktree; every string goes through `stealth.core.redact.safe`). It had 32 items: 8 form-only
+companies, 18 replies waiting to be confirmed, 6 bounced addresses. To read a real reply as it
+is, use the coordinator's `--sensitive` route, never this session.
+
+The maintainer's rules for this job (22 December 2026):
+1. Reports on a real profile blank every field and fail closed (`tests/test_redact.py`).
+2. "We only searched the address you wrote from" (`classifier.SENDER_ONLY`) is never settled as
+   held nothing: send a separate request from each of the person's other addresses.
+3. Replies settle a case by themselves only on clear, specific wording; the exact reply that
+   triggered it is stored (`auto_settled` event); those companies stay in the 60/90-day re-check.
+4. Web forms: Stealth fills the form and shows it before submitting, until the maintainer has
+   approved a few and says it can go automatic.
+5. Bounced addresses: a replacement only from the company's own current privacy or contact
+   page, with the source link recorded. Never guess.
+
+Work split (each Codex worker in its own worktree, merged into `needs-you` after checks):
+- `needs-replies` (`../stealth-needs-replies`): new reply types in `inbox/classifier.py`, the
+  `auto_settled` event, a repeated question isn't handed to the person twice.
+- `needs-links` (`../stealth-needs-links`): confirmation links that go through an email
+  service (`inbox/verify.py`): every hop HTTPS and public, final page on the company's domain,
+  one visit, only a clearly labelled confirm button pressed.
+- `needs-reach` (`../stealth-needs-reach`): email first for form-only companies
+  (`stealth/reach.py`), the source link for replacement addresses (`addresses.py`), and
+  "Unlikely to have you" for US-only people-search sites (`stealth/relevance.py`).
+- Still to do after those: separate requests from other addresses (rule 2), form filling in a
+  separate browser window (rule 4), the Needs you redesign ("Quick clicks", "Needs a decision",
+  "Optional", one-by-one mode, "Why am I seeing this?"), simpler wording ("Run cycle now"),
+  the before-and-after dry run, a Codex safety review of links and forms.
+Briefs and worker reports are in the session scratchpad, not the repo.
 
 ## Next, in this order (maintainer's briefs, 22 December 2026)
 Stop only if something would send real letters, publish, cost money or can't be undone. Use
