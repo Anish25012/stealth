@@ -66,12 +66,13 @@ def test_filters(client: TestClient, demo: DemoWorkspace) -> None:
         rows = views.rows(profile)
         expected = {r.case.id for r in rows if r.case.status != Status.SKIPPED}
         assert set(ids) == expected and counts[""] == 10
-        # "Needs you" is the Needs you page's own list, so its count matches the sidebar's.
+        # "Needs you" here counts requests waiting on the person. (The sidebar counts to-dos:
+        # two letters to approve are one to-do, and optional ones aren't counted.)
         # A refusal is on it and under Failed as well.
         assert counts["needs"] == views.nav_counts(views.grouped(rows))["/needs"] == 7
         refused = next(r.case.id for r in rows if r.case.status == Status.REFUSED)
         assert ids.count(refused) == 2
-    assert 'Needs you <span class="count">6</span>' in page
+    assert 'Needs you <span class="count">7</span>' in page
 
 
 def test_the_chart_leads_the_dashboard_once_autopilot_is_answered(
