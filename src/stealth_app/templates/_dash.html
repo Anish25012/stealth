@@ -90,7 +90,7 @@
 
 {# The five figures. "Deleted" and "Held nothing" are never added together. #}
 {% macro totals_strip(totals) %}
-<dl class="strip" aria-label="Totals">
+<div class="strip" role="group" aria-label="Totals">
   {% for key, href, glyph, tone, number, label, note in [
     ("written", "/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
     ("progress", "/cases?group=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
@@ -99,11 +99,11 @@
     ("scheduled", "/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
   ] %}
   <a class="strip-cell" href="{{ href }}" data-stat="{{ key }}">
-    <dt><span class="strip-icon{{ " tone-" ~ tone if tone }}">{{ icon(glyph, "s") }}</span>{{ label }}</dt>
-    <dd><span class="strip-number">{{ number }}</span><span class="strip-note">{{ note }}</span></dd>
+    <span class="strip-label"><span class="strip-icon{{ " tone-" ~ tone if tone }}">{{ icon(glyph, "s") }}</span>{{ label }}</span>
+    <span class="strip-number">{{ number }}</span><span class="strip-note">{{ note }}</span>
   </a>
   {% endfor %}
-</dl>
+</div>
 {% endmacro %}
 
 {% macro autopilot_intro(settings, csrf, autopilot_suggest) %}
@@ -137,4 +137,31 @@
     {% endif %}
   </div>
 </form>
+{% endmacro %}
+
+{# Three bars a month: letters sent, replies, settled. Drawn by the server; see insights.bars. #}
+{% macro month_bars(chart) %}
+{% if chart.bars %}
+<figure class="bars">
+  <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.summary }}">
+    {% for value, y in chart.grid %}
+    <line class="chart-grid" x1="34" x2="{{ chart.width }}" y1="{{ y }}" y2="{{ y }}"></line>
+    <text class="bars-axis" x="26" y="{{ y + 4 }}" text-anchor="end">{{ value }}</text>
+    {% endfor %}
+    {% for bar in chart.bars %}
+    <rect class="bar bar-{{ bar.series }}" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="3"></rect>
+    <text class="bars-value" x="{{ bar.middle }}" y="{{ bar.above }}" text-anchor="middle">{{ bar.value }}</text>
+    {% endfor %}
+    {% for label, x in chart.labels %}
+    <text class="bars-axis" x="{{ x }}" y="{{ chart.height - 8 }}" text-anchor="middle">{{ label }}</text>
+    {% endfor %}
+  </svg>
+</figure>
+{% else %}
+<div class="empty chart-empty">
+  <span class="glyph l tone-accent">{{ icon("activity", "xl") }}</span>
+  <h3>Nothing to chart yet</h3>
+  <p>Once Stealth has sent its first letters, this shows what happened each month.</p>
+</div>
+{% endif %}
 {% endmacro %}

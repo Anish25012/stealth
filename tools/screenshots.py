@@ -50,6 +50,8 @@ PAGES = [
     ("setup-finish", "/setup/finish"),
     ("overview", "/"),
     ("companies", "/cases"),
+    ("brokers", "/brokers"),
+    ("activity", "/activity"),
     ("company", "/cases/chatty-data"),
     ("company-refused", "/cases/refusing-corp"),
     ("message", "/cases/chatty-data"),

@@ -28,23 +28,22 @@
   </div>
 </section>
 
-<ul class="stats five" aria-label="This month">
-  {% for key, glyph, tone, number, label in [
-    ("letters", "send", "waiting", report.letters, "Removal requests sent"),
-    ("replies", "mail-open", "waiting", report.replies, "Replies received"),
-    ("confirmed", "circle-check", "good", report.confirmed, "Confirmed removals"),
-    ("complaints", "flag", "action", report.complaints, "Formal complaints"),
-    ("listings", "search", "problem", report.listings_found, "Listings found"),
-  ] %}
-  <li data-stat="{{ key }}">
-    <div class="card stat">
-      <span class="glyph tone-{{ tone if number else '' }}">{{ icon(glyph) }}</span>
-      <span class="stat-number">{{ number }}</span>
-      <span class="stat-label">{{ label }}</span>
+<section class="card panel" aria-label="This month">
+  <dl class="strip flush">
+    {% for key, glyph, tone, number, label, note in [
+      ("letters", "send", "accent", report.letters, "Requests sent", "removal letters"),
+      ("replies", "mail-open", "waiting", report.replies, "Replies", "from companies"),
+      ("confirmed", "circle-check", "good", report.confirmed, "Settled", "deleted or held nothing"),
+      ("complaints", "flag", "", report.complaints, "Complaints", "formal, to the company"),
+      ("listings", "search", "", report.listings_found, "Listings found", "by your scans"),
+    ] %}
+    <div class="strip-cell" data-stat="{{ key }}">
+      <dt><span class="strip-icon{{ " tone-" ~ tone if tone and number }}">{{ icon(glyph, "s") }}</span>{{ label }}</dt>
+      <dd><span class="strip-number stat-number">{{ number }}</span><span class="strip-note">{{ note }}</span></dd>
     </div>
-  </li>
-  {% endfor %}
-</ul>
+    {% endfor %}
+  </dl>
+</section>
 
 <div class="two-col">
 <div>

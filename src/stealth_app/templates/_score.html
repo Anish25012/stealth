@@ -1,5 +1,5 @@
 {% from "_macros.html" import icon, ring %}
-<section class="card score" aria-labelledby="score-h">
+<section class="card score{{ " wide" if score_wide }}" aria-labelledby="score-h">
   <h2 id="score-h">Exposure score</h2>
   {{ ring(score.value, score.value, "of 100", label="Exposure score " ~ score.value ~ " out of 100", tone={"low": "good", "medium": "waiting", "high": "problem"}[score.band]) }}
   <p class="score-words">{{ score.words }}.</p>

@@ -61,6 +61,7 @@
     --neutral-dot: light-dark(#7c8db0, #7186ad);
     /* "Held nothing" beside "Deleted" in charts: the same family, clearly lighter. */
     --held-dot: light-dark(#7bc7a0, #2f8f67);
+    --bar-2: light-dark(#9db9f2, #4d6aa6);
 
     --danger: light-dark(#c0262d, #ff7a7a);
     --on-danger: light-dark(#ffffff, #2a0a0b);
@@ -1149,8 +1150,66 @@
   a.strip-cell { transition: background-color var(--dur-1) ease; }
   a.strip-cell:hover { background: var(--fill); }
   a.strip-cell:focus-visible { outline: 2px solid var(--accent-vivid); outline-offset: -2px; }
-  .strip dt { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
+  .strip dt, .strip-label { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
   .strip dd { margin: var(--space-2) 0 0; }
+  .strip-label + .strip-number { margin-top: var(--space-2); }
+  .strip.flush { border-top: 0; border-radius: inherit; }
+
+  /* Lists with filters: chips to narrow, a search box and a sort order. All plain links and GET. */
+  .chips { list-style: none; display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0 0 var(--space-4); padding: 0; }
+  .chips a {
+    display: inline-flex; align-items: center; gap: var(--space-2); min-height: 2rem;
+    padding: 0 var(--space-3); border-radius: var(--radius-pill); border: 1px solid var(--separator);
+    background: var(--surface); color: var(--text); text-decoration: none;
+    font-size: var(--text-callout); font-weight: 500;
+    transition: background-color var(--dur-1) ease, border-color var(--dur-1) ease;
+  }
+  .chips a:hover { background: var(--fill); }
+  .chips a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+  .chips a[aria-current="page"] .count { background: rgb(255 255 255 / .2); color: #fff; }
+  .list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
+  .list-tools label { font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
+  .list-tools input.search { width: auto; flex: 1 1 12rem; max-width: 22rem; }
+  .list-tools .shown { margin: 0 0 0 auto; font-size: var(--text-footnote); color: var(--text-2); }
+  td small { display: block; color: var(--text-2); font-size: var(--text-footnote); margin-top: .125rem; }
+  td .badge + small { margin-top: var(--space-2); }
+  td .rating { font-weight: 600; white-space: nowrap; }
+
+  /* Setup's last step: what was chosen, with a way back to each part. */
+  .review { margin: 0; }
+  .review > div { display: grid; grid-template-columns: minmax(9rem, 14rem) minmax(0, 1fr) auto; gap: var(--space-4); align-items: baseline; padding: var(--space-3) 0; }
+  .review > div + div { border-top: 1px solid var(--separator); }
+  .review dt { display: flex; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--text-callout); }
+  .review dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+  .review .review-change { font-weight: 500; font-size: var(--text-callout); }
+  .next-steps { list-style: none; margin: var(--space-3) 0 0; padding: 0; display: grid; gap: var(--space-4); }
+  .next-steps li { display: flex; gap: var(--space-4); align-items: flex-start; }
+  .next-steps .muted { display: block; }
+  .card.started { display: flex; gap: var(--space-4); align-items: center; border-color: var(--good-dot); }
+  .card.started h2, .card.started p { margin: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    .card.started { animation: rise var(--dur-3, .4s) var(--ease-out, ease-out) both; }
+  }
+  @keyframes rise { from { opacity: 0; transform: translateY(.5rem); } }
+
+  /* Bars: one group a month. Fixed proportions so the figures on the bars stay readable. */
+  .bars { margin: 0; padding: var(--space-2) var(--space-5) var(--space-4); }
+  .bars svg { display: block; width: 100%; max-width: 46rem; height: auto; }
+  .bar-letters { fill: var(--accent-vivid); background: var(--accent-vivid); }
+  .bar-replies { fill: var(--bar-2); background: var(--bar-2); }
+  .bar-settled { fill: var(--good-dot); background: var(--good-dot); }
+  .bars-axis { fill: var(--text-2); font: 500 11px var(--font-text); }
+  .bars-value { fill: var(--text); font: 600 11px var(--font-text); }
+  .key-bar { width: .625rem; height: .625rem; border-radius: 3px; }
+  .figure-line { margin: 0 0 var(--space-1); }
+  .figure-line strong { font: 700 2.25rem/1 var(--font-display); letter-spacing: -.03em; }
+
+  /* The exposure score across the page: the ring on the left, how it's worked out on the right. */
+  .score.wide { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-7); align-items: start; }
+  .score.wide > h2 { grid-column: 1 / -1; }
+  .score.wide > .ring { grid-row: 2 / span 5; align-self: center; margin: var(--space-3) var(--space-4); }
+  .score.wide > :not(h2, .ring) { grid-column: 2; }
+  .score.wide .score-words { text-align: left; font: 600 var(--text-title-3)/1.3 var(--font-display); }
   .strip-icon { display: grid; place-items: center; color: var(--text-2); }
   .strip-icon.tone-accent { color: var(--accent-text); }
   .strip-icon.tone-good { color: var(--good-fg); }
@@ -1223,6 +1282,9 @@
   }
   @media (max-width: 48rem) {
     .strip, .strip.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .score.wide { display: block; }
+    .score.wide > .ring { margin-inline: auto; }
+    .score.wide .score-words { text-align: center; }
     .strip-cell { border-left: 0 !important; border-top: 1px solid var(--separator); }
     .strip-cell:nth-child(even) { border-left: 1px solid var(--separator) !important; }
     .journey-name { white-space: normal; }

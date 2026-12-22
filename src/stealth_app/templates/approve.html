@@ -13,6 +13,15 @@
     {% endif %}
   </div>
 </div>
+{% if started %}
+<section class="card started" role="status" aria-labelledby="started-h">
+  <span class="glyph l tone-good">{{ icon("circle-check", "l") }}</span>
+  <div>
+    <h2 id="started-h">Stealth is set up</h2>
+    <p class="muted">{% if letters %}Your first {{ "letter is" if letters|length == 1 else letters|length ~ " letters are" }} written and waiting below. Approve them and your requests are on their way.{% else %}Stealth will write your first letters at its next daily check.{% endif %}</p>
+  </div>
+</section>
+{% endif %}
 {% if letters %}
 <form method="post" action="/approve">
   {{ csrf_field(csrf) }}

@@ -131,8 +131,8 @@ def test_with_no_profile_the_welcome_page_offers_the_demo(client):
 @pytest.mark.parametrize(
     ("url", "title"),
     [
-        ("/cases", "Companies"),
-        ("/scan", "Scan"),
+        ("/cases", "Requests"),
+        ("/scan", "Exposure"),
         ("/protect", "Protect yourself"),
         ("/recovery", "Something&#39;s gone wrong"),
         ("/old-accounts", "Find my old accounts"),

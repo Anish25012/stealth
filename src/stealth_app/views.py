@@ -19,7 +19,7 @@ from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 
 from stealth import __version__, autopilot, score
@@ -34,6 +34,9 @@ from stealth.inbox.responses import latest_reading, what_they_asked
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
+
+if TYPE_CHECKING:
+    from stealth_app import insights
 
 # Statuses ----------------------------------------------------------------------------------
 
@@ -232,7 +235,11 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
     active = sum(len(rows) for rows in groups.values()) - skipped
     percent = round(100 * removed / active) if active else 0
     attention = needs + problems
-    gone = f"{_companies(removed)} {'has' if removed == 1 else 'have'} removed your data"
+    deleted = sum(1 for r in groups["done"] if r.case.status == Status.REMOVED)
+    held = removed - deleted
+    gone = f"{_companies(deleted)} {'has' if deleted == 1 else 'have'} deleted your data"
+    if held:
+        gone += f" and {held} held nothing"
     if not active:
         headline, text = "Nothing to track yet", "Stealth hasn't written to any companies."
     elif attention:
@@ -881,3 +888,110 @@ KINDS: dict[str, tuple[str, str]] = {
     ),
     "other": ("Data company", "Collects and trades personal data."),
 }
+
+
+FILTERS = {
+    "progress": ("In progress", "Letters are waiting to go out or awaiting a reply."),
+    "needs": ("Needs you", "You need to approve a letter, read a reply or take another step."),
+    "deleted": ("Deleted", "The company says it deleted your data."),
+    "held": ("Held nothing", "The company says it held no data about you."),
+    "escalated": ("Escalated", "A complaint has been sent or the case is ready to report."),
+    "failed": ("Failed", "The letter bounced or the company refused your request."),
+}
+
+
+def request_filter(row: Row) -> str:
+    status = row.case.status
+    if status == Status.REMOVED:
+        return "deleted"
+    if status == Status.NO_DATA:
+        return "held"
+    if status in (Status.COMPLAINT_SENT, Status.ICO_READY, Status.ESCALATED):
+        return "escalated"
+    if status in (Status.BOUNCED, Status.REFUSED):
+        return "failed"
+    if row.info.group in ("approve", "you"):
+        return "needs"
+    return "" if status == Status.SKIPPED else "progress"
+
+
+@dataclass(frozen=True)
+class RequestRow:
+    row: Row
+    filter: str
+    updated: datetime | None
+    updated_day: str
+    last: str
+
+
+def _matches(case: Case, query: str) -> bool:
+    return query in case.broker_name.casefold() or query in case.broker_domain.casefold()
+
+
+def requests(
+    profile: Profile, *, show: str = "", group: str = "", q: str = "", sort: str = "updated"
+) -> list[RequestRow]:
+    query = q.strip().casefold()
+    result = []
+    for row in rows(profile):
+        key = request_filter(row)
+        if show in FILTERS:
+            if key != show:
+                continue
+        elif group in GROUPS and row.info.group != group:
+            continue
+        if query and not _matches(row.case, query) and query not in row.case.ref.casefold():
+            continue
+        history = story(profile, row.case)
+        if history:
+            step = history[0]
+            result.append(RequestRow(row, key, step.at, step.day, step.text))
+        else:
+            result.append(RequestRow(row, key, None, "", ""))
+
+    if sort == "company":
+        result.sort(key=lambda r: r.row.case.broker_name.casefold())
+    elif sort == "status":
+        result.sort(key=lambda r: (r.row.info.label.casefold(), r.row.case.broker_name.casefold()))
+    elif sort == "due":
+        result.sort(
+            key=lambda r: (r.row.case.deadline_on is None, r.row.case.deadline_on or date.max)
+        )
+    else:
+        result.sort(key=lambda r: (r.updated is not None, r.updated), reverse=True)
+    return result
+
+
+def request_counts(profile: Profile) -> dict[str, int]:
+    counts = dict.fromkeys(FILTERS, 0)
+    counts[""] = 0
+    for row in rows(profile):
+        counts[""] += 1
+        if key := request_filter(row):
+            counts[key] += 1
+    return counts
+
+
+@dataclass(frozen=True)
+class BrokerRow:
+    row: Row
+    kind: str
+    risk: insights.Risk
+    record: insights.Record
+
+
+def brokers(profile: Profile, *, risk: str = "", q: str = "") -> list[BrokerRow]:
+    from stealth_app import insights
+
+    query = q.strip().casefold()
+    result = []
+    for row in rows(profile):
+        case = row.case
+        rating = insights.risk(case.category)
+        if risk and rating.level.lower() != risk:
+            continue
+        if query and not _matches(case, query):
+            continue
+        kind = KINDS.get(case.category, KINDS["other"])[0]
+        result.append(BrokerRow(row, kind, rating, insights.record(profile, case)))
+    return sorted(result, key=lambda b: b.row.case.broker_name.casefold())

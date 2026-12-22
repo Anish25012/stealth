@@ -1,42 +1,60 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge, help, icon, avatar %}
+{% from "_macros.html" import avatar, badge, help, icon %}
 {% block main %}
 <div class="page-head">
   <div>
-    <h1>{{ group_text[group][0] if group else "Companies" }}</h1>
-    <p>{{ group_text[group][1] if group else "Every company Stealth has written to, or will write to." }}</p>
+    <h1>{{ group_text[group][0] if group else "Requests" }}</h1>
+    <p>{{ group_text[group][1] if group else "Track your requests and see what needs your attention." }}</p>
   </div>
   <a class="button secondary" href="/companies/add">{{ icon("building-2") }} Add a company</a>
 </div>
 
-<nav aria-label="Filter companies">
-  <ul class="segmented">
-    <li><a href="/cases"{% if not group %} aria-current="page"{% endif %}>All</a></li>
-    {% for key, (heading, _t) in group_text.items() %}
-    <li><a href="/cases?group={{ key }}"{% if group == key %} aria-current="page"{% endif %}>{{ heading }}</a></li>
+<nav aria-label="Filter requests">
+  <ul class="chips">
+    {% for key in [""] + filters.keys()|list %}
+    <li><a href="/cases?show={{ key }}&amp;q={{ q|urlencode }}&amp;sort={{ sort }}"{% if show == key and not group %} aria-current="page"{% endif %}>{{ filters[key][0] if key else "All" }} <span class="count">{{ counts[key] }}</span></a></li>
     {% endfor %}
   </ul>
 </nav>
 
-{% if rows %}
+<form method="get" action="/cases" class="list-tools" role="search">
+  {% if show %}<input type="hidden" name="show" value="{{ show }}">{% endif %}
+  {% if group %}<input type="hidden" name="group" value="{{ group }}">{% endif %}
+  <label for="f-q">Search requests</label>
+  <input type="search" name="q" id="f-q" class="search" placeholder="Company or reference" maxlength="80" value="{{ q }}">
+  <label for="f-sort">Sort by</label>
+  <select name="sort" id="f-sort" class="compact">
+    {% for value, label in [("updated", "Last update"), ("company", "Company"), ("status", "Status"), ("due", "Reply due")] %}
+    <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+  <button class="button secondary small" type="submit">Apply</button>
+  {% if q %}<a href="/cases?{% if group %}group={{ group }}{% else %}show={{ show }}{% endif %}&amp;sort={{ sort }}">Clear</a>{% endif %}
+  <p class="shown">Showing {{ requests|length }} of {{ counts[""] }} request{% if counts[""] != 1 %}s{% endif %}</p>
+</form>
+
+
+{% if requests %}
 <div class="table-wrap">
 <table>
-  <caption class="visually-hidden">Companies and where each one stands</caption>
+  <caption class="visually-hidden">Requests and where each one stands</caption>
   <thead>
-    <tr><th scope="col">Company</th><th scope="col">Status</th><th scope="col">Reply due</th><th scope="col">What's happening</th></tr>
+    <tr><th scope="col">Reference</th><th scope="col">Company</th><th scope="col">Last update</th><th scope="col">Status</th></tr>
   </thead>
   <tbody>
-    {% for row in rows %}
+    {% for item in requests %}
+    {% set row = item.row %}
     <tr>
-      <th scope="row">
+      <td class="mono nowrap" data-label="Reference">{{ row.case.ref }}</td>
+      <th scope="row" data-label="Company">
         <span class="company">{{ avatar(row.case.broker_name) }}
           <span><a href="/cases/{{ row.case.broker_id|urlencode }}">{{ row.case.broker_name }}</a>
           <small>{{ row.case.broker_domain }}</small></span>
         </span>
       </th>
-      <td data-label="Status">{{ badge(row.info) }}{% if row.overdue %} <span class="badge tone-problem">Late</span>{% endif %}</td>
-      <td class="nowrap" data-label="Reply due">{{ row.case.deadline_on|day if row.case.deadline_on and row.info.group == "progress" else "" }}</td>
-      <td class="explain" data-label="What's happening">{{ row.explanation }}</td>
+      <td data-label="Last update"><span class="nowrap">{{ item.updated_day }}</span><small>{{ item.last }}</small></td>
+      <td data-label="Status">{{ badge(row.info) }}{% if row.overdue %} <span class="badge tone-problem">Late</span>{% endif %}
+        {%- if row.case.deadline_on and row.info.group == "progress" %}<small class="nowrap">Reply due {{ row.case.deadline_on|day }}</small>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -45,17 +63,24 @@
 {% else %}
 <section class="card empty">
   <span class="glyph l">{{ icon("building-2", "xl") }}</span>
-  <h2>No companies in this list</h2>
-  <p>When a company's case moves here, you'll see it straight away.</p>
-  <p><a class="button secondary" href="/cases">Show all companies</a></p>
+  {% if counts[""] %}
+  <h2>No requests match</h2>
+  <p><a class="button secondary" href="/cases">Show all requests</a></p>
+  {% else %}
+  <h2>No requests yet</h2>
+  <p>When you add a company, it will appear here.</p>
+  {% endif %}
 </section>
 {% endif %}
 
 {% call help() %}
-<p>Every company Stealth has written to, or will write to, is listed here. Select a company's name
-to see its full history, read its replies and download its evidence.</p>
-<p><strong>Reply due</strong> is the legal deadline: one calendar month from when they received
-your request. <strong>Late</strong> means it has passed without a proper answer, so the next cycle
-sends them a formal complaint.</p>
+<p>Select a company to see its history, read replies and download evidence. All includes skipped requests.</p>
+<dl>
+  {% for label, description in filters.values() %}
+  <dt>{{ label }}</dt><dd>{{ description }}</dd>
+  {% endfor %}
+</dl>
+<p>Deleted and Held nothing are kept apart: a company that says it never had your data hasn't deleted anything.</p>
+<p><strong>Reply due</strong> shows the deadline for a reply. <strong>Late</strong> means the deadline has passed without a proper answer.</p>
 {% endcall %}
 {% endblock %}

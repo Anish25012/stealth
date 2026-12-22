@@ -10,7 +10,7 @@ from stealth.cases.engine import jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases
 from stealth.core import clock
 from stealth.profiles.store import Profile
-from stealth_app import views
+from stealth_app import monthly, views
 from stealth_app.monthly import MONTH_NAMES, _histories, _status_at, _tz, _when
 
 
@@ -168,7 +168,9 @@ def record(profile: Profile, case: Case) -> Record:
         due = deadlines.response_deadline(clock.to_local_date(start, jurisdiction.tz), jurisdiction)
         reply = replies.get(number)
         if reply is None:
-            missed += today > due
+            # A letter that bounced never reached them, so its deadline isn't held against them.
+            bounced = case.status == Status.BOUNCED and number == len(starts)
+            missed += today > due and not bounced
         else:
             days.append((reply - start).days)
             if clock.to_local_date(reply, jurisdiction.tz) <= due:
@@ -279,3 +281,111 @@ def chart(points: list[Point], width: int = 720, height: int = 220) -> Chart:
         labels,
         last,
     )
+
+
+# Month by month, for the Reports page ---------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class MonthFigures:
+    key: str
+    label: str
+    short: str  # "Nov 26"
+    letters: int
+    replies: int
+    settled: int  # deleted, or said they held nothing, that month
+    so_far: bool
+
+
+def by_month(profile: Profile, limit: int = 12) -> list[MonthFigures]:
+    """What happened in each month Stealth has records for, oldest first."""
+    figures = []
+    for month in monthly.available(profile)[:limit][::-1]:
+        report = monthly.build(profile, month)
+        figures.append(
+            MonthFigures(
+                month.key,
+                month.label,
+                f"{month.name[:3]} {month.year % 100:02d}",
+                report.letters + report.complaints,
+                report.replies,
+                report.confirmed,
+                report.so_far,
+            )
+        )
+    return figures
+
+
+@dataclass(frozen=True)
+class Bar:
+    series: str  # letters, replies or settled
+    value: int
+    x: float
+    y: float
+    width: float
+    height: float
+
+    @property
+    def middle(self) -> float:
+        return round(self.x + self.width / 2, 1)
+
+    @property
+    def above(self) -> float:
+        return round(self.y - 6, 1)
+
+
+@dataclass(frozen=True)
+class Bars:
+    width: int
+    height: int
+    baseline: float
+    bars: list[Bar]
+    labels: list[tuple[str, float]]  # the month, and the middle of its group
+    grid: list[tuple[int, float]]
+    summary: str  # the same figures in words, for screen readers
+
+
+SERIES = ("letters", "replies", "settled")
+
+
+def bars(months: list[MonthFigures], width: int = 720, height: int = 220) -> Bars:
+    """Three bars a month. Empty when nothing has happened yet."""
+    peak = max((max(m.letters, m.replies, m.settled) for m in months), default=0)
+    if not peak:
+        return Bars(width, height, 0, [], [], [], "")
+    step = 1
+    while 4 * step < peak:
+        step *= 2
+    top = 4 * step
+    left, right, head, foot = 34.0, 8.0, 22.0, 28.0
+    plot = height - head - foot
+    slot = (width - left - right) / max(len(months), 4)
+    bar = min(slot * 0.2, 30.0)
+    gap = min(bar * 0.2, 5.0)
+
+    def y(value: int) -> float:
+        return round(head + plot - value * plot / top, 1)
+
+    drawn, labels, words = [], [], []
+    for i, month in enumerate(months):
+        start = left + i * slot + (slot - 3 * bar - 2 * gap) / 2
+        for j, series in enumerate(SERIES):
+            value = getattr(month, series)
+            top_y = y(value)
+            drawn.append(
+                Bar(
+                    series,
+                    value,
+                    round(start + j * (bar + gap), 1),
+                    top_y,
+                    round(bar, 1),
+                    round(head + plot - top_y, 1),
+                )
+            )
+        labels.append((month.short, round(left + i * slot + slot / 2, 1)))
+        words.append(
+            f"{month.label}: {month.letters} letters sent, {month.replies} replies, "
+            f"{month.settled} settled"
+        )
+    grid = [(v, y(v)) for v in range(0, top + 1, step)]
+    return Bars(width, height, round(head + plot, 1), drawn, labels, grid, ". ".join(words) + ".")

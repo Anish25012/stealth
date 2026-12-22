@@ -164,3 +164,37 @@ def test_read_only(history: Profile) -> None:
     ins.record(history, case)
     ins.risk(case.category)
     assert snapshot() == before
+
+
+def test_a_bounced_letter_is_not_a_missed_deadline(history: Profile) -> None:
+    assert ins.record(history, find_case(history.conn, "silent")).missed == 1
+    bounced = move(history, "silent", Status.BOUNCED)
+    record = ins.record(history, bounced)
+    assert record.missed == 0 and record.label == "Not enough history yet"
+
+
+def test_month_by_month(history: Profile) -> None:
+    months = ins.by_month(history)
+    assert [m.key for m in months] == ["2026-10", "2026-11"]
+    assert [m.short for m in months] == ["Oct 26", "Nov 26"]
+    assert [(m.letters, m.replies, m.settled) for m in months] == [(3, 1, 1), (0, 1, 1)]
+    assert months[-1].so_far and not months[0].so_far
+
+
+def test_bars(history: Profile) -> None:
+    months = ins.by_month(history)
+    chart = ins.bars(months)
+    assert len(chart.bars) == 6 and [label for label, _x in chart.labels] == [
+        m.short for m in months
+    ]
+    tallest = max(chart.bars, key=lambda b: b.height)
+    assert (tallest.series, tallest.value) == ("letters", 3)
+    assert all(b.height == 0 for b in chart.bars if b.value == 0)
+    assert all(b.x >= 0 and b.x + b.width <= chart.width for b in chart.bars)
+    assert all(round(b.y + b.height, 1) == chart.baseline for b in chart.bars)
+    assert "October 2026: 3 letters sent, 1 replies, 1 settled" in chart.summary
+
+
+def test_no_bars_before_anything_happens(profile: Profile) -> None:
+    chart = ins.bars(ins.by_month(profile))
+    assert chart.bars == [] and chart.summary == ""

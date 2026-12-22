@@ -114,12 +114,21 @@ def render(
 # The sidebar's pages, for before there's a profile: say why they're empty instead of bouncing
 # back to the start, which looked like the click did nothing.
 EMPTY_PAGES: dict[str, tuple[str, str, str]] = {
-    "/cases": (
-        "Companies",
-        "Every company Stealth writes to, and where each one stands.",
+    "/brokers": (
+        "Data brokers",
+        "Every company on your list, what it does and how it has treated your requests.",
         "building-2",
     ),
-    "/scan": ("Scan", "See what people-search sites show about you.", "search"),
+    "/cases": (
+        "Requests",
+        "Every request Stealth has sent or will send, and where each one stands.",
+        "send",
+    ),
+    "/scan": (
+        "Exposure",
+        "Your exposure score, and what people-search sites show about you.",
+        "search",
+    ),
     "/protect": (
         "Protect yourself",
         "A UK checklist of steps you can take yourself, with reminders.",
@@ -284,21 +293,47 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             )
 
     @app.get("/cases", response_class=HTMLResponse)
-    def case_list(request: Request, group: str = "") -> Response:
+    def case_list(
+        request: Request, group: str = "", show: str = "", q: str = "", sort: str = "updated"
+    ) -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
-            rows = views.rows(profile)
-            if group in views.GROUPS:
-                rows = [r for r in rows if r.info.group == group]
+            show = show if show in views.FILTERS else ""
+            group = group if not show and group in views.GROUPS else ""
+            q = q.strip()[:80]
+            sort = sort if sort in ("company", "status", "due") else "updated"
             return render(
                 request,
                 "cases.html",
                 profile=profile,
-                title="Companies",
-                rows=rows,
-                group=group if group in views.GROUPS else "",
+                title="Requests",
+                requests=views.requests(profile, show=show, group=group, q=q, sort=sort),
+                counts=views.request_counts(profile),
+                filters=views.FILTERS,
+                show=show,
+                group=group,
+                q=q,
+                sort=sort,
                 group_text=views.GROUPS,
+            )
+
+    @app.get("/brokers", response_class=HTMLResponse)
+    def broker_list(request: Request, risk: str = "", q: str = "") -> Response:
+        with opened(state) as profile:
+            if profile is None:
+                return not_set_up(request)
+            risk = risk if risk in ("higher", "medium", "lower") else ""
+            q = q.strip()[:80]
+            return render(
+                request,
+                "brokers.html",
+                profile=profile,
+                title="Data brokers",
+                brokers=views.brokers(profile, risk=risk, q=q),
+                total=len(views.rows(profile)),
+                risk=risk,
+                q=q,
             )
 
     @app.get("/cases/{broker_id}", response_class=HTMLResponse)
@@ -382,7 +417,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             )
 
     @app.get("/approve", response_class=HTMLResponse)
-    def approve_page(request: Request) -> Response:
+    def approve_page(request: Request, start: str = "") -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
@@ -399,6 +434,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Waiting for your OK",
                 letters=letters,
+                started=bool(start),
                 account=profile.mail_account(),
                 daily_limit=settings.daily_send_limit,
             )
@@ -434,6 +470,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 return not_set_up(request)
             rows = views.rows(profile)
             groups = views.grouped(rows)
+            by_month = insights.by_month(profile)
             return render(
                 request,
                 "reports.html",
@@ -446,6 +483,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 sent=[r for r in rows if r.case.last_request_on],
                 score=views.exposure(profile),
                 months=monthly.available(profile),
+                figures={m.key: m for m in by_month},
+                bars=insights.bars(by_month),
+                totals=insights.totals(profile, views.today_for(profile)),
                 nav_counts=views.nav_counts(groups),
             )
 

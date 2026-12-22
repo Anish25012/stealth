@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% from "_macros.html" import avatar, badge, help, icon %}
+{% block main %}
+<div class="page-head">
+  <div>
+    <h1>Data brokers</h1>
+    <p>Every company on your list, what it does and how it has treated your requests.</p>
+  </div>
+</div>
+
+<nav aria-label="Filter data brokers by risk">
+  <ul class="chips">
+    {% for key, label in [("", "All"), ("higher", "Higher risk"), ("medium", "Medium risk"), ("lower", "Lower risk")] %}
+    <li><a href="/brokers?risk={{ key }}&amp;q={{ q|urlencode }}"{% if risk == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
+    {% endfor %}
+  </ul>
+</nav>
+
+<form method="get" action="/brokers" class="list-tools" role="search">
+  {% if risk %}<input type="hidden" name="risk" value="{{ risk }}">{% endif %}
+  <label for="f-q">Search brokers</label>
+  <input type="search" name="q" id="f-q" class="search" placeholder="Company or domain" maxlength="80" value="{{ q }}">
+  <button class="button secondary small" type="submit">Apply</button>
+  {% if q %}<a href="/brokers?risk={{ risk }}">Clear</a>{% endif %}
+  <p class="shown">Showing {{ brokers|length }} of {{ total }} broker{% if total != 1 %}s{% endif %}</p>
+</form>
+
+
+{% if brokers %}
+<div class="table-wrap">
+<table>
+  <caption class="visually-hidden">Data brokers and their record with you</caption>
+  <thead>
+    <tr><th scope="col">Company</th><th scope="col">Risk to you</th><th scope="col">Their record with you</th><th scope="col">Status</th></tr>
+  </thead>
+  <tbody>
+    {% for item in brokers %}
+    {% set row = item.row %}
+    <tr>
+      <th scope="row" data-label="Company">
+        <span class="company">{{ avatar(row.case.broker_name) }}
+          <span><a href="/cases/{{ row.case.broker_id|urlencode }}">{{ row.case.broker_name }}</a>
+          <small>{{ item.kind }} · {{ row.case.broker_domain }}</small></span>
+        </span>
+      </th>
+      <td data-label="Risk to you"><span class="rating risk-{{ item.risk.level|lower|replace(' ', '-') }}">{{ item.risk.level }}</span></td>
+      {% set record = item.record %}
+      {% set colour = "none" if record.on_time + record.missed == 0 else "late" if record.missed else "good" %}
+      <td data-label="Their record with you"><span class="rating record-{{ colour }}">{{ record.label }}</span></td>
+      <td data-label="Status">{{ badge(row.info) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<section class="card empty">
+  <span class="glyph l">{{ icon("building-2", "xl") }}</span>
+  {% if total %}
+  <h2>No brokers match</h2>
+  <p><a class="button secondary" href="/brokers">Show all brokers</a></p>
+  {% else %}
+  <h2>No brokers yet</h2>
+  <p>When you add a company, it will appear here.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% call help() %}
+<p>Stealth uses a fixed rule based on the kind of company to rate risk.</p>
+<ul>
+  <li><strong>Higher</strong> covers people-search sites and public-records companies. Anyone can look you up by name and see your address or phone number.</li>
+  <li><strong>Medium</strong> covers marketing lists, social media scraping and location tracking. Your details are sold on or used to contact or follow you, but aren't shown to the public.</li>
+  <li><strong>Lower</strong> covers data aggregators and companies classed as "other". They link you to adverts and online behaviour, usually without your name and address.</li>
+</ul>
+<p>Unknown kinds are marked "Not rated".</p>
+<p>Stealth has no server, so each company's record comes only from your own requests. It shows "Not enough history yet" until the company has answered a request or missed a deadline.</p>
+{% endcall %}
+{% endblock %}

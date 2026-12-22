@@ -4,23 +4,39 @@
 {{ steps_bar(steps, step) }}
 <div class="page-head">
   <div>
-    <h1>Ready to write the letters</h1>
-    <p>Stealth will draft one for each company. Nothing goes out until you've read them and said OK.</p>
+    <h1>Check it over, then start</h1>
+    <p>Stealth writes one letter for each company. Nothing goes out until you've read them and said OK.</p>
   </div>
 </div>
 {% set total = by_email + by_form %}
-<section class="card hero" aria-labelledby="sum-h">
-  <span class="glyph l tone-accent">{{ icon("shield-check", "l") }}</span>
-  <div class="hero-text">
-    <h2 id="sum-h" class="hero-title">{{ total }} compan{{ "y" if total == 1 else "ies" }}</h2>
-    <p>For {{ person.display_name }}, sent from {{ account.address }}.</p>
-  </div>
+<section class="card" aria-labelledby="sum-h">
+  <h2 id="sum-h">Your setup</h2>
+  <dl class="review">
+    <div>
+      <dt>{{ icon("user", "s") }} Who it's for</dt>
+      <dd>{{ person.display_name }}</dd>
+      <dd class="review-change"><a href="/setup/details">Change<span class="visually-hidden"> your details</span></a></dd>
+    </div>
+    <div>
+      <dt>{{ icon("mail", "s") }} Letters come from</dt>
+      <dd>{{ account.address }}</dd>
+      <dd class="review-change"><a href="/setup/email">Change<span class="visually-hidden"> the email</span></a></dd>
+    </div>
+    <div>
+      <dt>{{ icon("building-2", "s") }} Companies</dt>
+      <dd>{{ total }} compan{{ "y" if total == 1 else "ies" }}: {{ by_email }} by letter{% if by_form %}, {{ by_form }} by their own web form{% endif %}</dd>
+      <dd class="review-change"><a href="/setup/companies">Change<span class="visually-hidden"> the companies</span></a></dd>
+    </div>
+  </dl>
 </section>
-<ul class="stats" aria-label="What happens next">
-  <li><div class="card stat"><span class="glyph tone-accent">{{ icon("mail") }}</span><span class="stat-number">{{ by_email }}</span><span class="stat-label">Letters for you to approve</span></div></li>
-  <li><div class="card stat"><span class="glyph tone-action">{{ icon("file-text") }}</span><span class="stat-number">{{ by_form }}</span><span class="stat-label">Web forms for you to fill in</span></div></li>
-  <li><div class="card stat"><span class="glyph tone-waiting">{{ icon("clock") }}</span><span class="stat-number">1</span><span class="stat-label">Month for each to reply</span></div></li>
-</ul>
+<section class="card" aria-labelledby="next-h">
+  <h2 id="next-h">What happens when you start</h2>
+  <ol class="next-steps">
+    <li><span class="glyph tone-accent">{{ icon("mail") }}</span><div><strong data-stat="letters">{{ by_email }} letter{{ "" if by_email == 1 else "s" }} for you to read.</strong> <span class="muted">Stealth writes them now and sends only the ones you approve.</span></div></li>
+    {% if by_form %}<li><span class="glyph tone-action">{{ icon("file-text") }}</span><div><strong>{{ by_form }} web form{{ "" if by_form == 1 else "s" }} for you to fill in.</strong> <span class="muted">Some companies only take requests that way. Stealth shows you each one.</span></div></li>{% endif %}
+    <li><span class="glyph tone-waiting">{{ icon("clock") }}</span><div><strong>One month for each to reply.</strong> <span class="muted">Stealth keeps the deadlines and chases anyone who's late.</span></div></li>
+  </ol>
+</section>
 <form method="post" action="/setup/finish">
   {{ csrf_field(csrf) }}
   <section class="card" aria-labelledby="auto-h">
