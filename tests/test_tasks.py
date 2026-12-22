@@ -1,0 +1,100 @@
+"""Needs you as a to-do list: what each waiting thing becomes. Made-up companies only."""
+
+from stealth.cases.state import Status, all_cases, transition
+from stealth.db import events
+from stealth_app import tasks
+from tests.test_dashboard import app, client, demo, post, real, wait_for_job  # noqa: F401
+
+
+def opened(demo):  # noqa: F811
+    return demo.store.open()
+
+
+def _tasks(demo):  # noqa: F811
+    with opened(demo) as profile:
+        return tasks.for_profile(profile)
+
+
+def test_every_task_has_a_sentence_a_time_and_one_button(client, demo):  # noqa: F811
+    found = _tasks(demo)
+    assert found
+    for task in found:
+        assert task.text.endswith(".") and task.company in task.text or task.key == "approve"
+        assert task.minutes >= 1 and task.button and task.href
+        assert task.group in tasks.GROUPS and task.why
+    page = client.get("/needs").text
+    for heading, _hint in (tasks.GROUPS[t.group] for t in found):
+        assert heading in page
+    assert page.count("Why am I seeing this?") == len(found)
+    assert "Do these one by one" in page
+
+
+def test_quick_clicks_come_first_and_optional_things_are_not_counted(client, demo):  # noqa: F811
+    with opened(demo) as profile:
+        case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
+        transition(profile.conn, case, Status.BOUNCED, reason="test")
+        found = tasks.for_profile(profile)
+    order = [list(tasks.GROUPS).index(t.group) for t in found]
+    assert order == sorted(order)
+    bounced = next(t for t in found if t.key == f"bounced-{case.id}")
+    assert bounced.group == tasks.OPTIONAL
+    assert tasks.count(found) == len(found) - sum(t.group == tasks.OPTIONAL for t in found)
+    page = client.get("/needs").text
+    assert f"{tasks.count(found)} things only you can do" in page
+    assert page.index("Quick clicks") < page.index("Optional")
+
+
+def test_a_confident_reading_is_one_click_to_confirm(client, demo):  # noqa: F811
+    found = _tasks(demo)
+    confirm = [t for t in found if t.key.startswith("confirm-")]
+    for task in confirm:
+        assert task.group == tasks.QUICK and task.post["outcome"]
+        assert task.button == "Yes, that's right"
+    if confirm:
+        task = confirm[0]
+        response = post(client, task.href, **task.post)
+        assert response.status_code == 303
+        assert task.key not in {t.key for t in _tasks(demo)}
+
+
+def test_a_link_left_for_the_person_is_a_quick_click(client, demo):  # noqa: F811
+    with opened(demo) as profile:
+        case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
+        transition(profile.conn, case, Status.REPLIED, reason="test")
+        events.append(
+            profile.conn,
+            "verify_skipped",
+            case_id=case.id,
+            reason="the link isn't on the company's own website over HTTPS",
+            url="https://links.mailer.test/c/abc?token=1",
+        )
+        name = case.broker_name
+    task = next(t for t in _tasks(demo) if t.key == f"link-{case.id}")
+    assert task.text == f"{name} emailed you a link. Click it to finish."
+    assert (task.group, task.time, task.external) == (tasks.QUICK, "1 minute", True)
+    page = client.get("/needs").text
+    assert 'href="https://links.mailer.test/c/abc?token=1" target="_blank" rel="noopener' in page
+
+
+def test_a_link_that_is_not_https_is_never_a_button(client, demo):  # noqa: F811
+    with opened(demo) as profile:
+        case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
+        transition(profile.conn, case, Status.REPLIED, reason="test")
+        for url in ("http://links.mailer.test/c", "javascript:alert(1)", ""):
+            events.append(profile.conn, "verify_skipped", case_id=case.id, reason="x", url=url)
+            assert not any(t.key.startswith("link-") for t in tasks.for_profile(profile))
+
+
+def test_one_by_one_walks_the_list_and_ends(client, demo):  # noqa: F811
+    must = [t for t in _tasks(demo) if t.group != tasks.OPTIONAL]
+    first = client.get("/needs/one").text
+    assert must[0].text in first and f"1 of {len(must)}" in first and "Skip for now" in first
+    last = client.get(f"/needs/one?at={len(must) - 1}").text
+    assert must[-1].text in last and "That was the last one" in last
+    assert must[-1].text in client.get("/needs/one?at=999").text  # out of range: the last one
+
+
+def test_the_sidebar_number_matches_the_page(client, demo):  # noqa: F811
+    number = tasks.count(_tasks(demo))
+    link = client.get("/").text.split('href="/needs"')[1][:400]
+    assert f">{number}<" in link

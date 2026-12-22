@@ -20,11 +20,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlsplit
 
+from stealth import relevance
 from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
 from stealth.inbox import classifier, responses
 from stealth.profiles.store import Profile
+from stealth.registry.loader import load_registry
 from stealth_app import views
 
 QUICK, DECISION, OPTIONAL = "quick", "decision", "optional"
@@ -314,7 +316,13 @@ def build(
 
 def for_profile(profile: Profile, groups: dict[str, list[views.Row]] | None = None) -> list[Task]:
     """The list as the app shows it, with every rule that moves something to Optional."""
-    return build(profile, groups)
+    brokers = custom.with_custom(profile, load_registry())
+
+    def unlikely(case: Case) -> str | None:
+        broker = brokers.get(case.broker_id)
+        return (relevance.reason(profile, case, broker) or None) if broker else None
+
+    return build(profile, groups, unlikely=unlikely)
 
 
 def grouped(found: list[Task]) -> dict[str, list[Task]]:
