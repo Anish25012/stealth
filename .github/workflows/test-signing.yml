@@ -10,6 +10,8 @@ permissions:
 
 jobs:
   update-key:
+    # Only on `main`, like the environments themselves.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: release-signing
     steps:
@@ -31,6 +33,7 @@ jobs:
           test -s artifacts/SHA256SUMS.sig
 
   broker-list-key:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: broker-list
     steps:

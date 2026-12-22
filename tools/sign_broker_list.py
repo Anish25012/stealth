@@ -12,12 +12,13 @@ This runs next to the key, so CI installs only `tools/sign-list-requirements.txt
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 from pathlib import Path
 
 from stealth.registry import signing, updater
-from stealth.registry.loader import packaged_document, validate
+from stealth.registry.loader import validate
 
 SOURCE = Path(__file__).resolve().parents[1] / "src/stealth/registry/data/brokers.json"
 
@@ -30,7 +31,8 @@ def main() -> int:
     out = Path(sys.argv[1])
     out.mkdir(parents=True, exist_ok=True)
     data = SOURCE.read_bytes()
-    validate(packaged_document(), "the repository")
+    document = json.loads(data)  # the very bytes that get signed, not another copy of the list
+    validate(document, "the repository")
     signature = signing.sign(data, key)
     if not signing.verify(data, signature, signing.BROKER_LIST_PUBLIC_KEY):
         print("The key doesn't match the broker-list public key in signing.py.", file=sys.stderr)
@@ -38,7 +40,7 @@ def main() -> int:
     name = updater.LIST_URL.rsplit("/", 1)[-1]
     (out / name).write_bytes(data)
     (out / f"{name}.sig").write_text(signature + "\n", "ascii")
-    print(f"Signed broker list version {packaged_document()['version']} as {name}.")
+    print(f"Signed broker list version {document['version']} as {name}.")
     return 0
 
 

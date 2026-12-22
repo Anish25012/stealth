@@ -11,8 +11,15 @@ on:
 permissions:
   contents: write
 
+# One at a time, in order: two runs uploading at once could leave a list beside the other's signature.
+concurrency:
+  group: broker-list
+  cancel-in-progress: false
+
 jobs:
   publish:
+    # A run started by hand on another branch does nothing. The environment refuses it too.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # The key is this environment's secret, and only `main` can use the environment.
     environment: broker-list
