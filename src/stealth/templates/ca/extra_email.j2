@@ -1,0 +1,15 @@
+Subject: Re: Withdrawal of consent [Ref {{ ref }}]
+
+To the Privacy Officer,
+
+I am writing about my request of {{ request_date }}, reference {{ ref }}.
+
+{% include "_shared/on_behalf.j2" %}I also use or have used the following email address{% if new_emails|length > 1 %}es{% endif %}:
+
+{% for address in new_emails %}Email: {{ address }}
+{% endfor %}
+Please treat my request as covering any personal data you hold under {% if new_emails|length > 1 %}these addresses{% else %}this address{% endif %} too. When you have done this, please confirm by replying to this email, quoting reference {{ ref }}.
+
+Yours sincerely,
+
+{{ sign_off }}
