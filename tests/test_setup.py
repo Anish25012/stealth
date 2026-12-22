@@ -296,11 +296,18 @@ def _google_answers(client, **params):
 
 def test_the_email_step_offers_google_only_when_it_is_set_up(client, google, monkeypatch):
     through_details(client)
-    assert "Sign in with Google" in client.get("/setup/email").text
+    assert 'name="password"' not in client.get("/setup/email").text
+    page = post(client, "/setup/email/address", address="sam@gmail.com").text
+    assert "Sign in with Google" in page and 'name="password"' not in page
+    assert (
+        "2-Step Verification"
+        in post(client, "/setup/email/address", address="sam@gmail.com", mode="password").text
+    )
     from stealth.mail import google_oauth
 
     monkeypatch.setattr(google_oauth, "client", lambda: None)
-    assert "Sign in with Google" not in client.get("/setup/email").text
+    page = post(client, "/setup/email/address", address="sam@gmail.com").text
+    assert "Sign in with Google" not in page and "2-Step Verification" in page
 
 
 def test_signing_in_with_google_makes_the_profile_without_an_app_password(client, store, google):
@@ -341,7 +348,7 @@ def test_settings_can_switch_an_app_password_profile_to_google(client, store, ma
     smtp, imap = mail
     through_details(client)
     post(client, "/setup/email", **server_fields(smtp, imap))
-    assert "Switch to signing in with Google" in client.get("/settings").text
+    assert "Change or reconnect" in client.get("/settings").text
 
     assert post(client, "/settings/google").headers["location"] == "/settings/google"
     assert "Waiting for Google" in client.get("/settings/google").text
@@ -352,13 +359,15 @@ def test_settings_can_switch_an_app_password_profile_to_google(client, store, ma
     query = urllib.parse.urlencode({"code": "c", "state": sign_in._listener.expected_state})
     with urllib.request.urlopen(f"{sign_in.redirect_uri}/?{query}", timeout=5) as page:
         page.read()
-    assert client.get("/settings/google").headers["location"] == "/settings#mail-h"
+    assert (
+        client.get("/settings/google").headers["location"] == "/settings/mailbox?action=reconnected"
+    )
     with store.open() as profile:
         assert profile.mail_account().provider == "gmail-oauth"
         assert profile.secrets.get(profile.mail_secret_name) == "refresh-token"
     page = client.get("/settings").text
     assert "Signing in with Google" in page
-    assert "Sign in with Google again" in page
+    assert "Change or reconnect" in page
 
 
 # Restoring from a backup ---------------------------------------------------------------------
@@ -402,3 +411,73 @@ def test_restoring_a_backup_from_setup_puts_the_profile_back(
         assert profile.id == old_id
         assert profile.person().display_name == "Sam Sample"
         assert profile.secrets.get(profile.mail_secret_name) == "refresh-token"  # the new sign-in
+
+
+@pytest.mark.parametrize(
+    "domain", ["icloud.com", "mac.com", "me.com", "yahoo.co.uk", "example.test", "live.fr"]
+)
+def test_mailbox_options(client, domain):
+    through_details(client)
+    page = post(client, "/setup/email/address", address="sam@" + domain).text
+    assert ('name="password"' in page) == (domain != "live.fr")
+    assert ("Use a different address" in page) == (domain == "live.fr")
+    assert "2-Step Verification" not in page
+    assert ("App-Specific Passwords" in page) == (domain in {"icloud.com", "mac.com", "me.com"})
+    assert ("Generate app password" in page) == (domain == "yahoo.co.uk")
+    assert ('name="smtp_host"' in page) == (domain == "example.test")
+
+
+def test_wrong_provider(client, store):
+    through_details(client)
+    for address in ["sam@me.com", "sam@hotmail.fr"]:
+        page = post(
+            client, "/setup/email", address=address, provider="gmail", password="private-value"
+        ).text
+        assert "private-value" not in page
+    assert not store.list_ids()
+
+
+def test_mailbox_in_demo(client):
+    post(client, "/demo/start")
+    assert client.get("/settings/mailbox").status_code == 400
+    assert post(client, "/settings/mailbox").status_code == 400
+
+
+def test_mailbox_changes(client, store, mail):
+    through_details(client)
+    fields = server_fields(*mail)
+    post(client, "/setup/email", **fields)
+    post(client, "/setup/recovery", kept="yes")
+    post(client, "/setup/companies")
+    post(client, "/setup/finish")
+    url = "/settings/mailbox"
+    assert "Reconnect this mailbox" in client.get(url).text
+    assert "Server settings" in client.get(url + "?action=reconnect").text
+
+    def snapshot():
+        with store.open() as profile:
+            return (
+                profile.settings(),
+                list(map(tuple, profile.conn.execute("SELECT * FROM cases"))),
+                list(map(tuple, profile.conn.execute("SELECT * FROM message"))),
+                profile.person(),
+                profile.mail_account(),
+                profile.secrets.get(profile.mail_secret_name),
+            )
+
+    before = snapshot()
+    assert before[1]
+    assert post(client, url, **fields).status_code == 303
+    assert snapshot() == before
+    fields["address"] = "new@example.test"
+    note = "Your history stays as it is."
+    assert note in post(client, url + "/address", address=fields["address"]).text
+    failed = post(client, url, **(fields | {"password": "private-value"}))
+    assert "private-value" not in failed.text and note in failed.text
+    assert snapshot() == before
+    response = post(client, url, **fields)
+    assert note in client.get(response.headers["location"]).text
+    after = snapshot()
+    assert after[:3] == before[:3]
+    assert after[3].emails == [*before[3].emails, fields["address"]]
+    assert after[4].address == fields["address"]

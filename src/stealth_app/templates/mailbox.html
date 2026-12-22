@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block main %}
+<h1>Sending mailbox</h1>
+{% if action in ["changed", "reconnected"] %}
+<p role="status">Mailbox {{ action }}.</p>
+{% if action == "changed" %}{% include "_mailbox_note.html" %}{% endif %}
+{% endif %}
+<section class="card">
+  <h2>{{ account.address }}</h2>
+  <p>Connected with {{ "Google sign-in" if account.provider == "gmail-oauth" else "an app password" }}.</p>
+  <div class="button-row">
+    <a class="button" href="/settings/mailbox?action=reconnect">Reconnect this mailbox</a>
+    <a class="button secondary" href="/settings/mailbox?action=change">Use a different mailbox</a>
+  </div>
+</section>
+<a href="/settings#mail-h">Back to Settings</a>
+{% endblock %}
