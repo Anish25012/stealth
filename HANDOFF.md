@@ -22,7 +22,8 @@ list. This is finished.
    draft over 0.3.5 by hand as usual; after publishing, check that a 0.3.5 copy offers
    "Install now?" and that the installer opens and updates it.
 2. To release: follow "For maintainers: making a release" in `docs/installing.md` (version,
-   `packaging/release-notes.md`, tag). Run **Publish broker list** by hand whenever `brokers.json` in the repo changes.
+   `packaging/release-notes.md`, tag). Run **Publish broker list** by hand whenever
+   `brokers.json` in the repo changes.
 3. Phase 4 is plan-only: ask the maintainer before building.
 
 **Known limits:** in-app updates are Windows only and have never run for real from an installed
