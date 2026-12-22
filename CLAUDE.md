@@ -134,7 +134,34 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   the daily limit, never twice: a send that fails partway is left "may have gone" and repeated
   only if the person says so. The sending mailbox is a separate thing (`/settings/mailbox`).
   Microsoft sign-in isn't built (`docs/mail-sign-in-research.md`).
-- Phase 4 (form pre-fill, mobile app) is plan-only: ask before building.
+- Needs you is a to-do list (`stealth_app/tasks.py`): one sentence, a time and one button per
+  item, in "Quick clicks", "Needs a decision" and "Optional" (not counted in the sidebar), with
+  a one-by-one mode and the detail behind "Why am I seeing this?".
+- Replies settle a case by themselves only on clear, specific wording about that request, from
+  a proven reply; the exact sentence, message and scores are kept (`auto_settled` event), and
+  the company stays in the usual 60/90-day re-check. "We only searched the address you wrote
+  from" (`classifier.SENDER_ONLY`) is never "held nothing": Stealth writes again from each
+  other address whose mailbox the person connected for that (`stealth/senders.py`).
+- Confirmation links through an email service (`inbox/verify.py`): followed only for a proven
+  sender, one candidate link, every hop HTTPS and public with the checked address pinned, at
+  most five redirects, the final page on the company's own domain, one visit; only a clearly
+  labelled confirm button with nothing but hidden fields is pressed. Tokens are never logged.
+- Form-only companies: email first (`stealth/reach.py`: an address from the company's own
+  privacy or contact page, read in that run, passing the four checks, source link kept; never
+  guessed, and never for people-search sites); then the form. Bounced addresses follow the same
+  rule (`addresses.py`).
+- Web forms (`stealth/forms/`, setting `forms`: off, show, auto; `forms_off` per company): the
+  company's official form, in a separate browser window with a throwaway profile, with only the
+  minimum details allowed. "show" waits for the person's OK on a picture of the filled form;
+  "auto" is offered only after three approvals and never switched on by Stealth. A robot check
+  is never touched: the person ticks it and sends. Never automatic: ID, photos, a signature,
+  paying, creating an account, agreeing to marketing, ICO complaints.
+- US-only people-search forms with no scan hit are "Unlikely to have you" (`relevance.py`):
+  Optional, with "Do it anyway".
+- Reports on a real profile (`tools/needs_report.py`, `tools/needs_dry_run.py`) blank the
+  person's details with `stealth.core.redact.safe`, which refuses to write a leak. To read a
+  real reply as it is, use the coordinator's `--sensitive` route.
+- The mobile app is plan-only: ask before building.
 
 ## Where things stand
 
