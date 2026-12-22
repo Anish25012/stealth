@@ -11,12 +11,12 @@
 </div>
 
 <section class="card hero" aria-labelledby="month-h">
-  {{ ring(report.score_end.value, report.score_end.value, "of 100",
+  {{ ring(report.score_end.value, report.score_end.value, "of 100" if report.score_end.listings_checked else "so far",
           label="Exposure score " ~ report.score_end.value ~ " out of 100",
-          tone={"low": "good", "medium": "waiting", "high": "problem"}[report.score_end.band]) }}
+          tone={"low": "good", "medium": "waiting", "high": "problem"}[report.score_end.band] if report.score_end.listings_checked else "pending") }}
   <div class="hero-text">
     <p class="eyebrow">{{ icon("file-check", "s") }} Monthly report</p>
-    <h2 id="month-h" class="hero-title">{{ report.score_end.words }}</h2>
+    <h2 id="month-h" class="hero-title">{{ report.score_end|score_words }}</h2>
     <p>{{ report.headline }}</p>
     {% set change = report.score_change %}
     <p class="small muted">
@@ -33,7 +33,7 @@
     {% for key, glyph, tone, number, label, note in [
       ("letters", "send", "accent", report.letters, "Requests sent", "removal letters"),
       ("replies", "mail-open", "waiting", report.replies, "Replies", "from companies"),
-      ("deleted", "circle-check", "good", outcomes[0], "Deleted", "confirmed they removed you"),
+      ("deleted", "circle-check", "good", outcomes[0], "Deleted", "confirmed they deleted your data"),
       ("held", "circle-x", "", outcomes[1], "Held nothing", "said they had no data"),
       ("complaints", "flag", "", report.complaints, "Complaints", "formal, to the company"),
       ("listings", "search", "", report.listings_found, "Listings found", "by your scans"),
@@ -113,6 +113,6 @@
 <p>The report is worked out from the letters, replies and records Stealth keeps, so you can open
 any past month again and it says the same thing.</p>
 <p>The <strong>exposure score</strong> is the score at the end of the month{% if report.so_far %} (today, for this month){% endif %}.
-A company counts as <strong>done</strong> once it has removed you or said it holds nothing.</p>
+A company counts as <strong>done</strong> once it has deleted your data or said it holds nothing.</p>
 {% endcall %}
 {% endblock %}

@@ -1,8 +1,12 @@
 {% from "_macros.html" import icon, ring %}
 <section class="card score{{ " wide" if score_wide }}" aria-labelledby="score-h">
   <h2 id="score-h">Exposure score</h2>
+  {% if score.listings_checked %}
   {{ ring(score.value, score.value, "of 100", label="Exposure score " ~ score.value ~ " out of 100", tone={"low": "good", "medium": "waiting", "high": "problem"}[score.band]) }}
-  <p class="score-words">{{ score.words }}.</p>
+  {% else %}
+  {{ ring(score.value, score.value, "so far", label="Exposure score so far: " ~ score.value ~ " out of 100. Listings aren't checked yet.", tone="pending") }}
+  {% endif %}
+  <p class="score-words">{{ score|score_words }}.</p>
   <p class="muted small">Higher is better. It starts at 100 and loses points for what's still out there:</p>
   <table class="score-table">
     <tbody>
@@ -16,6 +20,6 @@
     </tbody>
   </table>
   {% if not score.listings_checked %}
-  <p class="notice">{{ icon("info") }}<span>Listings aren't checked yet. {% if path == "/scan" %}Check a site above{% else %}<a href="/scan">Run a scan</a>{% endif %} so the score includes them.</span></p>
+  <p class="notice">{{ icon("info") }}<span>This score covers your requests{{ " and breaches" if score.parts|length > 3 }} only. {% if path == "/scan" %}Check a site below{% else %}<a href="/scan">Check a site</a>{% endif %} so it includes listings too.</span></p>
   {% endif %}
 </section>

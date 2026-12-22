@@ -7,7 +7,7 @@
 <div class="page-head">
   <div>
     <h1>Dashboard</h1>
-    <p>For {{ person.display_name }}. {{ total }} compan{{ "y" if total == 1 else "ies" }} so far.</p>
+    <p>For {{ person.display_name }}. {{ total }} compan{{ "y" if total == 1 else "ies" }} so far.{% if not demo %} <span class="small">{% if settings.auto_run %}Stealth checks by itself every day at {{ "%02d:00"|format(settings.auto_run_hour) }}.{% if last_run.when %} Last check: {{ last_run.when|lower if last_run.when.startswith(("Today", "Yesterday")) else last_run.when }}.{% endif %}{% else %}Daily checks are off. <a href="/settings">Turn them on</a>{% endif %}</span>{% endif %}</p>
   </div>
   <div class="page-actions">
     <a class="button quiet" href="/recovery">{{ icon("triangle-alert") }} Something's gone wrong</a>
@@ -24,22 +24,16 @@
 
 {% if not settings.autopilot_explained %}{{ autopilot_intro(settings, csrf, autopilot_suggest) }}{% endif %}
 
-{% set checks %}
-{% if demo %}Checks for replies, chases late companies and sends approved letters.
-{% elif settings.auto_run %}Stealth checks by itself every day at {{ "%02d:00"|format(settings.auto_run_hour) }}.{% if last_run.when %} Last check: {{ last_run.when|lower if last_run.when.startswith(("Today", "Yesterday")) else last_run.when }}.{% endif %}
-{% else %}Daily checks are off. <a href="/settings">Turn them on</a>{% endif %}
-{% endset %}
-
 {# The chart leads, with the totals as its footer. #}
 <section class="card panel" aria-labelledby="status-h">
   <div class="panel-head">
     <div>
       <p class="eyebrow">{{ icon("trending-up", "s") }} Progress over time</p>
-      <h2 id="status-h" class="hero-title">{{ summary.headline }}</h2>
-      <p class="muted">{{ summary.text }} <span class="small">{{ checks }}</span></p>
+      <h2 id="status-h" class="hero-title">{{ progress_head[0] }}</h2>
+      <p class="muted">{{ progress_head[1] }}</p>
     </div>
     <div class="panel-side">
-      <a class="score-chip" href="/scan">{{ icon("shield", "s") }} Exposure score <strong>{{ score.value }}</strong><span class="muted">/ 100</span></a>
+      <a class="score-chip" href="/scan">{{ icon("shield", "s") }} Exposure score <strong>{{ score.value }}</strong><span class="muted">{{ "/ 100" if score.listings_checked else "so far" }}</span></a>
       {{ chart_legend(totals) }}
     </div>
   </div>
@@ -82,6 +76,6 @@ formal complaint ready to send, and sends letters you've approved.{% if settings
 You've chosen to send those complaints automatically, so it sends them too.{% endif %}{% endif %} It sends at most {{ settings.daily_send_limit }} emails a day, so your email provider
 doesn't mistake you for a spammer. Anything over that goes the next day.</p>
 <p><strong>Needs you</strong> lists things only you can do. Stealth never decides on its own that
-a company has removed you: you read their reply and say what it meant.</p>
+a company has deleted your data: you read their reply and say what it meant.</p>
 {% endcall %}
 {% endblock %}

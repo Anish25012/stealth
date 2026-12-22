@@ -117,7 +117,7 @@
 <h2 class="section-title" id="cards">Cards</h2>
 {% call(s) pair("cards") %}
 <ul class="stats">
-  <li><a class="card stat" href="#cards"><span class="glyph tone-good">{{ icon("circle-check") }}</span><span class="stat-number">52</span><span class="stat-label">Removed</span></a></li>
+  <li><a class="card stat" href="#cards"><span class="glyph tone-good">{{ icon("circle-check") }}</span><span class="stat-number">52</span><span class="stat-label">Deleted</span></a></li>
   <li><a class="card stat" href="#cards"><span class="glyph tone-action">{{ icon("inbox") }}</span><span class="stat-number">3</span><span class="stat-label">Need you</span></a></li>
 </ul>
 <div class="card">
@@ -133,11 +133,11 @@
 <h2 class="section-title" id="ring">Protection ring</h2>
 {% call(s) pair("ring") %}
 <div class="card hero">
-  {{ ring(65, "65%", "removed", label="52 of 80 companies have removed your data") }}
+  {{ ring(65, "65%", "deleted", label="52 of 80 companies have deleted your data") }}
   <div class="hero-text">
     <p class="eyebrow">{{ icon("shield-check", "s") }} Protection</p>
     <h3 class="hero-title">You're protected</h3>
-    <p>52 companies have removed your data. Stealth is waiting on 24 more and keeps checking.</p>
+    <p>52 companies have deleted your data. Stealth is waiting on 24 more and keeps checking.</p>
   </div>
 </div>
 <div class="sg-rings">
@@ -161,7 +161,7 @@
   <table>
     <thead><tr><th scope="col">Company</th><th scope="col">Status</th><th scope="col">Reply due</th></tr></thead>
     <tbody>
-      <tr><th scope="row"><span class="company">{{ avatar("Prompt Data") }}<span><a href="#lists">Prompt Data Ltd</a><small>promptdata.test</small></span></span></th><td><span class="badge tone-good">Removed</span></td><td></td></tr>
+      <tr><th scope="row"><span class="company">{{ avatar("Prompt Data") }}<span><a href="#lists">Prompt Data Ltd</a><small>promptdata.test</small></span></span></th><td><span class="badge tone-good">Deleted</span></td><td></td></tr>
       <tr><th scope="row"><span class="company">{{ avatar("Silent Lists") }}<span><a href="#lists">Silent Lists Ltd</a><small>silentlists.test</small></span></span></th><td><span class="badge tone-waiting">Letter sent</span> <span class="badge tone-problem">Late</span></td><td class="nowrap">3 October 2026</td></tr>
     </tbody>
   </table>
@@ -175,7 +175,7 @@
   <li><span class="glyph">{{ icon("clock") }}</span><div class="timeline-body"><p class="what">Stealth added this company</p><p class="when">2 September 2026, 09:12 UTC · Stealth</p></div></li>
   <li><span class="glyph tone-accent">{{ icon("send") }}</span><div class="timeline-body"><p class="what"><a href="#timeline">Removal request sent</a></p><p class="when">2 September 2026, 09:14 UTC · Stealth</p><p class="detail">Erasure request under Article 17</p></div></li>
   <li><span class="glyph tone-waiting">{{ icon("mail-open") }}</span><div class="timeline-body"><p class="what"><a href="#timeline">Reply received</a></p><p class="when">9 September 2026, 16:40 UTC · privacy@prompt.test</p></div></li>
-  <li><span class="glyph tone-good">{{ icon("circle-check") }}</span><div class="timeline-body"><p class="what">Now: Removed</p><p class="when">10 September 2026, 08:02 UTC · You</p></div></li>
+  <li><span class="glyph tone-good">{{ icon("circle-check") }}</span><div class="timeline-body"><p class="what">Now: Deleted</p><p class="when">10 September 2026, 08:02 UTC · You</p></div></li>
 </ol>
 </div>
 {% endcall %}
@@ -191,7 +191,7 @@
   </div>
   <fieldset class="choices tiles">
     <legend>What did they say?</legend>
-    <div class="choice"><input type="radio" id="r1-{{ s }}" name="r-{{ s }}" checked><label for="r1-{{ s }}">They've removed my data</label></div>
+    <div class="choice"><input type="radio" id="r1-{{ s }}" name="r-{{ s }}" checked><label for="r1-{{ s }}">They&#39;ve deleted my data</label></div>
     <div class="choice"><input type="radio" id="r2-{{ s }}" name="r-{{ s }}"><label for="r2-{{ s }}">They refused</label></div>
   </fieldset>
   <div class="choice"><input type="checkbox" id="c1-{{ s }}" checked><label for="c1-{{ s }}">Send this letter</label></div>

@@ -354,7 +354,7 @@ def create_phone_app(view: PhoneView, state: State) -> FastAPI:
     def companies(request: Request) -> Response:
         with opened(state) as profile:
             groups = views.grouped(views.rows(profile)) if profile else {}
-            return _page(view, "phone/companies.html", title="Companies", groups=groups)
+            return _page(view, "phone/companies.html", title="Requests", groups=groups)
 
     @app.get("/companies/{broker_id}", response_class=HTMLResponse)
     def company(request: Request, broker_id: str) -> Response:

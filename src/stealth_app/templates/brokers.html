@@ -45,8 +45,7 @@
       </th>
       <td data-label="Risk to you"><span class="rating risk-{{ item.risk.level|lower|replace(' ', '-') }}">{{ item.risk.level }}</span></td>
       {% set record = item.record %}
-      {% set colour = "none" if record.on_time + record.missed == 0 else "late" if record.missed else "good" %}
-      <td data-label="Their record with you"><span class="rating record-{{ colour }}">{{ record.label }}</span></td>
+      <td data-label="Their record with you"><span class="rating record-{{ record.tone }}">{{ record.label }}</span></td>
       <td data-label="Status">{{ badge(row.info) }}</td>
     </tr>
     {% endfor %}
@@ -74,6 +73,6 @@
   <li><strong>Lower</strong> covers data aggregators and companies classed as "other". They link you to adverts and online behaviour, usually without your name and address.</li>
 </ul>
 <p>Unknown kinds are marked "Not rated".</p>
-<p>Stealth has no server, so each company's record comes only from your own requests. It shows "Not enough history yet" until the company has answered a request or missed a deadline.</p>
+<p>Stealth has no server, so each company's record comes only from your own requests. It shows "Not enough history yet" until the company has answered a request or missed a deadline. A company that answered in time but refused is marked as having refused, not as answering on time.</p>
 {% endcall %}
 {% endblock %}

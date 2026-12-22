@@ -45,7 +45,7 @@ if TYPE_CHECKING:
 class StatusInfo:
     label: str  # short, shown in a badge
     group: str  # which list on the overview it belongs to
-    tone: str  # badge style: action, waiting, good, problem or neutral
+    tone: str  # badge style: action, waiting, good, held, problem or neutral
 
 
 STATUS: dict[Status, StatusInfo] = {
@@ -56,8 +56,8 @@ STATUS: dict[Status, StatusInfo] = {
     Status.REPLIED: StatusInfo("Reply to read", "you", "action"),
     Status.ID_REQUESTED: StatusInfo("They asked for ID", "you", "action"),
     Status.EXTENDED: StatusInfo("They took extra time", "progress", "waiting"),
-    Status.REMOVED: StatusInfo("Removed", "done", "good"),
-    Status.NO_DATA: StatusInfo("Held nothing", "done", "good"),
+    Status.REMOVED: StatusInfo("Deleted", "done", "good"),
+    Status.NO_DATA: StatusInfo("Held nothing", "done", "held"),
     Status.REFUSED: StatusInfo("Refused", "you", "problem"),
     Status.BOUNCED: StatusInfo("Email didn't arrive", "problem", "problem"),
     Status.COMPLAINT_SENT: StatusInfo("Complaint sent", "progress", "waiting"),
@@ -75,7 +75,7 @@ GROUPS: dict[str, tuple[str, str]] = {
     "you": ("Needs you", "Things only you can do, like reading a reply or filling in a web form."),
     "progress": ("In progress", "Letters sent and waiting for an answer. Stealth keeps track."),
     "problem": ("Problems", "Letters that didn't arrive."),
-    "done": ("Done", "Companies that removed you or held nothing. Stealth will check again."),
+    "done": ("Done", "Companies that deleted your data or held nothing. Stealth will check again."),
 }
 
 
@@ -98,7 +98,9 @@ EXPLAIN: dict[Status, str] = {
         "They asked you to prove who you are. Their time limit is paused until you send what "
         "they reasonably need."
     ),
-    Status.REMOVED: "They removed you. Companies re-list people, so Stealth asks again on {next}.",
+    Status.REMOVED: (
+        "They deleted your data. Companies re-list people, so Stealth asks again on {next}."
+    ),
     Status.NO_DATA: "They said they hold nothing about you. Stealth checks again on {next}.",
     Status.REFUSED: "They refused. You can send them a formal complaint, which they must answer.",
     Status.BOUNCED: (
@@ -112,7 +114,7 @@ EXPLAIN: dict[Status, str] = {
         "They had their chance. You can now complain to the ICO, the UK's data protection "
         "regulator."
     ),
-    Status.ESCALATED: "You've reported them to the ICO. Tell Stealth if they remove you.",
+    Status.ESCALATED: "You've reported them to the ICO. Tell Stealth if they delete your data.",
     Status.NEEDS_YOU: "Their time limit has passed and there's a reply nobody has read yet.",
     Status.SKIPPED: "You chose to skip this company.",
 }
@@ -244,7 +246,7 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
         headline, text = "Nothing to track yet", "Stealth hasn't written to any companies."
     elif attention:
         headline = f"{attention} things need you" if attention > 1 else "1 thing needs you"
-        text = f"{gone} so far. Everything else is in hand."
+        text = f"{gone} so far."
     elif progress:
         headline = "You're protected"
         text = f"{gone}. Stealth is waiting on {progress} more and keeps checking."
@@ -285,6 +287,11 @@ def last_run(settings: Any) -> LastRun:
     return LastRun(f"{day} at {when:%H:%M}", settings.last_auto_result)
 
 
+def score_words(result: score.Score) -> str:
+    """The score in words. Without a check of listings it's only part of the picture, so say so."""
+    return result.words if result.listings_checked else "Not complete: listings aren't checked yet"
+
+
 def nav_counts(groups: dict[str, list[Row]]) -> dict[str, int]:
     """The number beside "Needs you" in the sidebar: everything waiting on the person."""
     return {"/needs": sum(len(groups[key]) for key in ("approve", "you", "problem"))}
@@ -306,7 +313,7 @@ def today_for(profile: Profile) -> date:
 
 # Reply outcomes, in the words a person would use.
 OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
-    ("removed", Status.REMOVED, "They've removed my data"),
+    ("removed", Status.REMOVED, "They've deleted my data"),
     ("no_data", Status.NO_DATA, "They hold no data about me"),
     ("refused", Status.REFUSED, "They refused"),
     ("id_requested", Status.ID_REQUESTED, "They asked for ID or more details"),
@@ -772,8 +779,10 @@ def _look(entry: Entry) -> tuple[str, str]:
         return ("circle-alert", "problem") if "bounced" in entry.text else ("mail-open", "waiting")
     if entry.who == "You":
         return "user", ""
-    if "Removed" in entry.text or "Held nothing" in entry.text:
+    if "Deleted" in entry.text:
         return "circle-check", "good"
+    if "Held nothing" in entry.text:
+        return "circle-check", ""
     if "failed" in entry.text or "Refused" in entry.text or "didn't arrive" in entry.text:
         return "circle-alert", "problem"
     return "clock", ""
@@ -899,7 +908,11 @@ KINDS: dict[str, tuple[str, str]] = {
 
 FILTERS = {
     "progress": ("In progress", "Letters are waiting to go out or awaiting a reply."),
-    "needs": ("Needs you", "You need to approve a letter, read a reply or take another step."),
+    "needs": (
+        "Needs you",
+        "Everything on the Needs you page: letters to approve, replies to read, refusals, "
+        "missed deadlines and letters that didn't arrive.",
+    ),
     "deleted": ("Deleted", "The company says it deleted your data."),
     "held": ("Held nothing", "The company says it held no data about you."),
     "escalated": ("Escalated", "A complaint has been sent or the case is ready to report."),
@@ -922,6 +935,14 @@ def request_filter(row: Row) -> str:
     return "" if status == Status.SKIPPED else "progress"
 
 
+def needs_you(row: Row) -> bool:
+    """On the Needs you page, so the filter's count matches the sidebar's.
+
+    A refusal or a bounced letter is under Failed as well: both are true of it.
+    """
+    return row.info.group in ("approve", "you", "problem")
+
+
 @dataclass(frozen=True)
 class RequestRow:
     row: Row
@@ -942,7 +963,10 @@ def requests(
     result = []
     for row in rows(profile):
         key = request_filter(row)
-        if show in FILTERS:
+        if show == "needs":
+            if not needs_you(row):
+                continue
+        elif show in FILTERS:
             if key != show:
                 continue
         elif group in GROUPS and row.info.group != group:
@@ -974,8 +998,9 @@ def request_counts(profile: Profile) -> dict[str, int]:
     counts[""] = 0
     for row in rows(profile):
         counts[""] += 1
-        if key := request_filter(row):
+        if (key := request_filter(row)) and key != "needs":
             counts[key] += 1
+        counts["needs"] += needs_you(row)
     return counts
 
 

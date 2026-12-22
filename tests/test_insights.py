@@ -64,7 +64,8 @@ def test_recent(history: Profile) -> None:
     assert len({i.broker_id for i in items}) == 4
     assert [i.at for i in items] == sorted((i.at for i in items), reverse=True)
     assert ins.recent(history, 2) == items[:2]
-    assert any(i.text == "Held nothing" and i.tone == "good" for i in items)
+    assert any(i.text == "Held nothing" and i.tone == "" for i in items)
+    assert any(i.text == "Deleted" and i.tone == "good" for i in items)
     messages = {(i.at, i.broker_id) for i in items if i.message_id}
     assert len(messages) == 5
     texts = [i.text for i in items]
@@ -79,13 +80,53 @@ def test_records(history: Profile) -> None:
 
     assert result("queued").label == "Not enough history yet"
     early = result("alpha")
-    assert early.label == "Answers on time"
+    assert early.label == "Answers on time" and early.tone == "good"
+    assert result("queued").tone == "none"
     assert early.average_days == 5
     assert result("beta").missed == result("beta").answered == 1
     silent = result("silent")
     assert silent.label == "Has missed a deadline"
     assert silent.missed == 1 and silent.average_days is None
     assert "0 of 1 request" in silent.explanation
+
+
+def test_a_refusal_is_not_answering_on_time(profile: Profile) -> None:
+    clock.set_time(at(8, 1))
+    new_case(profile, "alpha", "Alpha")
+    case = send(profile, "alpha")
+    letter(profile, case)
+    clock.set_time(at(8, 6))
+    letter(profile, case, "reply", "in")
+    move(profile, "alpha", Status.REFUSED)
+    result = ins.record(profile, find_case(profile.conn, "alpha"))
+    assert (result.on_time, result.missed, result.refused) == (1, 0, 1)
+    assert result.label == "Refused your request" and result.tone == "late"
+    assert "The answer was a refusal." in result.explanation
+
+
+def test_a_reply_read_as_a_refusal_later_still_counts(profile: Profile) -> None:
+    clock.set_time(at(8, 1))
+    new_case(profile, "alpha", "Alpha")
+    case = send(profile, "alpha")
+    letter(profile, case)
+    clock.set_time(at(8, 6))
+    letter(profile, case, "reply", "in")
+    move(profile, "alpha", Status.REPLIED)
+    clock.set_time(at(8, 9))
+    move(profile, "alpha", Status.REFUSED)
+    result = ins.record(profile, find_case(profile.conn, "alpha"))
+    assert (result.on_time, result.refused, result.average_days) == (1, 1, 5)
+    assert result.label == "Refused your request"
+
+
+def test_the_headline_is_about_progress(history: Profile) -> None:
+    title, text = ins.headline(ins.totals(history, TODAY))
+    assert title == "2 of 3 companies done"
+    assert text == "1 deleted your data and 1 held nothing."
+
+
+def test_the_headline_before_anything_is_sent(profile: Profile) -> None:
+    assert ins.headline(ins.totals(profile, TODAY))[0] == "No requests sent yet"
 
 
 def test_rounds(profile: Profile) -> None:

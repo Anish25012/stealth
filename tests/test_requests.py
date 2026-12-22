@@ -63,9 +63,43 @@ def test_filters(client: TestClient, demo: DemoWorkspace) -> None:
             selected = views.requests(profile, show=key)
             assert len(selected) == counts[key]
             ids.extend(item.row.case.id for item in selected)
-        expected = [r.case.id for r in views.rows(profile) if r.case.status != Status.SKIPPED]
-        assert sorted(ids) == sorted(expected)
-        assert counts[""] == 9 and sum(counts.values()) - counts[""] == len(expected)
+        rows = views.rows(profile)
+        expected = {r.case.id for r in rows if r.case.status != Status.SKIPPED}
+        assert set(ids) == expected and counts[""] == 9
+        # "Needs you" is the Needs you page's own list, so its count matches the sidebar's.
+        # A refusal is on it and under Failed as well.
+        assert counts["needs"] == views.nav_counts(views.grouped(rows))["/needs"] == 6
+        refused = next(r.case.id for r in rows if r.case.status == Status.REFUSED)
+        assert ids.count(refused) == 2
+    assert 'Needs you <span class="count">6</span>' in page
+
+
+def test_the_chart_leads_the_dashboard_once_autopilot_is_answered(
+    client: TestClient, demo: DemoWorkspace
+) -> None:
+    state = client.app.state.dashboard
+    client.post("/autopilot/choose", data={"csrf": state.csrf, "autopilot": "no"})
+    main = client.get("/").text.split("<main", 1)[1]
+    first = main.index("<section")
+    assert main.index('aria-labelledby="status-h"') - first < 40
+    # The chart's heading is about progress. What needs doing is left to Needs you.
+    assert "2 of 7 companies done" in main
+    assert "need you</h2>" not in main and "in hand" not in main
+
+
+def test_the_score_says_when_listings_are_not_checked(
+    client: TestClient, demo: DemoWorkspace
+) -> None:
+    page = client.get("/scan").text
+    assert "Not complete: listings aren&#39;t checked yet" in page
+    assert "Little of you is out there" not in page
+    assert "Check a site below" in page and "so far" in page
+
+
+def test_one_word_for_a_deletion(client: TestClient, demo: DemoWorkspace) -> None:
+    page = client.get("/cases").text
+    assert '<span class="badge tone-good">Deleted</span>' in page and "Removed" not in page
+    assert '<span class="badge tone-held">Held nothing</span>' in page
 
 
 def test_search_and_order(demo: DemoWorkspace) -> None:

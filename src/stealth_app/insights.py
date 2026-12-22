@@ -148,6 +148,14 @@ class Record:
     average_days: int | None
     label: str
     explanation: str
+    refused: int = 0  # answers that were a refusal
+
+    @property
+    def tone(self) -> str:
+        """ "none" until there's history, "late" for a refusal or a missed deadline, else "good"."""
+        if not (self.on_time or self.missed):
+            return "none"
+        return "late" if self.missed or self.refused else "good"
 
 
 # What counts as the company answering. An automatic "we've got it" changes no status, so it
@@ -175,7 +183,7 @@ def record(profile: Profile, case: Case) -> Record:
     changes = history.changes if history else []
     starts = [i for i, (_at, before, after) in enumerate(changes) if after == Status.SENT != before]
 
-    requests = on_time = missed = 0
+    requests = on_time = missed = refused = 0
     days = []
     for n, index in enumerate(starts):
         sent_on = clock.to_local_date(changes[index][0], jurisdiction.tz)
@@ -185,12 +193,16 @@ def record(profile: Profile, case: Case) -> Record:
         bounced = False
         for at, _before, after in changes[index + 1 : until]:
             if after == Status.BOUNCED:
-                bounced = True
+                bounced = answered_on is None
+                break
+            # A reply is often filed first and read as a refusal a moment later, so keep looking.
+            if after == Status.REFUSED:
+                answered_on = answered_on or clock.to_local_date(at, jurisdiction.tz)
+                refused += 1
                 break
             if after in _ANSWERS:
-                answered_on = clock.to_local_date(at, jurisdiction.tz)
-                break
-            if after == Status.COMPLAINT_SENT:
+                answered_on = answered_on or clock.to_local_date(at, jurisdiction.tz)
+            elif after == Status.COMPLAINT_SENT and answered_on is None:
                 break
         if bounced:
             continue
@@ -208,12 +220,23 @@ def record(profile: Profile, case: Case) -> Record:
         label = "Not enough history yet"
         text = "Stealth rates a company once it has answered a request or missed a deadline"
     else:
-        label = "Has missed a deadline" if missed else "Answers on time"
+        if refused and missed:
+            label = "Has refused and missed a deadline"
+        elif refused:
+            label = "Refused your request" if requests == 1 else "Has refused a request"
+        else:
+            label = "Has missed a deadline" if missed else "Answers on time"
         noun = "request" if requests == 1 else "requests"
         text = f"Answered {on_time} of {requests} {noun} by the legal deadline"
         if average is not None:
             unit = "day" if average == 1 else "days"
             text += f", in {average} {unit} on average"
+        if refused:
+            if requests == 1:
+                text += ". The answer was a refusal"
+            else:
+                were = "was a refusal" if refused == 1 else "were refusals"
+                text += f". {refused} of its answers {were}"
     return Record(
         requests,
         len(days),
@@ -222,7 +245,25 @@ def record(profile: Profile, case: Case) -> Record:
         average,
         label,
         text + ". Based only on your own requests.",
+        refused,
     )
+
+
+def headline(figures: Totals) -> tuple[str, str]:
+    """The chart's heading: how far the requests have got. What needs doing is said elsewhere."""
+    written, deleted, held = figures.written, figures.deleted, figures.held_nothing
+    done = deleted + held
+    if not (written or done):
+        return "No requests sent yet", "Once Stealth sends its first letters, they show here."
+    parts = [f"{deleted} deleted your data"] if deleted else []
+    parts += [f"{held} held nothing"] if held else []
+    if not done:
+        noun = "company" if written == 1 else "companies"
+        return f"{written} {noun} written to", "None has deleted your data or held nothing yet."
+    text = f"{' and '.join(parts)}."
+    if done > written:  # settled without a letter on record, such as a form marked by hand
+        return f"{done} {'company' if done == 1 else 'companies'} done", text
+    return f"{done} of {written} companies done", text
 
 
 @dataclass(frozen=True)

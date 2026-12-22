@@ -94,7 +94,7 @@
   {% for key, href, glyph, tone, number, label, note in [
     ("written", "/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
     ("progress", "/cases?show=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
-    ("deleted", "/cases?show=deleted", "circle-check", "good", totals.deleted, "Deleted", "confirmed they removed you"),
+    ("deleted", "/cases?show=deleted", "circle-check", "good", totals.deleted, "Deleted", "confirmed they deleted your data"),
     ("held", "/cases?show=held", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
     ("scheduled", "/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
   ] %}

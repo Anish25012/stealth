@@ -44,6 +44,7 @@ TEMPLATES = Environment(
     lstrip_blocks=True,
 )
 TEMPLATES.filters["day"] = lambda d: format_date(d) if d else ""
+TEMPLATES.filters["score_words"] = views.score_words
 TEMPLATES.filters["when"] = lambda dt: f"{format_date(dt.date())}, {dt:%H:%M} UTC"
 
 
@@ -272,7 +273,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             return render(
                 request,
                 "overview.html",
-                totals=insights.totals(profile, today),
+                totals=(totals := insights.totals(profile, today)),
+                progress_head=insights.headline(totals),
                 points=points,
                 chart=insights.chart(points),
                 activity=insights.recent(profile, 6),

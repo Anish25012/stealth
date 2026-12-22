@@ -29,6 +29,7 @@ from reportlab.platypus import (
 )
 
 from stealth.templates.render import format_date
+from stealth_app import views
 from stealth_app.monthly import Monthly
 
 ICON = Path(__file__).parent / "assets" / "icon.png"
@@ -44,6 +45,7 @@ TONES = {
     "action": (colors.HexColor("#fcefd3"), colors.HexColor("#864700")),
     "problem": (colors.HexColor("#fce6e6"), colors.HexColor("#a11a28")),
     "neutral": (colors.HexColor("#e9eef8"), colors.HexColor("#44557a")),
+    "held": (colors.HexColor("#e9eef8"), colors.HexColor("#44557a")),
 }
 
 
@@ -115,7 +117,7 @@ def _panel(report: Monthly, width: float) -> Table:
     figure = [
         _p("Exposure score", LABEL),
         Paragraph(f"{report.score_end.value}<font size=11 color='#4a5f85'> / 100</font>", FIGURE),
-        _p(report.score_end.words + ".", BODY),
+        _p(views.score_words(report.score_end) + ".", BODY),
         _p(_score_text(report), SMALL),
     ]
     if not report.score_end.listings_checked:
@@ -123,7 +125,7 @@ def _panel(report: Monthly, width: float) -> Table:
     done = [
         _p("Companies done", LABEL),
         Paragraph(f"{report.done}<font size=11 color='#4a5f85'> of {report.active}</font>", FIGURE),
-        _p(f"{report.percent}% removed you or hold nothing.", BODY),
+        _p(f"{report.percent}% deleted your data or hold nothing.", BODY),
     ]
     panel = Table([[figure, done]], colWidths=[width / 2, width / 2])
     panel.setStyle(

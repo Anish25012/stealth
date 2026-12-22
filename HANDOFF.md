@@ -25,28 +25,35 @@ rules, letters, encryption, signing or the updater. Local commits only, on branc
 - The other design direction is kept on local branch `redesign-direction-b` (run it with
   `STEALTH_DESIGN=b`).
 
-**In progress:** nothing. Every page is restyled and checked at 720x520, 1100x760, 1920x1080
-and 150% scaling; the checks pass; Codex's final review is applied.
+**Polish round (maintainer chose direction A)**
+- One word for the outcome, "Deleted" (was "Removed"), in the app, PDF and phone pages. "Held
+  nothing" badges are slate (`tone-held`), as in the charts.
+- The dashboard chart's heading is a progress line (`insights.headline`); what needs doing is
+  left to Needs you. Once Autopilot is answered the chart is the first thing on the page.
+- Exposure score reads "Not complete" and "so far" until a listing has been checked
+  (`views.score_words`).
+- A company's record counts refusals (`insights.Record.refused`, `tone`): one that answered in
+  time but refused is "Refused your request", not "Answers on time".
+- The Requests filter "Needs you" uses the Needs you page's own rule (`views.needs_you`), so its
+  count matches the sidebar's. It overlaps Failed and Escalated; the page's help says so.
+- Filter pills line up; their counts are neutral. Radio buttons and tick boxes are drawn in CSS.
+  The page is wider from 1600px. The company page's cards sit in two balanced columns
+  (`.balanced`). Phone pages say "Requests".
+
+**In progress:** the pull request for branch `redesign`, so CI builds the installer.
 
 **Next steps**
-1. **Waiting for the maintainer:** look at the screenshots and the test build, and say whether to
-   keep this direction (or switch to `redesign-direction-b`), and whether to open a pull request.
-2. The test build is the app folder only (`dist\Stealth\Stealth.exe`, from
-   `python packaging/build.py --app-only`). **No installer was built: Inno Setup 6 isn't
-   installed on the laptop.** Install it (https://jrsoftware.org/isdl.php) and run
-   `python packaging/build.py`, or let CI build the installer from a pull request.
-3. Not done, and worth doing before a release: the phone pages still say "Companies"; the
-   website's screenshot still shows the old look; `packaging/release-notes.md` and the version
-   are unchanged (still 0.3.5).
+1. Download the Windows installer from the pull request's CI run, check it against its
+   checksum, and give the maintainer its path. **Don't merge, tag, publish or install it.**
+2. Not done, and worth doing before a release: the website's screenshot still shows the old
+   look; `packaging/release-notes.md` and the version are unchanged (still 0.3.5).
 
-**Known limits:** the built app hasn't been launched (another session was using the screen), so
-the window and tray icon are unchecked by eye. A company's "record" counts a request from the
-moment the case became "sent", so a web form marked as sent on an earlier day is dated to the
-day it was marked.
+**Known limits:** a company's "record" counts a request from the moment the case became "sent",
+so a web form marked as sent on an earlier day is dated to the day it was marked. Inno Setup 6
+isn't installed on the laptop, so installers come from CI only.
 
-**Decisions made while the maintainer was out** are listed in the end-of-task report and in the
-commit messages. Screenshots: `C:\Users\anish\projects\stealth-redesign-shots` (`before`,
-`stage2-a`, `stage2-b`, `after`).
+Screenshots: `C:\Users\anish\projects\stealth-redesign-shots` (`before`, `after`, `polish`).
+The other direction is on local branch `redesign-direction-b`.
 
 ## Before the redesign: Stealth 0.3.5 (finished)
 

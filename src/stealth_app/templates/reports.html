@@ -14,7 +14,7 @@
     <div>
       <p class="eyebrow">{{ icon("activity", "s") }} Month by month</p>
       <h2 id="months-h" class="panel-title">{{ totals.deleted }} deleted, {{ totals.held_nothing }} held nothing</h2>
-      <p class="muted">Out of {{ totals.written }} {{ "company" if totals.written == 1 else "companies" }} written to. {{ totals.in_progress }} still waiting for an answer.</p>
+      <p class="muted">Out of {{ totals.written }} {{ "company" if totals.written == 1 else "companies" }} written to. {{ totals.in_progress }} request{{ "" if totals.in_progress == 1 else "s" }} in progress.</p>
     </div>
     <ul class="legend" aria-label="What the bars show">
       <li><span class="key key-bar bar-letters"></span>Letters sent</li>
@@ -78,8 +78,8 @@
 <div class="rail">
   <section class="card" aria-labelledby="score-h">
     <h2 id="score-h">Exposure score</h2>
-    <p class="figure-line"><strong>{{ score.value }}</strong> <span class="muted">of 100</span></p>
-    <p class="muted">{{ score.words }}. Higher is better.</p>
+    <p class="figure-line"><strong>{{ score.value }}</strong> <span class="muted">of 100{{ "" if score.listings_checked else " so far" }}</span></p>
+    <p class="muted">{{ score|score_words }}. Higher is better.</p>
     <p><a class="more" href="/scan">How it's worked out</a></p>
   </section>
   <section class="card" aria-labelledby="ico-h">

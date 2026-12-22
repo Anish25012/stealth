@@ -89,7 +89,7 @@
   </div>
   <div>
     <dt>Their record with you</dt>
-    <dd><span class="rating record-{{ "none" if record.on_time + record.missed == 0 else ("good" if record.missed == 0 else "late") }}">{{ record.label }}</span></dd>
+    <dd><span class="rating record-{{ record.tone }}">{{ record.label }}</span></dd>
     <dd class="rating-why">{{ record.explanation }}</dd>
   </div>
 </dl>
@@ -214,16 +214,13 @@
   </dl>
 </section>
 
-<div class="two-col">
-<div>
+{# Two balanced columns: the browser fills the first, then the second, so neither is left half empty. #}
+<div class="balanced">
   {{ actions }}
   <section class="card" aria-labelledby="history-h">
     <div class="card-head"><h2 id="history-h">History</h2><span class="muted small">Newest first</span></div>
     {{ history }}
   </section>
-</div>
-
-<div class="rail">
   <section class="card" aria-labelledby="about-h">
     <h2 id="about-h">About this company</h2>
     {{ about }}
@@ -234,7 +231,6 @@
   {{ escalate }}
   {{ evidence }}
   {{ skip }}
-</div>
 </div>
 
 {% call help() %}
@@ -249,7 +245,7 @@ asks for nothing a company isn't entitled to.</p>
 <p><strong>History</strong> is every step, newest first. Select an email to read it. The evidence pack
 is what you'd attach to a complaint to the ICO.</p>
 <p><strong>Their record</strong> comes only from your own requests to this company: whether it
-answered by the legal deadline, and how long it took. Stealth has no server, so it can't compare
+answered by the legal deadline, how long it took, and whether it refused. Stealth has no server, so it can't compare
 with other people's. <strong>Risk</strong> is a simple rule based on the kind of company it is.</p>
 {% endcall %}
 {% endblock %}
