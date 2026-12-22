@@ -40,11 +40,15 @@ rules, letters, encryption, signing or the updater. Local commits only, on branc
   The page is wider from 1600px. The company page's cards sit in two balanced columns
   (`.balanced`). Phone pages say "Requests".
 
-**In progress:** the pull request for branch `redesign`, so CI builds the installer.
+**In progress:** nothing. Pull request #34 (`redesign` into `main`) is open and waits for the
+maintainer. **Don't merge, tag, publish or install until the maintainer says so.**
 
 **Next steps**
-1. Download the Windows installer from the pull request's CI run, check it against its
-   checksum, and give the maintainer its path. **Don't merge, tag, publish or install it.**
+1. Waiting for the maintainer: try the CI-built Windows installer from #34's run (downloaded to
+   `C:\Users\anish\projects\stealth-redesign-installer`), then say whether to merge. CI there:
+   tests pass on Windows, macOS and Ubuntu; the Windows and Linux packages built and passed
+   their smoke tests; the macOS package job was cancelled because GitHub had no macOS runner
+   free, so re-run it before merging.
 2. Not done, and worth doing before a release: the website's screenshot still shows the old
    look; `packaging/release-notes.md` and the version are unchanged (still 0.3.5).
 
