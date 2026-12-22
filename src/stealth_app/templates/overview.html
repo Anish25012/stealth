@@ -13,7 +13,7 @@
     <a class="button quiet" href="/recovery">{{ icon("triangle-alert") }} Something's gone wrong</a>
     <form method="post" action="/cycle">
       {{ csrf_field(csrf) }}
-      <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Run cycle now</button>
+      <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Check now</button>
     </form>
   </div>
 </div>
@@ -68,7 +68,7 @@ the companies Stealth has written to. The green areas are the ones that deleted 
 the ones that said they held nothing, counted separately, because they aren't the same thing.</p>
 <p><strong>Scheduled</strong> counts letters waiting to go and repeat checks Stealth has booked
 with companies that already answered, because they can list you again.</p>
-<p><strong>Run cycle now</strong> does everything that's due: it reads your mailbox for replies,
+<p><strong>Check now</strong> does everything that's due: it reads your mailbox for replies,
 spam included.{% if settings.autopilot %} Autopilot is on, so it also sends today's batch of first
 letters, any repeat requests, and formal complaints to companies that missed their deadline or
 refused.{% else %} It lists any company that missed its legal deadline under Needs you, with a

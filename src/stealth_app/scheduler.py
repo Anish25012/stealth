@@ -2,7 +2,7 @@
 
 The agent starts this when it starts. Every few minutes it looks at each profile: if today's
 automatic check hasn't happened, and either it's past the chosen hour or a whole day was missed,
-it runs a cycle. That's the same cycle as the "Run cycle now" button: it reads replies, chases late
+it runs a cycle. That's the same cycle as the "Check now" button: it reads replies, chases late
 companies with formal complaints, and sends only letters the person has already approved.
 
 It never touches the demo, never runs two things at once (it takes the same lock as the buttons),

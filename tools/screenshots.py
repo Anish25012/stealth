@@ -284,7 +284,7 @@ def _shoot_theme(
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
         elif name == "job":
-            page.get_by_role("button", name="Run cycle now").click()
+            page.get_by_role("button", name="Check now").click()
             # The job page refreshes itself until the cycle is done; shoot the result.
             page.get_by_role("link", name="Continue").wait_for(timeout=30_000)
         page.wait_for_load_state("networkidle")

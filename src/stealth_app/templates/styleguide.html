@@ -94,7 +94,7 @@
   <button class="button destructive" type="button">Delete profile</button>
 </div>
 <div class="button-row">
-  <button class="button" type="button">{{ icon("refresh-cw") }} Run cycle now</button>
+  <button class="button" type="button">{{ icon("refresh-cw") }} Check now</button>
   <button class="button secondary" type="button">{{ icon("download") }} Evidence pack</button>
   <button class="button secondary icon-only" type="button" aria-label="Search">{{ icon("search") }}</button>
   <button class="button" type="button" disabled>Disabled</button>
@@ -210,7 +210,7 @@
 
 <h2 class="section-title" id="feedback">Notices and toasts</h2>
 {% call(s) pair("feedback") %}
-<div class="notice">{{ icon("info") }}<p>Stealth is working: <a href="#feedback">Run cycle</a>.</p></div>
+<div class="notice">{{ icon("info") }}<p>Stealth is working: <a href="#feedback">Check now</a>.</p></div>
 <div class="notice good">{{ icon("circle-check") }}<p>Finished. Letters sent to 2 companies.</p></div>
 <div class="notice action">{{ icon("triangle-alert") }}<p>Your mailbox password has changed. <a href="#feedback">Update it</a>.</p></div>
 <div class="notice problem">{{ icon("circle-alert") }}<p><strong>That didn't work.</strong> The mail server refused the password.</p></div>
@@ -257,7 +257,7 @@
   <span class="glyph l tone-good">{{ icon("circle-check", "xl") }}</span>
   <h3>Nothing needs you right now</h3>
   <p>Stealth is waiting for companies to answer. You can check for replies any time.</p>
-  <p><button class="button secondary" type="button">{{ icon("refresh-cw") }} Run cycle now</button></p>
+  <p><button class="button secondary" type="button">{{ icon("refresh-cw") }} Check now</button></p>
 </div>
 {% endcall %}
 

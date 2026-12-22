@@ -49,7 +49,7 @@ Mac. Windows is the supported platform.
 - A UK checklist of steps only you can do
 - `stealth demo`, a full fake cycle that sends no real email
 - A desktop dashboard: every company and where it stands, each one's full history, replies shown
-  as plain text, a downloadable evidence pack per company, and a "Run cycle now" button
+  as plain text, a downloadable evidence pack per company, and a "Check now" button
 - Approve before send: in the desktop app, every letter waits for your OK first
 - A demo inside the app ("Try the demo") that sends nothing anywhere
 - Help on every screen, and error screens with details you can copy to whoever helps you
