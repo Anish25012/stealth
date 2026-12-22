@@ -32,27 +32,10 @@
 </nav>
 
 <section class="card" aria-labelledby="try-h">
-  <h2 id="try-h">Try the options</h2>
-  <p class="muted">These change the whole app and are remembered on this computer. Pick the
-  accent you'd like Stealth to ship with.</p>
-  <div class="sg-controls">
-    <fieldset>
-      <legend>Accent colour</legend>
-      <div class="segmented" role="radiogroup">
-        {% for value, label in [("lagoon","Lagoon (teal)"),("dusk","Dusk (indigo)"),("ink","Ink (blue)")] %}
-        <input type="radio" id="accent-{{ value }}" name="accent" value="{{ value }}"{% if loop.first %} checked{% endif %}><label for="accent-{{ value }}"><span class="sg-dot accent-{{ value }}"></span>{{ label }}</label>
-        {% endfor %}
-      </div>
-    </fieldset>
-    <fieldset>
-      <legend>Appearance</legend>
-      <div class="segmented" role="radiogroup">
-        {% for value, label, glyph in [("system","System","settings"),("light","Light","sun"),("dark","Dark","moon")] %}
-        <input type="radio" id="theme-{{ value }}" name="theme" value="{{ value }}"{% if loop.first %} checked{% endif %}><label for="theme-{{ value }}">{{ icon(glyph, "s") }} {{ label }}</label>
-        {% endfor %}
-      </div>
-    </fieldset>
-  </div>
+  <h2 id="try-h">Light and dark</h2>
+  <p class="muted">Stealth is dark by default, in deep navy, with a blue and white light theme. Use
+  the switch in the top bar to see every component in each. Blue is the only accent; green, amber
+  and red are kept for status.</p>
 </section>
 
 <h2 class="section-title" id="principles">Principles</h2>

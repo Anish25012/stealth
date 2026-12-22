@@ -60,8 +60,8 @@
     --neutral-fg: light-dark(#44557a, #b9c7e2);
     --neutral-dot: light-dark(#7c8db0, #7186ad);
     /* "Held nothing" beside "Deleted" in charts: the same family, clearly lighter. */
-    --held-dot: light-dark(#7bc7a0, #2f8f67);
-    --bar-2: light-dark(#9db9f2, #4d6aa6);
+    --held-dot: light-dark(#64789b, #8ea3c7);  /* "held nothing": slate, so it never reads as a deletion */
+    --bar-2: light-dark(#6488d6, #4d6aa6);
 
     --danger: light-dark(#c0262d, #ff7a7a);
     --on-danger: light-dark(#ffffff, #2a0a0b);
@@ -892,8 +892,7 @@
   .welcome-mark {
     display: inline-grid; place-items: center; width: 4.5rem; height: 4.5rem; margin-bottom: var(--space-5);
     border-radius: 1.25rem; color: var(--on-accent);
-    background: linear-gradient(160deg, color-mix(in srgb, var(--accent) 80%, white), var(--accent));
-    box-shadow: var(--shadow-2);
+    background: var(--accent); box-shadow: var(--shadow-2);
   }
   .welcome h1 { font-size: var(--text-hero); }
   .welcome .lead { color: var(--text-2); margin-inline: auto; }
@@ -1121,7 +1120,7 @@
   .chart-grid { stroke: var(--separator); stroke-width: 1; vector-effect: non-scaling-stroke; }
   .chart-written { fill: none; stroke: var(--accent-vivid); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .chart-deleted { fill: var(--good-dot); opacity: .9; }
-  .chart-held { fill: var(--held-dot); opacity: .9; }
+  .chart-held { fill: var(--held-dot); }
   .chart-y, .chart-x { display: flex; justify-content: space-between; font-size: var(--text-footnote); color: var(--text-2); font-variant-numeric: tabular-nums; }
   .chart-y { grid-column: 1; grid-row: 1; flex-direction: column; text-align: right; padding: .25rem 0; }
   .chart-x { grid-column: 2; grid-row: 2; }
@@ -1167,6 +1166,7 @@
   .chips a:hover { background: var(--fill); }
   .chips a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .chips a[aria-current="page"] .count { background: rgb(255 255 255 / .2); color: #fff; }
+  h2[id] { scroll-margin-top: 4.5rem; }
   .list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
   .list-tools label { font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
   .list-tools input.search { width: auto; flex: 1 1 12rem; max-width: 22rem; }

@@ -1,8 +1,47 @@
 # Handoff
 
-**Goal:** Stealth 0.3.5, the first version with in-app updates (ask, download from GitHub, check a
-signed `SHA256SUMS`, open the normal installer) and a signing key each for updates and the broker
-list. This is finished.
+**Goal:** redesign the whole desktop app (not the website): deep navy by default, blue and white
+in light, a dashboard with a progress chart, Requests, Data brokers, Exposure and Reports pages,
+every figure from stored data. UI and read-only queries only: no change to sending, Autopilot
+rules, letters, encryption, signing or the updater. Local commits only, on branch `redesign`;
+**nothing is pushed, merged, tagged, published or installed until the maintainer says so.**
+
+**Done (branch `redesign`, from `main` after #33)**
+- Blue replaces teal: tokens in `static/app.css`, the app and tray icon (`packaging/make_icons.py`),
+  PDFs (`monthly_pdf.py`). The accent options are gone. Phone pages share `app.css`.
+- The theme is saved by the server (`stealth_app/appearance.py`, `appearance.json` in the data
+  folder, `POST /settings/theme`), dark by default, with a switch in the top bar. `theme.js` and
+  the `localStorage` code are gone; restart tests are in `tests/test_dashboard.py`.
+- `stealth_app/insights.py` (read-only): progress over time, totals, recent activity, a company's
+  record, risk by kind of company, month-by-month figures, and the chart geometry. Charts are
+  SVG drawn by the server; there is no chart library.
+- Pages: Dashboard (`overview.html`, `_dash.html`), full activity log (`/activity`), Requests
+  (`cases.html`: filters, search, sorting), Data brokers (`/brokers`), the company page
+  (`case.html`: summary band, journey, history newest first, risk and record), Exposure
+  (`scan.html`), Reports (month-by-month bars), the monthly report, setup's review step, and a
+  "Stealth is set up" banner on the first screen after setup.
+- "Deleted" and "Held nothing" are counted apart everywhere. A bounced letter isn't counted as a
+  missed deadline.
+- The other design direction is kept on local branch `redesign-direction-b` (run it with
+  `STEALTH_DESIGN=b`).
+
+**In progress:** stage 4 checks (every page at 720x520, 1100x760, 1920x1080 and 150%), Codex's
+final review, then a test installer.
+
+**Next steps**
+1. Finish the size checks and fix what they show; run `pytest -W ignore`, `ruff check .`,
+   `ruff format --check .`, `mypy`.
+2. Codex final review of `git diff main...redesign`; fix what's valid.
+3. Refresh `docs/screenshots` (`python tools/screenshots.py`), build a test installer
+   (`python packaging/build.py`), and report its path. Don't install it.
+4. Wait for the maintainer: they choose whether to keep this direction, then whether to open a
+   pull request.
+
+**Decisions made while the maintainer was out** are listed in the end-of-task report and in the
+commit messages. Screenshots: `C:\Users\anish\projects\stealth-redesign-shots` (`before`,
+`stage2-a`, `stage2-b`, `after`).
+
+## Before the redesign: Stealth 0.3.5 (finished)
 
 **Done**
 - In-app updates (#30), separate signing keys (#31) and version 0.3.5 (#32) are on `main`.

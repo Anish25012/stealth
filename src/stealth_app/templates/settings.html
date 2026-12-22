@@ -8,6 +8,14 @@
   </div>
 </div>
 
+<nav aria-label="On this page">
+  <ul class="chips">
+    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
+    {% if id != "backup-h" or (account and account.provider == "gmail-oauth" and not demo) %}<li><a href="#{{ id }}">{{ label }}</a></li>{% endif %}
+    {% endfor %}
+  </ul>
+</nav>
+
 <section class="card" aria-labelledby="look-h">
   <h2 id="look-h">Appearance</h2>
   <div class="setting">

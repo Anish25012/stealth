@@ -82,7 +82,7 @@ These are from the demo, so the details are made up.
 
 | Light | Dark |
 |---|---|
-| ![Overview in light mode](docs/screenshots/overview-light.png) | ![Overview in dark mode](docs/screenshots/overview-dark.png) |
+| ![Dashboard in light mode](docs/screenshots/overview-light.png) | ![Dashboard in dark mode](docs/screenshots/overview-dark.png) |
 | ![A company's history](docs/screenshots/company-light.png) | ![Things that need you](docs/screenshots/needs-dark.png) |
 
 More, in both themes: [welcome](docs/screenshots/welcome-light.png),

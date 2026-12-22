@@ -12,10 +12,6 @@
 .sg-controls { display: flex; flex-wrap: wrap; gap: var(--space-5); }
 .sg-controls fieldset { margin: 0; }
 .sg-controls .segmented { margin: 0; }
-.sg-dot { width: .75rem; height: .75rem; border-radius: 50%; }
-.sg-dot.accent-lagoon { background: light-dark(#0e7a70, #3ccab6); }
-.sg-dot.accent-dusk { background: light-dark(#4c45d6, #9c98ff); }
-.sg-dot.accent-ink { background: light-dark(#2b5bb8, #8db2ff); }
 
 .sg-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); margin-bottom: var(--space-4); }
 .sg-pane {
