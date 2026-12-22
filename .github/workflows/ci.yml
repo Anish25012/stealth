@@ -4,12 +4,31 @@ on:
   pull_request:
 
 jobs:
+  # Windows and Ubuntu are required: the installers and a release wait for them.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev,app]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest --cov --cov-report=term-missing
+
+  # macOS is optional: GitHub sometimes has no Mac runner free and cancels the job after a
+  # quarter of an hour in the queue. Nothing else waits for this job's result, so that can't hold
+  # up a merge, the Windows installer or a release. A real test failure still shows as a failed
+  # job on the commit and the pull request.
+  test-macos:
+    runs-on: macos-latest
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -30,7 +49,6 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-          - os: macos-latest
           - os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     steps:
@@ -136,24 +154,6 @@ jobs:
           assert (app / "Stealth.exe").exists(), "not installed"
           subprocess.run([str(app / "unins000.exe"), *quiet[:2]], check=True)
 
-      - name: Mount, smoke test (macOS)
-        if: runner.os == 'macOS'
-        run: |
-          dmg="$(cat dist/artifact.txt)"
-          hdiutil attach "$dmg" -mountpoint /Volumes/Stealth -nobrowse
-          cp -R /Volumes/Stealth/Stealth.app "$RUNNER_TEMP/"
-          hdiutil detach /Volumes/Stealth
-          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --report "$RUNNER_TEMP/smoke.json"
-
-      # Allowed to fail while macOS support is parked: the page doesn't load in WKWebView on the
-      # runner. See https://github.com/Anish25012/stealth/issues/1. Every other macOS check is
-      # required by the step above. Remove continue-on-error when that issue is fixed.
-      - name: Window smoke check (macOS, allowed to fail)
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: |
-          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --with-window --report "$RUNNER_TEMP/smoke-window.json"
-
       # Linux is best effort (see the plan): headless checks only, until a GTK WebKit build is
       # bundled. xvfb gives the tray backend a display to load against.
       - name: Unpack, smoke test (Linux)
@@ -168,15 +168,73 @@ jobs:
           name: stealth-${{ runner.os }}
           path: |
             dist/*.exe
-            dist/*.dmg
             dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  # The macOS build is optional too (see test-macos). It only runs once the macOS tests have
+  # passed, and a release goes out without a Mac build if this job didn't finish.
+  package-macos:
+    needs: [test, test-macos]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.test-macos.result == 'success' }}
+    runs-on: macos-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[app,build]"
+
+      # The Google sign-in client secret stays out of Git (docs/google-sign-in.md). Builds without
+      # it work, just without "Sign in with Google"; a release must have it.
+      - name: Add the Google client secret
+        shell: bash
+        env:
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -n "$GOOGLE_CLIENT_SECRET" ]; then
+            printf 'CLIENT_SECRET = "%s"\n' "$GOOGLE_CLIENT_SECRET" > src/stealth/mail/google_secret.py
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::The GOOGLE_CLIENT_SECRET repository secret is missing; releases need it."
+            exit 1
+          else
+            echo "No GOOGLE_CLIENT_SECRET: this build won't offer Google sign-in."
+          fi
+
+      - name: Build
+        run: python packaging/build.py
+
+      - name: Mount, smoke test (macOS)
+        run: |
+          dmg="$(cat dist/artifact.txt)"
+          hdiutil attach "$dmg" -mountpoint /Volumes/Stealth -nobrowse
+          cp -R /Volumes/Stealth/Stealth.app "$RUNNER_TEMP/"
+          hdiutil detach /Volumes/Stealth
+          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --report "$RUNNER_TEMP/smoke.json"
+
+      # Allowed to fail while macOS support is parked: the page doesn't load in WKWebView on the
+      # runner. See https://github.com/Anish25012/stealth/issues/1. Every other macOS check is
+      # required by the step above. Remove continue-on-error when that issue is fixed.
+      - name: Window smoke check (macOS, allowed to fail)
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --with-window --report "$RUNNER_TEMP/smoke-window.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stealth-macOS
+          path: dist/*.dmg
+          if-no-files-found: error
           retention-days: 14
 
   # Pushing a tag like v0.2.0 builds everything as usual, then puts the installers on a draft
   # release. Nothing is public until the draft is published by hand on GitHub.
+  # It waits for the macOS build to finish or give up, but only needs the required jobs: with no
+  # Mac build, the release is drafted without one.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, package]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.package.result == 'success' }}
+    needs: [test, package, package-macos]
     runs-on: ubuntu-latest
     # The update key is this environment's secret. Only `v*` tags and `main` can use it.
     environment: release-signing
@@ -193,10 +251,17 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} doesn't match __version__ ${version}" >&2
             exit 1
           fi
+      # Only this run's installers: the Windows and Linux ones must be there, the macOS one may not.
       - uses: actions/download-artifact@v4
         with:
           path: artifacts
+          pattern: stealth-*
           merge-multiple: true
+      - name: The Windows and Linux builds must be there
+        run: |
+          ls -l artifacts
+          ls artifacts/*-windows-setup.exe artifacts/*.tar.gz
+      # SHA256SUMS lists exactly the files that go on the release.
       - name: Checksums
         run: cd artifacts && sha256sum * > SHA256SUMS && cat SHA256SUMS
       # Installed copies only accept an update whose checksums are signed with the update key,
@@ -218,6 +283,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cp packaging/release-notes.md "$RUNNER_TEMP/notes.md"
+          if ls artifacts/*.dmg > /dev/null 2>&1; then
+            printf '\n%s\n' "**macOS:** a build is attached, but it is untested." >> "$RUNNER_TEMP/notes.md"
+          else
+            echo "::warning::No macOS build finished, so this release has none."
+          fi
           gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag \
             --title "Stealth ${GITHUB_REF_NAME#v}" \
-            --notes-file packaging/release-notes.md
+            --notes-file "$RUNNER_TEMP/notes.md"

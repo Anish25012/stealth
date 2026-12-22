@@ -8,9 +8,9 @@ app downloads by itself.
 | File | For |
 |---|---|
 | `Stealth-<version>-windows-setup.exe` | Windows 10 and 11. This is the one to use |
-| `Stealth-<version>-macos-<arch>.dmg` | Mac. Built and checked in CI, but untested on a real Mac ([#1](https://github.com/Anish25012/stealth/issues/1)) |
+| `Stealth-<version>-macos-<arch>.dmg` | Mac. Not in every release: it's built only when GitHub has a Mac free. Checked in CI, but untested on a real Mac ([#1](https://github.com/Anish25012/stealth/issues/1)) |
 | `Stealth-<version>-linux-<arch>.tar.gz` | Linux. Best effort |
-| `SHA256SUMS` | The checksum of every file above |
+| `SHA256SUMS` | The checksum of every file on the release |
 | `SHA256SUMS.sig` | The project's signature on that list, which Stealth checks before updating itself |
 
 The installer doesn't need administrator rights. It installs to
@@ -105,8 +105,9 @@ Credential Manager under "stealth-privacy" until you delete it there, or revoke 
 1. Set `__version__` in `src/stealth/__init__.py` and `version` in `pyproject.toml` to the new
    version, write the release's notes in `packaging/release-notes.md`, and commit.
 2. Tag it with that version and push the tag, for example `git tag v0.3.5 && git push origin v0.3.5`.
-3. CI builds and tests on every platform as usual. The release job then checks the tag matches
-   the version, writes `SHA256SUMS`, signs it with the update key, records build provenance, and
+3. CI builds and tests as usual. Windows and Linux must pass. macOS is optional: if GitHub has
+   no Mac runner free, or the Mac build fails, the release is drafted without a Mac build. The
+   release job checks the tag matches the version, writes `SHA256SUMS`, signs it with the update key, records build provenance, and
    creates a **draft** release with every file attached.
 4. Read the draft on GitHub, install the Windows build on a real PC, then publish it. Apps only
    see published releases, never drafts or prereleases.

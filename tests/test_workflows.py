@@ -107,4 +107,36 @@ def test_the_release_notes_and_package_are_for_this_version():
     assert f"Stealth-{__version__}-windows-setup.exe" in notes
     assert f"new in {__version__}" in notes
     assert f'\nversion = "{__version__}"\n' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert "--notes-file packaging/release-notes.md" in WORKFLOWS["ci.yml"]
+    assert "packaging/release-notes.md" in WORKFLOWS["ci.yml"]
+    assert "macOS" not in notes.splitlines()[0]  # the release job adds that line with a build
+
+
+def test_macos_is_optional_and_the_required_jobs_never_run_on_it():
+    jobs = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]
+    for name in ("test", "package"):
+        assert "macos" not in str(jobs[name]["strategy"]).lower(), name
+        assert "macos" not in str(jobs[name]["runs-on"]).lower(), name
+        assert not jobs[name].get("continue-on-error"), name
+        assert all(not step.get("continue-on-error") for step in jobs[name]["steps"]), name
+    for name in ("test-macos", "package-macos"):
+        assert jobs[name]["runs-on"] == "macos-latest"
+        assert jobs[name]["continue-on-error"] is True
+    assert jobs["package"]["needs"] == "test"
+    # A Mac build is only made from code whose macOS tests passed.
+    assert "needs.test-macos.result == 'success'" in jobs["package-macos"]["if"]
+
+
+def test_a_release_needs_windows_and_linux_but_not_a_mac_build():
+    release = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]["release"]
+    assert set(release["needs"]) == {"test", "package", "package-macos"}
+    for needed in ("needs.test.result == 'success'", "needs.package.result == 'success'"):
+        assert needed in release["if"]
+    assert "package-macos.result" not in release["if"]
+    assert release["environment"] == "release-signing"
+    runs = "\n".join(step.get("run", "") for step in release["steps"])
+    assert "artifacts/*-windows-setup.exe" in runs
+    # The checksums are made from the files in hand, after the download and before signing.
+    names = [step.get("name", step.get("uses", "")) for step in release["steps"]]
+    assert names.index("Checksums") < names.index("Sign the checksums")
+    assert "sha256sum * > SHA256SUMS" in runs
+    assert "--draft" in runs
