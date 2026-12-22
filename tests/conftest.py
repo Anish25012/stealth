@@ -137,10 +137,12 @@ def _never_a_real_confirmation_link(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test opens a company's real website; tests that follow links pass a fake `get`."""
     from stealth.inbox import verify
 
-    def refuse(_url: str, _domains: set[str]) -> object:
+    def refuse(*args: object) -> object:
         raise AssertionError("a test tried to open a real confirmation link")
 
     monkeypatch.setattr(verify, "http_get", refuse)
+    monkeypatch.setattr(verify, "_resolve", refuse)
+    monkeypatch.setattr(verify, "_fetch", refuse)
 
 
 @pytest.fixture(autouse=True)

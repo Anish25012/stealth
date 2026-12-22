@@ -267,7 +267,7 @@ def _verified(
         return False
     if case.status not in CAN_VERIFY:
         return False
-    result = verify.follow(reading.urls, domains, message, get, proven=proven)
+    result = verify.follow(reading.urls, domains, message, get, proven=proven, confident=True)
     if not result.done:
         events.append(
             profile.conn,
@@ -275,10 +275,11 @@ def _verified(
             case_id=case.id,
             actor=autopilot.ACTOR,
             reason=result.why,
-            url=result.url or "",
+            hops=result.hops,
+            pressed=result.pressed,
         )
         return False  # the person gets it, with the reason on the case
-    autopilot.record(profile, case, "verify", result.why)
+    autopilot.record(profile, case, "verify", result.why, hops=result.hops, pressed=result.pressed)
     if case.status is Status.AWAITING_FORM:
         mark_sent(profile, case, jurisdiction_of(profile), actor=autopilot.ACTOR)
     report.verified.append(case.broker_name)
