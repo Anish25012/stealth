@@ -30,6 +30,7 @@ def _indices(size: int, limit: int) -> list[int]:
 
 
 def _first_requests(profile: Profile) -> list[datetime]:
+    """When each company was first written to: by letter, or by the person filling in its form."""
     first: dict[int, datetime] = {}
     for row in profile.conn.execute(
         "SELECT case_id, occurred_at FROM message WHERE case_id IS NOT NULL "
@@ -37,6 +38,11 @@ def _first_requests(profile: Profile) -> list[datetime]:
     ):
         key, at = row["case_id"], _when(row["occurred_at"])
         first[key] = min(at, first.get(key, at))
+    for key, history in _histories(profile).items():
+        for at, _before, after in history.changes:
+            if after == Status.SENT:
+                first[key] = min(at, first.get(key, at))
+                break
     return list(first.values())
 
 
@@ -144,36 +150,56 @@ class Record:
     explanation: str
 
 
+# What counts as the company answering. An automatic "we've got it" changes no status, so it
+# doesn't count, and neither does a letter that bounced.
+_ANSWERS = {
+    Status.REPLIED,
+    Status.ID_REQUESTED,
+    Status.EXTENDED,
+    Status.REMOVED,
+    Status.NO_DATA,
+    Status.REFUSED,
+    Status.NEEDS_YOU,
+}
+
+
 def record(profile: Profile, case: Case) -> Record:
+    """How this company has treated this person's requests, from the case's own history.
+
+    A request starts each time the case becomes "sent". It's answered when the company's reply
+    moves the case on, missed when the deadline passes first, and left out when it bounced.
+    """
     jurisdiction = jurisdiction_of(profile)
     today = views.today_for(profile)
-    rows = profile.conn.execute(
-        "SELECT occurred_at, kind FROM message WHERE case_id = ? AND "
-        "((direction = 'out' AND kind = 'request') OR (direction = 'in' AND kind = 'reply')) "
-        "ORDER BY id",
-        (case.id,),
-    )
-    starts: list[datetime] = []
-    replies: dict[int, datetime] = {}
-    for row in sorted(rows, key=lambda r: _when(r["occurred_at"])):
-        at = _when(row["occurred_at"]).astimezone(UTC)
-        if row["kind"] == "request":
-            starts.append(at)
-        elif starts:
-            replies.setdefault(len(starts), at)
+    history = _histories(profile).get(case.id)
+    changes = history.changes if history else []
+    starts = [i for i, (_at, before, after) in enumerate(changes) if after == Status.SENT != before]
 
-    on_time = missed = 0
+    requests = on_time = missed = 0
     days = []
-    for number, start in enumerate(starts, 1):
-        due = deadlines.response_deadline(clock.to_local_date(start, jurisdiction.tz), jurisdiction)
-        reply = replies.get(number)
-        if reply is None:
-            # A letter that bounced never reached them, so its deadline isn't held against them.
-            bounced = case.status == Status.BOUNCED and number == len(starts)
-            missed += today > due and not bounced
+    for n, index in enumerate(starts):
+        sent_on = clock.to_local_date(changes[index][0], jurisdiction.tz)
+        due = deadlines.response_deadline(sent_on, jurisdiction)
+        until = starts[n + 1] if n + 1 < len(starts) else len(changes)
+        answered_on = None
+        bounced = False
+        for at, _before, after in changes[index + 1 : until]:
+            if after == Status.BOUNCED:
+                bounced = True
+                break
+            if after in _ANSWERS:
+                answered_on = clock.to_local_date(at, jurisdiction.tz)
+                break
+            if after == Status.COMPLAINT_SENT:
+                break
+        if bounced:
+            continue
+        requests += 1
+        if answered_on is None:
+            missed += today > due
         else:
-            days.append((reply - start).days)
-            if clock.to_local_date(reply, jurisdiction.tz) <= due:
+            days.append((answered_on - sent_on).days)
+            if answered_on <= due:
                 on_time += 1
             else:
                 missed += 1
@@ -183,13 +209,13 @@ def record(profile: Profile, case: Case) -> Record:
         text = "Stealth rates a company once it has answered a request or missed a deadline"
     else:
         label = "Has missed a deadline" if missed else "Answers on time"
-        noun = "request" if len(starts) == 1 else "requests"
-        text = f"Answered {on_time} of {len(starts)} {noun} by the legal deadline"
+        noun = "request" if requests == 1 else "requests"
+        text = f"Answered {on_time} of {requests} {noun} by the legal deadline"
         if average is not None:
             unit = "day" if average == 1 else "days"
             text += f", in {average} {unit} on average"
     return Record(
-        len(starts),
+        requests,
         len(days),
         on_time,
         missed,
@@ -293,8 +319,25 @@ class MonthFigures:
     short: str  # "Nov 26"
     letters: int
     replies: int
-    settled: int  # deleted, or said they held nothing, that month
+    deleted: int  # companies that confirmed, that month, that they deleted the data
+    held: int  # companies that said, that month, that they held nothing
     so_far: bool
+
+    @property
+    def settled(self) -> int:
+        return self.deleted + self.held
+
+
+def outcomes(profile: Profile, month: monthly.Month) -> tuple[int, int]:
+    """Companies that became "deleted" and "held nothing" during a month, counted apart."""
+    tz = _tz(profile)
+    start, end = month.start(tz), month.next().start(tz)
+    deleted = held = 0
+    for history in _histories(profile).values():
+        reached = {after for at, _before, after in history.changes if start <= at < end}
+        deleted += Status.REMOVED in reached
+        held += Status.NO_DATA in reached
+    return deleted, held
 
 
 def by_month(profile: Profile, limit: int = 12) -> list[MonthFigures]:
@@ -302,6 +345,7 @@ def by_month(profile: Profile, limit: int = 12) -> list[MonthFigures]:
     figures = []
     for month in monthly.available(profile)[:limit][::-1]:
         report = monthly.build(profile, month)
+        deleted, held = outcomes(profile, month)
         figures.append(
             MonthFigures(
                 month.key,
@@ -309,7 +353,8 @@ def by_month(profile: Profile, limit: int = 12) -> list[MonthFigures]:
                 f"{month.name[:3]} {month.year % 100:02d}",
                 report.letters + report.complaints,
                 report.replies,
-                report.confirmed,
+                deleted,
+                held,
                 report.so_far,
             )
         )
@@ -318,12 +363,13 @@ def by_month(profile: Profile, limit: int = 12) -> list[MonthFigures]:
 
 @dataclass(frozen=True)
 class Bar:
-    series: str  # letters, replies or settled
+    series: str  # letters, replies, deleted or held
     value: int
     x: float
     y: float
     width: float
     height: float
+    label: str = ""  # the figure above the bar; empty on the lower half of a stack
 
     @property
     def middle(self) -> float:
@@ -345,11 +391,8 @@ class Bars:
     summary: str  # the same figures in words, for screen readers
 
 
-SERIES = ("letters", "replies", "settled")
-
-
 def bars(months: list[MonthFigures], width: int = 720, height: int = 220) -> Bars:
-    """Three bars a month. Empty when nothing has happened yet."""
+    """Three bars a month: letters, replies, and deleted with held nothing stacked on it."""
     peak = max((max(m.letters, m.replies, m.settled) for m in months), default=0)
     if not peak:
         return Bars(width, height, 0, [], [], [], "")
@@ -359,8 +402,9 @@ def bars(months: list[MonthFigures], width: int = 720, height: int = 220) -> Bar
     top = 4 * step
     left, right, head, foot = 34.0, 8.0, 22.0, 28.0
     plot = height - head - foot
+    base = round(head + plot, 1)
     slot = (width - left - right) / max(len(months), 4)
-    bar = min(slot * 0.2, 30.0)
+    bar = round(min(slot * 0.2, 30.0), 1)
     gap = min(bar * 0.2, 5.0)
 
     def y(value: int) -> float:
@@ -369,23 +413,26 @@ def bars(months: list[MonthFigures], width: int = 720, height: int = 220) -> Bar
     drawn, labels, words = [], [], []
     for i, month in enumerate(months):
         start = left + i * slot + (slot - 3 * bar - 2 * gap) / 2
-        for j, series in enumerate(SERIES):
-            value = getattr(month, series)
-            top_y = y(value)
+        xs = [round(start + j * (bar + gap), 1) for j in range(3)]
+        for x, series, value in (
+            (xs[0], "letters", month.letters),
+            (xs[1], "replies", month.replies),
+        ):
             drawn.append(
-                Bar(
-                    series,
-                    value,
-                    round(start + j * (bar + gap), 1),
-                    top_y,
-                    round(bar, 1),
-                    round(head + plot - top_y, 1),
-                )
+                Bar(series, value, x, y(value), bar, round(base - y(value), 1), str(value))
             )
+        split = y(month.deleted)
+        peak_y = y(month.settled)
+        drawn.append(Bar("deleted", month.deleted, xs[2], split, bar, round(base - split, 1)))
+        drawn.append(
+            Bar(
+                "held", month.held, xs[2], peak_y, bar, round(split - peak_y, 1), str(month.settled)
+            )
+        )
         labels.append((month.short, round(left + i * slot + slot / 2, 1)))
         words.append(
             f"{month.label}: {month.letters} letters sent, {month.replies} replies, "
-            f"{month.settled} settled"
+            f"{month.deleted} deleted, {month.held} held nothing"
         )
     grid = [(v, y(v)) for v in range(0, top + 1, step)]
-    return Bars(width, height, round(head + plot, 1), drawn, labels, grid, ". ".join(words) + ".")
+    return Bars(width, height, base, drawn, labels, grid, ". ".join(words) + ".")

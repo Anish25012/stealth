@@ -19,7 +19,8 @@
     <ul class="legend" aria-label="What the bars show">
       <li><span class="key key-bar bar-letters"></span>Letters sent</li>
       <li><span class="key key-bar bar-replies"></span>Replies</li>
-      <li><span class="key key-bar bar-settled"></span>Settled</li>
+      <li><span class="key key-bar bar-deleted"></span>Deleted</li>
+      <li><span class="key key-bar bar-held"></span>Held nothing</li>
     </ul>
   </div>
   {{ month_bars(bars) }}
@@ -39,7 +40,7 @@
         <span class="row-main">
           <span class="row-title">{{ month.label }}</span>
           {% set f = figures.get(month.key) %}
-          <span class="row-text">{% if loop.first %}So far: {% endif %}{% if f %}{{ f.letters }} {{ "letter" if f.letters == 1 else "letters" }} sent · {{ f.replies }} {{ "reply" if f.replies == 1 else "replies" }} · {{ f.settled }} settled{% else %}The whole month{% endif %}</span>
+          <span class="row-text">{% if loop.first %}So far: {% endif %}{% if f %}{{ f.letters }} {{ "letter" if f.letters == 1 else "letters" }} sent · {{ f.replies }} {{ "reply" if f.replies == 1 else "replies" }} · {{ f.deleted }} deleted · {{ f.held }} held nothing{% else %}The whole month{% endif %}</span>
         </span>
         <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
       </a></li>
@@ -109,8 +110,8 @@
 <p><strong>Evidence packs</strong> hold the exact emails sent and received, as they were. If you
 complain to the ICO or a company disputes what happened, this is your proof.</p>
 <p>The chart counts what happened in each month: <strong>letters sent</strong> (requests, repeats
-and complaints), <strong>replies</strong> received, and companies that <strong>settled</strong>,
-meaning they deleted your data or said they held none. Every figure comes from the record Stealth
+and complaints), <strong>replies</strong> received, and the companies that said they
+<strong>deleted</strong> your data or <strong>held nothing</strong>, stacked in one bar. Every figure comes from the record Stealth
 keeps on this computer.</p>
 <p><strong>Deleted</strong> and <strong>held nothing</strong> are counted apart: a company that
 says it never had your data hasn't deleted anything. Skipped companies aren't counted.</p>

@@ -517,6 +517,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 "monthly.html",
                 title=f"{report.month.label} report",
                 report=report,
+                outcomes=insights.outcomes(profile, report.month),
                 older=report.month.previous() if report.month.previous() in months else None,
                 newer=newer if newer in months else None,
                 nav_counts=views.nav_counts(views.grouped(views.rows(profile))),

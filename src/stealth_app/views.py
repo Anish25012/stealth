@@ -741,7 +741,14 @@ def plain_reason(reason: str) -> str:
     """An audit-log note in the app's own words: real dates, a capital letter, no shorthand."""
     if not reason or reason in _QUIET_REASONS:
         return ""
-    text = _ISO_DAY.sub(lambda m: format_date(date(*(int(g) for g in m.groups()))), reason)
+
+    def day(match: re.Match[str]) -> str:
+        try:
+            return format_date(date(*(int(g) for g in match.groups())))
+        except ValueError:  # "2026-02-30": not a day, so leave it as it was written
+            return match.group(0)
+
+    text = _ISO_DAY.sub(day, reason)
     return text[:1].upper() + text[1:] + ("" if text.endswith((".", "?", "!")) else ".")
 
 

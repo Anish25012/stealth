@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
-{% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Companies</a>{% endblock %}
+{% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endblock %}
 {% block main %}
 {% set actions %}
   {% if case.status.value == "draft" %}

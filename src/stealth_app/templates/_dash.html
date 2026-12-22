@@ -93,9 +93,9 @@
 <div class="strip" role="group" aria-label="Totals">
   {% for key, href, glyph, tone, number, label, note in [
     ("written", "/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
-    ("progress", "/cases?group=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
-    ("deleted", "/cases?group=done", "circle-check", "good", totals.deleted, "Deleted", "confirmed they removed you"),
-    ("held", "/cases?group=done", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
+    ("progress", "/cases?show=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
+    ("deleted", "/cases?show=deleted", "circle-check", "good", totals.deleted, "Deleted", "confirmed they removed you"),
+    ("held", "/cases?show=held", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
     ("scheduled", "/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
   ] %}
   <a class="strip-cell" href="{{ href }}" data-stat="{{ key }}">
@@ -139,7 +139,7 @@
 </form>
 {% endmacro %}
 
-{# Three bars a month: letters sent, replies, settled. Drawn by the server; see insights.bars. #}
+{# Three bars a month: letters sent, replies, and deleted with held nothing stacked on it. Drawn by the server; see insights.bars. #}
 {% macro month_bars(chart) %}
 {% if chart.bars %}
 <figure class="bars">
@@ -150,7 +150,7 @@
     {% endfor %}
     {% for bar in chart.bars %}
     <rect class="bar bar-{{ bar.series }}" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="3"></rect>
-    <text class="bars-value" x="{{ bar.middle }}" y="{{ bar.above }}" text-anchor="middle">{{ bar.value }}</text>
+    {% if bar.label %}<text class="bars-value" x="{{ bar.middle }}" y="{{ bar.above }}" text-anchor="middle">{{ bar.label }}</text>{% endif %}
     {% endfor %}
     {% for label, x in chart.labels %}
     <text class="bars-axis" x="{{ x }}" y="{{ chart.height - 8 }}" text-anchor="middle">{{ label }}</text>

@@ -156,11 +156,11 @@ def test_overview_counts_every_group(client, demo):
     page = client.get("/").text
     stat = r'data-stat="(\w+)".*?<span class="strip-number">(\d+)</span>'
     counts = dict(re.findall(stat, page, re.S))
-    # Six of the nine companies have been written to; two letters wait for an OK and one company
-    # only takes a web form. "Deleted" and "Held nothing" are counted apart, never added up.
+    # Seven of the nine companies have been written to, one of them through its own web form;
+    # two letters wait for an OK. "Deleted" and "Held nothing" are counted apart, never added up.
     # Scheduled: the repeat checks booked with the two companies that answered.
     assert counts == {
-        "written": "6",
+        "written": "7",
         "progress": "1",
         "deleted": "1",
         "held": "1",

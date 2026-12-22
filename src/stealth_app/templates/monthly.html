@@ -29,11 +29,12 @@
 </section>
 
 <section class="card panel" aria-label="This month">
-  <dl class="strip flush">
+  <dl class="strip six flush">
     {% for key, glyph, tone, number, label, note in [
       ("letters", "send", "accent", report.letters, "Requests sent", "removal letters"),
       ("replies", "mail-open", "waiting", report.replies, "Replies", "from companies"),
-      ("confirmed", "circle-check", "good", report.confirmed, "Settled", "deleted or held nothing"),
+      ("deleted", "circle-check", "good", outcomes[0], "Deleted", "confirmed they removed you"),
+      ("held", "circle-x", "", outcomes[1], "Held nothing", "said they had no data"),
       ("complaints", "flag", "", report.complaints, "Complaints", "formal, to the company"),
       ("listings", "search", "", report.listings_found, "Listings found", "by your scans"),
     ] %}

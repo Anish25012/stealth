@@ -2,7 +2,7 @@ from datetime import date
 
 import pytest
 
-from stealth.cases.state import Case, Status, find_case, transition
+from stealth.cases.state import Status, find_case, transition
 from stealth.core import clock
 from stealth.profiles.store import Profile
 from stealth_app import insights as ins
@@ -67,7 +67,10 @@ def test_recent(history: Profile) -> None:
     assert any(i.text == "Held nothing" and i.tone == "good" for i in items)
     messages = {(i.at, i.broker_id) for i in items if i.message_id}
     assert len(messages) == 5
-    assert all((i.at, i.broker_id) not in messages for i in items if i.text.startswith("Now:"))
+    texts = [i.text for i in items]
+    assert not any(t.startswith("Now:") for t in texts)
+    # A status change in the same minute as a letter or reply is folded into it, not listed twice.
+    assert texts.count("Removal request sent") == 3 and "Letter sent" not in texts
 
 
 def test_records(history: Profile) -> None:
@@ -87,13 +90,16 @@ def test_records(history: Profile) -> None:
 
 def test_rounds(profile: Profile) -> None:
     clock.set_time(at(8, 1))
-    case: Case = new_case(profile, "alpha", "Alpha")
-    letter(profile, case)
+    new_case(profile, "alpha", "Alpha")
+    letter(profile, send(profile, "alpha"))
+    clock.set_time(at(8, 2))
+    letter(profile, find_case(profile.conn, "alpha"), "reply", "in")  # "we've got it": no answer
     clock.set_time(at(8, 6))
-    letter(profile, case, "reply", "in")
-    clock.set_time(at(8, 7))
-    letter(profile, case, "reply", "in")
+    letter(profile, find_case(profile.conn, "alpha"), "reply", "in")
+    move(profile, "alpha", Status.REPLIED)
+    move(profile, "alpha", Status.REMOVED)
     clock.set_time(at(9, 1))
+    case = send(profile, "alpha")
     letter(profile, case)
     clock.set_time(at(10, 1))
     assert ins.record(profile, case).missed == 0
@@ -105,6 +111,52 @@ def test_rounds(profile: Profile) -> None:
         in result.explanation
     )
     assert ins.totals(profile, TODAY).written == 1
+
+
+def test_an_acknowledgement_is_not_an_answer(profile: Profile) -> None:
+    clock.set_time(at(8, 1))
+    new_case(profile, "alpha", "Alpha")
+    case = send(profile, "alpha")
+    letter(profile, case)
+    clock.set_time(at(8, 2))
+    letter(profile, case, "reply", "in")  # filed on the case; the status doesn't move
+    assert ins.record(profile, case).label == "Not enough history yet"
+    clock.set_time(at(9, 15))
+    assert ins.record(profile, case).label == "Has missed a deadline"
+
+
+def test_a_web_form_counts_as_written_to(profile: Profile) -> None:
+    clock.set_time(at(8, 1))
+    new_case(profile, "form", "Form Only")
+    move(profile, "form", Status.AWAITING_FORM)
+    assert ins.totals(profile, TODAY).written == 0
+    clock.set_time(at(8, 3))
+    move(profile, "form", Status.SENT)  # the person filled it in: no letter is stored
+    clock.set_time(at(8, 9))
+    done = move(profile, "form", Status.REMOVED)
+    assert ins.totals(profile, TODAY).written == 1
+    assert ins.progress(profile, date(2026, 8, 9))[-1].written == 1
+    record = ins.record(profile, done)
+    assert (record.requests, record.on_time, record.average_days) == (1, 1, 6)
+
+
+def test_an_earlier_bounce_is_never_a_missed_deadline(profile: Profile) -> None:
+    clock.set_time(at(8, 1))
+    new_case(profile, "alpha", "Alpha")
+    send(profile, "alpha")
+    clock.set_time(at(8, 2))
+    move(profile, "alpha", Status.BOUNCED)
+    clock.set_time(at(10, 1))
+    move(profile, "alpha", Status.QUEUED)
+    case = move(profile, "alpha", Status.SENT)
+    clock.set_time(at(10, 3))
+    record = ins.record(profile, case)
+    assert (record.requests, record.missed) == (1, 0)
+
+
+def test_a_note_with_an_impossible_date_is_left_alone() -> None:
+    assert views.plain_reason("asked again on 2026-02-30") == "Asked again on 2026-02-30."
+    assert "1 January 2027" in views.plain_reason("reply due 2027-01-01")
 
 
 @pytest.mark.parametrize(
@@ -177,22 +229,27 @@ def test_month_by_month(history: Profile) -> None:
     months = ins.by_month(history)
     assert [m.key for m in months] == ["2026-10", "2026-11"]
     assert [m.short for m in months] == ["Oct 26", "Nov 26"]
-    assert [(m.letters, m.replies, m.settled) for m in months] == [(3, 1, 1), (0, 1, 1)]
+    assert [(m.letters, m.replies, m.deleted, m.held) for m in months] == [
+        (3, 1, 1, 0),
+        (0, 1, 0, 1),
+    ]
     assert months[-1].so_far and not months[0].so_far
 
 
 def test_bars(history: Profile) -> None:
     months = ins.by_month(history)
     chart = ins.bars(months)
-    assert len(chart.bars) == 6 and [label for label, _x in chart.labels] == [
+    assert len(chart.bars) == 8 and [label for label, _x in chart.labels] == [
         m.short for m in months
     ]
     tallest = max(chart.bars, key=lambda b: b.height)
     assert (tallest.series, tallest.value) == ("letters", 3)
     assert all(b.height == 0 for b in chart.bars if b.value == 0)
     assert all(b.x >= 0 and b.x + b.width <= chart.width for b in chart.bars)
-    assert all(round(b.y + b.height, 1) == chart.baseline for b in chart.bars)
-    assert "October 2026: 3 letters sent, 1 replies, 1 settled" in chart.summary
+    assert all(round(b.y + b.height, 1) == chart.baseline for b in chart.bars if b.series != "held")
+    november = [b for b in chart.bars if b.series in ("deleted", "held")][2:]
+    assert [(b.value, b.label) for b in november] == [(0, ""), (1, "1")]
+    assert "October 2026: 3 letters sent, 1 replies, 1 deleted, 0 held nothing" in chart.summary
 
 
 def test_no_bars_before_anything_happens(profile: Profile) -> None:
