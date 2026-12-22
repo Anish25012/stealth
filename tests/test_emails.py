@@ -227,14 +227,65 @@ def test_failure_and_delay(profile, mail, cases):
     first, second = cases
     emails.queue(profile, [first.id, second.id], actor="you")
     delay = Mock()
-    mail.send = Mock(side_effect=[MailSendError("failed"), None])
+    mail.send = Mock(side_effect=[MailSendError("failed"), None, None])
     assert emails.send_queued(profile, mail, delay) == (
         [second.broker_name],
         [first.broker_name],
-        1,
+        0,
     )
     delay.assert_called_once_with(profile.settings().send_delay_seconds)
-    assert emails.queued(profile) == [emails.Missing(first, [NEW, MORE])]
+    # A send that failed partway may have left: it isn't queued again, only the person can.
+    assert emails.queued(profile) == []
+    assert emails.unsure(profile) == [emails.Missing(first, [NEW, MORE])]
+    assert emails.send_queued(profile, mail, delay) == ([], [], 0)
+    assert mail.send.call_count == 2
+    emails.retry(profile, [first.id])
+    assert emails.send_queued(profile, mail, delay) == ([first.broker_name], [], 0)
+    assert emails.unsure(profile) == []
+
+
+def test_an_earlier_uncertain_address_is_left_alone_by_a_later_send(profile, mail, cases):
+    first, _second = cases
+    emails.queue(profile, [first.id], actor="you")
+    profile.conn.execute(
+        "UPDATE email_followup SET state = 'sending' WHERE case_id = ? AND address = ?",
+        (first.id, NEW),
+    )
+    mail.send = Mock(side_effect=MailSendError("failed"))
+    emails.send_queued(profile, mail, Mock())
+    states = dict(
+        profile.conn.execute(
+            "SELECT address, state FROM email_followup WHERE case_id = ?", (first.id,)
+        ).fetchall()
+    )
+    assert states == {NEW: "sending", MORE: "sending"}  # neither went back to the queue
+    mail.send = Mock()
+    profile.conn.execute(
+        "UPDATE email_followup SET state = 'queued' WHERE case_id = ? AND address = ?",
+        (first.id, MORE),
+    )
+    emails.send_queued(profile, mail, Mock())
+    states = dict(
+        profile.conn.execute(
+            "SELECT address, state FROM email_followup WHERE case_id = ?", (first.id,)
+        ).fetchall()
+    )
+    assert states == {NEW: "sending", MORE: "sent"}  # the uncertain one isn't marked sent
+
+
+def test_unreadable_letters_keep_the_approval_and_send_nothing(profile, mail, cases):
+    first, _second = cases
+    emails.queue(profile, [first.id], actor="you")
+    row = profile.conn.execute(
+        "SELECT path FROM message WHERE case_id = ? AND direction = 'out'", (first.id,)
+    ).fetchone()
+    stored = profile.folder / row["path"]
+    kept = stored.read_bytes()
+    stored.unlink()
+    assert emails.send_queued(profile, mail, Mock())[:2] == ([], [])
+    assert [item.case.id for item in emails.queued(profile)] == [first.id]
+    stored.write_bytes(kept)
+    assert emails.send_queued(profile, mail, Mock())[0] == [first.broker_name]
 
 
 def test_sync_and_recheck(profile, mail, cases):

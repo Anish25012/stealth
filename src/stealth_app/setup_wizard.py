@@ -192,7 +192,11 @@ def install(app: FastAPI, state: State) -> None:
         typed = [" ".join(e.split()) for e in posted.get("email", [])]
         # The old one-box form, still posted by a page left open across an update.
         typed += _lines(form.get("emails", ""))
-        emails = list({e.casefold(): e for e in reversed(typed) if e}.values())[::-1]
+        first_spelling: dict[str, str] = {}
+        for entry in typed:
+            if entry:
+                first_spelling.setdefault(entry.casefold(), entry)
+        emails = list(first_spelling.values())
         if form.get("more") == "email":
             return step(
                 request,
@@ -462,13 +466,15 @@ def install(app: FastAPI, state: State) -> None:
         if state.workspace.demo or not previous:
             raise ProfileError("Set up a sending mailbox first.")
         changed = previous.address.lower() != account.address.lower()
+        # One step: if the password store refuses the new password, the old mailbox stays, so
+        # the old password is never offered to the new mailbox's server.
+        profile.conn.execute("BEGIN IMMEDIATE")
         try:
             profile.save_mail_account(account, password=password)
-        except Exception:
-            # The password store refused it: put the old mailbox back, so the old password is
-            # never offered to the new mailbox's server.
-            profile.save_mail_account(previous)
+        except BaseException:
+            profile.conn.execute("ROLLBACK")
             raise
+        profile.conn.execute("COMMIT")
         # Only the person's own mailbox is one of their addresses. A helper's mailbox never is.
         if changed and account.is_own_mailbox and previous.is_own_mailbox:
             known = {e.lower() for e in profile.person().emails}

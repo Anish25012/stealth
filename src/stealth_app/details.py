@@ -169,6 +169,23 @@ def _same(a: str, b: str) -> bool:
 
 
 def install(app: FastAPI, state: State) -> None:
+    def _send(profile: Profile, job: Job) -> None:
+        transport, _mailbox = state.workspace.mail(profile)
+        sent, failed, waiting = emails.send_queued(profile, transport, state.workspace.sleep)
+        for name in sent:
+            job.lines.append(f"Told {name} about your other address.")
+        for name in failed:
+            job.lines.append(
+                f"Sending to {name} failed partway, so it may or may not have gone. "
+                "Stealth won't send it again unless you say so on Your details."
+            )
+        if waiting:
+            job.lines.append(
+                f"{waiting} more will go on the following days, within your daily limit."
+            )
+        if not sent and not failed and not waiting:
+            job.lines.append("Nothing needed sending.")
+
     @app.get("/details", response_class=HTMLResponse)
     def details_page(request: Request, note: str = "") -> Response:
         with opened(state) as profile:
@@ -192,7 +209,7 @@ def install(app: FastAPI, state: State) -> None:
                 missing_cases=len(waiting),
                 missing_addresses=sorted({a for item in waiting for a in item.addresses}),
                 queued=len(emails.queued(profile)),
-                unsure=[item.case.broker_name for item in emails.unsure(profile)],
+                unsure=emails.unsure(profile),
             )
 
     @app.post("/details/name")
@@ -290,6 +307,16 @@ def install(app: FastAPI, state: State) -> None:
             ok = emails.confirm(profile, first(form, "address"), first(form, "code"))
         return _back("verified" if ok else "wrong-code")
 
+    @app.post("/details/follow-up/again")
+    async def send_again(request: Request) -> Response:
+        """A follow-up cut short may or may not have gone: only the person can say "send it"."""
+        form = await read_form(request)
+        chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
+        with changing(state) as profile:
+            emails.retry(profile, chosen & {item.case.id for item in emails.unsure(profile)})
+        job = start_job(state, "Telling companies about your other address", _send, "/details")
+        return redirect(f"/jobs/{job.id}")
+
     # Telling companies already written to -----------------------------------------------------
 
     @app.get("/details/follow-up", response_class=HTMLResponse)
@@ -338,19 +365,5 @@ def install(app: FastAPI, state: State) -> None:
                 return _back("no-follow-up")
             emails.queue_pairs(profile, sorted(approved), actor="you")
 
-        def work(profile: Profile, job: Job) -> None:
-            transport, _mailbox = state.workspace.mail(profile)
-            sent, failed, waiting = emails.send_queued(profile, transport, state.workspace.sleep)
-            for name in sent:
-                job.lines.append(f"Told {name} about your other address.")
-            for name in failed:
-                job.lines.append(f"Couldn't reach {name}. Stealth tries again at the next check.")
-            if waiting:
-                job.lines.append(
-                    f"{waiting} more will go on the following days, within your daily limit."
-                )
-            if not sent and not failed and not waiting:
-                job.lines.append("Nothing needed sending.")
-
-        job = start_job(state, "Telling companies about your other address", work, "/details")
+        job = start_job(state, "Telling companies about your other address", _send, "/details")
         return redirect(f"/jobs/{job.id}")

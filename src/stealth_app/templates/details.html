@@ -25,7 +25,14 @@
 <div class="notice"><p>{{ icon("clock") }} {{ queued }} follow-up{{ "" if queued == 1 else "s" }} about your other address {{ "is" if queued == 1 else "are" }} waiting for the next daily check, within your daily limit.</p></div>
 {% endif %}
 {% if unsure %}
-<div class="notice"><p>{{ icon("info") }} Stealth stopped while telling {{ unsure|join(", ") }} about your other address, so that follow-up may or may not have gone. Stealth won't send it again by itself.</p></div>
+<div class="notice">
+  {{ icon("info") }}
+  <form method="post" action="/details/follow-up/again">
+    {{ csrf_field(csrf) }}
+    <p>Sending stopped partway while telling {% for item in unsure %}{{ item.case.broker_name }}{{ ", " if not loop.last }}<input type="hidden" name="case" value="{{ item.case.id }}">{% endfor %} about your other address, so that follow-up may or may not have gone. Stealth won't send it again by itself.</p>
+    <p><button class="button secondary small" type="submit">Send it again anyway</button></p>
+  </form>
+</div>
 {% endif %}
 
 <section class="card" aria-labelledby="d-fullname-h">
