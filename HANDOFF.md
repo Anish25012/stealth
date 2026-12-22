@@ -25,17 +25,24 @@ rules, letters, encryption, signing or the updater. Local commits only, on branc
 - The other design direction is kept on local branch `redesign-direction-b` (run it with
   `STEALTH_DESIGN=b`).
 
-**In progress:** stage 4 checks (every page at 720x520, 1100x760, 1920x1080 and 150%), Codex's
-final review, then a test installer.
+**In progress:** nothing. Every page is restyled and checked at 720x520, 1100x760, 1920x1080
+and 150% scaling; the checks pass; Codex's final review is applied.
 
 **Next steps**
-1. Finish the size checks and fix what they show; run `pytest -W ignore`, `ruff check .`,
-   `ruff format --check .`, `mypy`.
-2. Codex final review of `git diff main...redesign`; fix what's valid.
-3. Refresh `docs/screenshots` (`python tools/screenshots.py`), build a test installer
-   (`python packaging/build.py`), and report its path. Don't install it.
-4. Wait for the maintainer: they choose whether to keep this direction, then whether to open a
-   pull request.
+1. **Waiting for the maintainer:** look at the screenshots and the test build, and say whether to
+   keep this direction (or switch to `redesign-direction-b`), and whether to open a pull request.
+2. The test build is the app folder only (`dist\Stealth\Stealth.exe`, from
+   `python packaging/build.py --app-only`). **No installer was built: Inno Setup 6 isn't
+   installed on the laptop.** Install it (https://jrsoftware.org/isdl.php) and run
+   `python packaging/build.py`, or let CI build the installer from a pull request.
+3. Not done, and worth doing before a release: the phone pages still say "Companies"; the
+   website's screenshot still shows the old look; `packaging/release-notes.md` and the version
+   are unchanged (still 0.3.5).
+
+**Known limits:** the built app hasn't been launched (another session was using the screen), so
+the window and tray icon are unchecked by eye. A company's "record" counts a request from the
+moment the case became "sent", so a web form marked as sent on an earlier day is dated to the
+day it was marked.
 
 **Decisions made while the maintainer was out** are listed in the end-of-task report and in the
 commit messages. Screenshots: `C:\Users\anish\projects\stealth-redesign-shots` (`before`,
