@@ -45,7 +45,8 @@ index.json
 Thumbs.db
 .vscode/
 .idea/
-.claude/
+.claude/*
+!.claude/skills/
 
 # Sample PDFs (reports, playbooks) saved in the repo root while testing
 /*.pdf

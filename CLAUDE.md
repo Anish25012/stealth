@@ -62,6 +62,22 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Don't publish releases, change repo settings or contact anyone without asking.
 - Write plain UK English in docs and UI text.
 
+## Interface checklist (every change to the interface must pass)
+
+- Works in light and dark, at 1024 x 640 and at 150% scaling, with no sideways scrolling.
+- Everything works by keyboard, focus is always visible, and every control has a name a
+  screen reader can read. Status is never shown by colour alone. Contrast meets WCAG AA.
+- Motion: one quick style, most movement under 250 ms, nothing replays on every page visit,
+  and reduced motion is respected. Moving between pages feels instant.
+- A page never reloads itself: live pages change in place (`meta name="stealth-live"`),
+  keeping scroll position, focus and open sections.
+- No inline styles or scripts, no CDN, no web fonts; styles only in `static/app.css` with the
+  existing tokens.
+- Plain UK English: one short sentence says what to do; no jargon ("cycle", "classifier").
+- No console errors, failed requests or CSP reports (`tests/test_visual.py`,
+  `tests/test_motion.py`).
+- For a thorough pass, run `/polish` (`.claude/skills/polish/SKILL.md`).
+
 ## Decisions already made (don't reopen)
 
 - Broker tiers: a core list on by default; an extended list (mainly US) is opt-in and shares only
