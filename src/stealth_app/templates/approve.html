@@ -9,7 +9,7 @@
     <p>Stealth has written {{ letters|length }} letter{{ "" if letters|length == 1 else "s" }}.
     Read them, untick any you don't want to send, then approve.</p>
     {% else %}
-    <p>Nothing is ever sent without your OK.</p>
+    <p>{% if settings and settings.autopilot %}No letters are waiting. Autopilot sends first letters to the companies on your main list by itself; any other letter waits here for your OK.{% else %}Nothing is ever sent without your OK.{% endif %}</p>
     {% endif %}
   </div>
 </div>

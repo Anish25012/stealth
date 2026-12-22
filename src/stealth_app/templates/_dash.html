@@ -40,7 +40,7 @@
     <span class="glyph tone-action">{{ icon("mail") }}</span>
     <span class="row-main">
       <span class="row-title">{{ groups.approve|length }} letter{{ "" if groups.approve|length == 1 else "s" }} waiting for your OK</span>
-      <span class="row-text">Stealth never sends a letter you haven't approved.</span>
+      <span class="row-text">{% if settings and settings.autopilot %}Autopilot doesn't send these. They wait until you approve them.{% else %}Stealth never sends a letter you haven't approved.{% endif %}</span>
     </span>
     <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
   </a></li>

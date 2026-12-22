@@ -439,6 +439,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 started=bool(start),
                 account=profile.mail_account(),
                 daily_limit=settings.daily_send_limit,
+                settings=settings,
             )
 
     @app.get("/jobs/{job_id}", response_class=HTMLResponse)

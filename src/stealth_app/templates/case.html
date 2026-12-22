@@ -3,7 +3,7 @@
 {% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endblock %}
 {% block main %}
 {% set actions %}
-  {% if case.status.value == "draft" %}
+  {% if case.status.value == "draft" and info.group == "approve" %}
   <section class="card attention" aria-labelledby="draft-h">
     <h2 id="draft-h">This letter is waiting for your OK</h2>
     <p class="muted">Nothing is sent until you approve it.</p>

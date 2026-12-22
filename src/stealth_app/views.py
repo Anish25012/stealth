@@ -70,7 +70,7 @@ STATUS: dict[Status, StatusInfo] = {
 GROUPS: dict[str, tuple[str, str]] = {
     "approve": (
         "Waiting for your OK",
-        "Letters Stealth has written. Nothing is sent until you approve.",
+        "Letters Stealth has written. They wait until you approve them.",
     ),
     "you": ("Needs you", "Things only you can do, like reading a reply or filling in a web form."),
     "progress": ("In progress", "Letters sent and waiting for an answer. Stealth keeps track."),
