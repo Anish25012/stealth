@@ -23,7 +23,7 @@ from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
 # record validates actions against the shared display labels.
-autopilot.WHAT.setdefault("form", "Erasure form")
+
 Brokers = dict[str, Broker]
 RECEIVED = re.compile(
     r"\b(?:your (?:erasure |deletion )?request (?:has been |was |is )?(?:successfully )?"
