@@ -10,7 +10,7 @@
 
 <nav aria-label="On this page">
   <ul class="chips">
-    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
+    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("forms-h", "Web forms"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
     {% set there = person or id in ("look-h", "updates-h") %}
     {% if there and (id != "backup-h" or (account and account.provider == "gmail-oauth" and not demo)) %}<li><a href="#{{ id }}">{{ label }}</a></li>{% endif %}
     {% endfor %}
@@ -107,6 +107,32 @@
     </div>
     <div class="button-row"><button class="button secondary" type="submit">Save</button>
     <a class="button secondary" href="/sent-automatically">Sent automatically</a></div>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="forms-h">
+  <h2 id="forms-h">Web forms</h2>
+  <form class="stack" method="post" action="/settings/forms">
+    {{ csrf_field(csrf) }}
+    {% set locked = not offer and settings.forms != "auto" %}
+    <fieldset class="stack">
+      <legend>How should Stealth handle web forms?</legend>
+      {% for mode, label, note in [
+        ("off", "Off", "you fill in web forms yourself."),
+        ("show", "Fill them in and show me first", "Stealth opens the company's own form in a separate browser window, fills in only the details that company is allowed, and waits for your OK."),
+        ("auto", "Fill them in and send", "the same, and Stealth presses send when there's no robot check. A picture of every form is kept.")
+      ] %}
+      <div class="choice">
+        <input type="radio" name="forms" id="forms-{{ mode }}" value="{{ mode }}"
+          {% if settings.forms == mode %}checked{% endif %}
+          {% if mode == "auto" and locked %}disabled aria-describedby="forms-limit"{% endif %}>
+        <label for="forms-{{ mode }}"><strong>{{ label }}:</strong> {{ note }}</label>
+      </div>
+      {% endfor %}
+      {% if locked %}<p class="muted" id="forms-limit">Available once you've approved 3 forms. You've approved {{ settings.forms_approved }}.</p>{% endif %}
+    </fieldset>
+    <p>Stealth never sends ID, photos or a signature, never pays, never creates an account, never agrees to marketing and never gets round a robot check.</p>
+    <div><button class="button" type="submit">Save web form settings</button></div>
   </form>
 </section>
 

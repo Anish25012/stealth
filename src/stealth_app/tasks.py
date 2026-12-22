@@ -24,6 +24,7 @@ from stealth import relevance
 from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
+from stealth.forms import flow
 from stealth.inbox import classifier, responses, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import load_registry
@@ -196,7 +197,7 @@ def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
     )
 
 
-def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None) -> Task:
+def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: set[int]) -> Task:
     case, name, status = row.case, row.case.broker_name, row.case.status
     plain = [f"Status: {row.info.label}.", row.explanation]
     if row.info is views.COMPLAINT_WAITING:
@@ -222,6 +223,38 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None) -> Task:
                 "Do it anyway",
                 _case_url(case),
                 why=[reason, *plain],
+            )
+        if case.id in waiting:
+            url = f"/forms/{quote(case.broker_id)}"
+            latest = next(
+                (
+                    e
+                    for e in reversed(events.for_case(profile.conn, case.id))
+                    if e["type"] in {"form_blocked", "form_ready", "form_attempt", "form_filled"}
+                ),
+                None,
+            )
+            if latest and latest["type"] == "form_blocked":
+                return Task(
+                    f"form-{case.id}",
+                    name,
+                    DECISION,
+                    f"{name}'s form needs you: {latest['payload']['reason']}",
+                    5,
+                    "Open the form",
+                    url,
+                    why=plain,
+                )
+            return Task(
+                f"form-{case.id}",
+                name,
+                QUICK,
+                f"Stealth can fill in {name}'s form for you. Check it and send.",
+                1,
+                "Fill in the form",
+                url + "/fill",
+                post={"fill": "yes"},
+                why=plain,
             )
         return Task(
             f"form-{case.id}",
@@ -288,6 +321,7 @@ def build(
     groups: dict[str, list[views.Row]] | None = None,
     *,
     unlikely: Skip | None = None,
+    brokers: flow.Brokers | None = None,
 ) -> list[Task]:
     """Everything waiting on the person, quickest first."""
     groups = views.grouped(views.rows(profile)) if groups is None else groups
@@ -320,8 +354,13 @@ def build(
                 why=[f"Not sent automatically: {company.auto_reason}"],
             )
         )
+    waiting = (
+        {c.id for c in flow.waiting(profile, brokers if brokers is not None else load_registry())}
+        if profile.settings().forms != "off"
+        else set()
+    )
     for key in ("you", "problem"):
-        found += [_for_row(profile, row, unlikely) for row in groups[key]]
+        found += [_for_row(profile, row, unlikely, waiting) for row in groups[key]]
     order = list(GROUPS)
     return sorted(found, key=lambda t: (order.index(t.group), t.minutes, t.company.lower()))
 
@@ -334,7 +373,7 @@ def for_profile(profile: Profile, groups: dict[str, list[views.Row]] | None = No
         broker = brokers.get(case.broker_id)
         return (relevance.reason(profile, case, broker) or None) if broker else None
 
-    return build(profile, groups, unlikely=unlikely)
+    return build(profile, groups, unlikely=unlikely, brokers=brokers)
 
 
 def grouped(found: list[Task]) -> dict[str, list[Task]]:

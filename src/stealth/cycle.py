@@ -7,18 +7,21 @@ yesterday.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
-from stealth import addresses, autopilot, emails, followups, reach
+from stealth import addresses, autopilot, emails, followups, reach, relevance
 from stealth.cases import engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import MailSendError
 from stealth.custom import store as custom
+from stealth.forms import flow
+from stealth.forms.window import FormWindow
 from stealth.inbox.processor import InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
 from stealth.profiles.store import Profile
@@ -27,6 +30,8 @@ from stealth.registry.loader import Broker
 
 @dataclass
 class CycleReport:
+    forms: flow.Report = field(default_factory=flow.Report)
+    form_lines: list[str] = field(default_factory=list)
     inbox: InboxReport = field(default_factory=InboxReport)
     complaints: list[str] = field(default_factory=list)
     complaints_held: int = 0
@@ -159,6 +164,7 @@ def run_cycle(
     *,
     sleep: Sleep = time.sleep,
     hold_for_approval: bool = False,
+    make_window: Callable[[], FormWindow] | None = None,
     lookups: addresses.Lookups | None = None,
 ) -> CycleReport:
     """A live cycle. See `engine.send_requests` for what `hold_for_approval` changes.
@@ -190,6 +196,27 @@ def run_cycle(
             what = "repeat" if sent.round > 1 else "request"
             autopilot.record(profile, sent, what, f"sent to {sent.contact}")
             report.autopilot_sent.append(sent.broker_name)
+    settings = profile.settings()
+    if settings.forms == "auto" and make_window is not None:
+        report.forms = flow.run(
+            profile,
+            brokers,
+            make_window,
+            limit=max(
+                0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction_of(profile))
+            ),
+            skip=lambda case: (
+                case.broker_id in brokers
+                and relevance.unlikely(profile, case, brokers[case.broker_id])
+            ),
+        )
+        for ids, message in [
+            (report.forms.sent, "Form sent to {}."),
+            (report.forms.blocked, "{}'s form needs you."),
+        ]:
+            report.form_lines.extend(
+                message.format(find_case(profile.conn, key).broker_name) for key in ids
+            )
     return report
 
 

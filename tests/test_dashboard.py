@@ -156,7 +156,7 @@ def test_overview_counts_every_group(client, demo):
     page = client.get("/").text
     stat = r'data-stat="(\w+)".*?<span class="strip-number">(\d+)</span>'
     counts = dict(re.findall(stat, page, re.S))
-    # Seven of the nine companies have been written to, one of them through its own web form;
+    # Seven of the ten companies have been written to, one of them through its own web form;
     # two letters wait for an OK. "Deleted" and "Held nothing" are counted apart, never added up.
     # Scheduled: the repeat checks booked with the two companies that answered.
     assert counts == {
@@ -167,9 +167,9 @@ def test_overview_counts_every_group(client, demo):
         "scheduled": "2",
     }
     assert re.search(r'class="score-chip".*?<strong>\d+</strong>', page, re.S)
-    # Needs you is the letters to approve (2) plus the things only the person can do (3), and the
-    # one problem: six in all, as the sidebar says.
-    assert re.search(r'id="needs-h">Needs you</h2>\s*<span class="count">6</span>', page)
+    # Needs you is the letters to approve (2) plus the things only the person can do (4), and the
+    # one problem: seven in all, as the sidebar says.
+    assert re.search(r'id="needs-h">Needs you</h2>\s*<span class="count">7</span>', page)
 
 
 def test_filtering_the_list_by_group(client, demo):

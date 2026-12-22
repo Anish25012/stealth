@@ -298,6 +298,7 @@ class Scheduler:
                         mailbox,
                         sleep=self.workspace.sleep,
                         hold_for_approval=True,
+                        make_window=self.workspace.form_window,
                         lookups=addresses.Lookups(
                             fetch=self.workspace.fetch, blocklist=self.workspace.blocklist()
                         ),
@@ -357,6 +358,7 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         parts.append(f"{len(report.complaints_waiting)} complaint(s) waiting for your OK")
     if report.ico_ready:
         parts.append(f"{len(report.ico_ready)} ready for the ICO")
+    parts.extend(line.rstrip(".") for line in report.form_lines)
     if not parts:
         parts.append("Nothing new")
     line = ", ".join(parts)

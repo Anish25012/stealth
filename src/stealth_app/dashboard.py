@@ -26,6 +26,7 @@ from stealth.cases import engine
 from stealth.cases.state import Status, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
+from stealth.forms import flow
 from stealth.inbox import responses
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
@@ -59,6 +60,7 @@ class State:
     csrf: str
     jobs: Jobs
     demo: DemoWorkspace | None = None
+    form_confirmation: tuple[str, str] | None = None
     phone: Any = None  # a running phone.PhoneView, if phone view is on
     # Whether this launch's look for updates is still running, and the version turned down since
     # launch. "Not now" lasts until Stealth next starts, so it isn't saved.
@@ -345,6 +347,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             draft = responses.response_message(profile, case, asked) if asked else None
             today = views.today_for(profile)
             settings = profile.settings()
+            confirmed = state.form_confirmation == (profile.id, broker_id)
+            if confirmed:
+                state.form_confirmation = None
             return render(
                 request,
                 "case.html",
@@ -370,7 +375,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 can_complain=views.can_complain(case, today),
                 late=views.overdue(case, today),
                 can_ico=case.status in (Status.ICO_READY, Status.ESCALATED),
-                form_url=broker.form_url if broker else None,
+                form_url=case.custom_url
+                if state.workspace.demo
+                else (broker.form_url if broker else None),
+                settings=settings,
+                confirmed=confirmed and case.status is Status.SENT,
+                offer=flow.can_offer_auto(settings),
                 dead_contact=views.dead_contact_link(profile, case),
             )
 
@@ -457,6 +467,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 "needs.html",
                 profile=profile,
                 title="Needs you",
+                offer=flow.can_offer_auto(profile.settings()),
+                settings=profile.settings(),
                 tasks=found,
                 groups=tasks.grouped(found),
                 group_text=tasks.GROUPS,
@@ -567,6 +579,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 person=profile.person(),
                 account=profile.mail_account(),
                 settings=profile.settings(),
+                offer=flow.can_offer_auto(profile.settings()),
                 last_run=views.last_run(profile.settings()),
                 autostart_available=autostart.available(),
                 autostart_on=autostart.is_enabled(),
@@ -736,6 +749,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 mailbox,
                 sleep=state.workspace.sleep,
                 hold_for_approval=True,
+                make_window=state.workspace.form_window,
                 lookups=addresses.Lookups(
                     fetch=state.workspace.fetch, blocklist=state.workspace.blocklist()
                 ),
@@ -796,6 +810,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         await read_form(request)
         with changing(state) as profile:
             engine.form_done(profile, _case(profile, broker_id).broker_id)
+            ws = state.workspace
+            if (
+                ws.review
+                and ws.review.profile_id == profile.id
+                and ws.review.item.case.broker_id == broker_id
+            ):
+                ws.review.item.window.close()
+                ws.review = None
         return redirect(f"/cases/{quote(broker_id)}")
 
     @app.post("/cases/{broker_id}/skip")
@@ -855,12 +877,19 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
     async def demo_start(request: Request) -> Response:
         await read_form(request)
         if state.demo is None:
+            if state.jobs.running():
+                raise StealthError("Wait for Stealth to finish before starting the demo.")
+            if state.real.review:
+                state.real.review.item.window.close()
+                state.real.review = None
             state.demo = DemoWorkspace()
         return redirect("/")
 
     @app.post("/demo/stop")
     async def demo_stop(request: Request) -> Response:
         await read_form(request)
+        if state.jobs.running():
+            raise StealthError("Wait for Stealth to finish before leaving the demo.")
         demo, state.demo = state.demo, None
         if demo is not None:
             demo.close()
@@ -903,7 +932,7 @@ def _start_date(value: str | None) -> str | None:
 
 
 def _cycle_summary(report: cycle.CycleReport) -> list[str]:
-    lines = []
+    lines = report.form_lines.copy()
     for company, meaning in report.inbox.resolved:
         lines.append(f"{company} replied: {meaning[0].lower()}{meaning[1:]}. Stealth recorded it.")
     if report.inbox.verified:

@@ -26,8 +26,11 @@ from stealth.core.secrets import KeyringStore, MemoryStore
 from stealth.custom import policy_fetch
 from stealth.custom.blocklist import Blocklist, FeedBlocklist, FixedBlocklist
 from stealth.custom.policy_fetch import Page
+from stealth.devmail.forms_site import FormsSite
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.devmail.sites import LocalPeopleSearch, demo_fetch
+from stealth.forms.flow import Prepared
+from stealth.forms.window import FormWindow
 from stealth.mail.base import Mailbox, Transport
 from stealth.mail.factory import open_mail
 from stealth.mail.gmail_api import GmailApiMailbox
@@ -59,7 +62,15 @@ class _DemoBreaches(FakeProvider):
         ]
 
 
+@dataclass
+class Review:
+    profile_id: str
+    item: Prepared
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+
 class Workspace(Protocol):
+    review: Review | None
     demo: bool
     store: ProfileStore
     # Held by anything that changes a profile, so a page action can't collide with a cycle.
@@ -75,6 +86,8 @@ class Workspace(Protocol):
     def sleep(self, seconds: float) -> None: ...
 
     def fetch(self, url: str) -> Page: ...
+
+    def form_window(self) -> FormWindow: ...
 
     def search_window(self) -> SearchWindow: ...
 
@@ -94,6 +107,7 @@ class RealWorkspace:
 
     def __init__(self, store: ProfileStore | None = None) -> None:
         self.store = store or ProfileStore(KeyringStore())
+        self.review: Review | None = None
         self.lock = threading.Lock()
         self._brokers: dict[str, Broker] | None = None
         self._window: SearchWindow | None = None
@@ -123,6 +137,9 @@ class RealWorkspace:
     def scan_sites(self) -> list[ScanSite]:
         return suggested_sites(self.brokers())
 
+    def form_window(self) -> FormWindow:
+        return FormWindow()
+
     def breach_provider(self, api_key: str) -> BreachProvider:
         return HibpProvider(api_key, sleep=self.sleep)
 
@@ -140,6 +157,9 @@ class RealWorkspace:
         return GmailSignups(mailbox.session)
 
     def close(self) -> None:
+        if self.review:
+            self.review.item.window.close()
+            self.review = None
         if self._window is not None:
             self._window.close()
             self._window = None
@@ -160,14 +180,26 @@ class DemoWorkspace:
         self._folder = Path(tempfile.mkdtemp(prefix="stealth-dashboard-demo-"))
         self.smtp = LocalSmtp().__enter__()
         self.imap = LocalImap(PASSWORD).__enter__()
+        self.review: Review | None = None
         self.lock = threading.Lock()
         self._password = PASSWORD
         self._brokers = DASHBOARD_BROKERS
         self.store = ProfileStore(MemoryStore(), home=self._folder)
+        self.forms_site = FormsSite("plain").__enter__()
         self.people_search = LocalPeopleSearch().__enter__()
         self._window: SearchWindow | None = None
         with self.lock:
             seed_dashboard_demo(self.store, self.smtp, self.imap, clock.local_date("Europe/London"))
+            with self.store.open() as profile:
+                profile.conn.execute(
+                    "UPDATE cases SET custom_url = ? WHERE method = 'form'",
+                    (self.forms_site.origin,),
+                )
+
+    def form_window(self) -> FormWindow:
+        return FormWindow(
+            demo_origin=self.forms_site.origin, headless=self.search_window().headless
+        )
 
     def brokers(self) -> dict[str, Broker]:
         return self._brokers
@@ -208,9 +240,13 @@ class DemoWorkspace:
         return FixedSignups(demo_messages(clock.local_date("Europe/London")))
 
     def close(self) -> None:
+        if self.review:
+            self.review.item.window.close()
+            self.review = None
         if self._window is not None:
             self._window.close()
             self._window = None
+        self.forms_site.__exit__(None, None, None)
         self.people_search.__exit__(None, None, None)
         self.smtp.__exit__(None, None, None)
         self.imap.__exit__(None, None, None)
