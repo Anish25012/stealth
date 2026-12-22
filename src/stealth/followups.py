@@ -29,6 +29,7 @@ Nothing here ever sends an ID document, or any detail the person hasn't given St
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -90,6 +91,67 @@ def _already(profile: Profile, case: Case, kind: str) -> bool:
     return False
 
 
+def file_repeat(profile: Profile, case: Case, reading: classifier.Classification) -> bool:
+    """Keep waiting only for the first identical question after our answer."""
+    asked = {
+        classifier.RELATIONSHIP: "relationship",
+        classifier.INFO_REQUESTED: "info",
+        classifier.FORM_REQUIRED: "form",
+    }.get(reading.kind)
+    if (
+        not asked
+        or not reading.confident
+        or not reading.quote
+        or reading.documents
+        or case.status not in (Status.SENT, Status.EXTENDED)
+        or not autopilot.is_on(profile.settings())
+        or not _already(profile, case, asked)
+    ):
+        return False
+
+    def normalise(text: str) -> str:
+        return " ".join(text.casefold().replace("\u2019", "'").split())
+
+    replies = 0
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        if event["type"] == "reply_received":
+            replies += 1  # includes the reply just filed
+        payload = event["payload"]
+        if (
+            event["type"] == autopilot.EVENT
+            and payload.get("what") == "response"
+            and payload.get("round") == case.round
+            and payload.get("asked") == asked
+        ):
+            if replies != 1:
+                return False
+            # The previous inbound reply was the one we answered, even for older events
+            # that only recorded the type of letter sent.
+            row = profile.conn.execute(
+                "SELECT classification FROM message WHERE case_id = ? AND direction = 'in' "
+                "AND kind = 'reply' ORDER BY id DESC LIMIT 1 OFFSET 1",
+                (case.id,),
+            ).fetchone()
+            if not row or not row["classification"]:
+                return False
+            previous = json.loads(row["classification"])
+            if previous.get("kind") != reading.kind or normalise(
+                previous.get("quote", "")
+            ) != normalise(reading.quote):
+                return False
+            events.append(
+                profile.conn,
+                autopilot.EVENT,
+                case_id=case.id,
+                actor=autopilot.ACTOR,
+                what="Filed a repeated question",
+                round=case.round,
+                reason="asked the same thing again; Stealth has already answered",
+            )
+            return True
+    return False
+
+
 def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
     if case.status is Status.ID_REQUESTED and reading.kind == classifier.ID_REQUESTED:
         return None if reading.documents else "id"
@@ -99,7 +161,7 @@ def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
         return "info"
     if today_overdue:
         return None  # once the deadline has passed, a person reads it before any complaint
-    if vague(reading):
+    if vague(reading) or (reading.confident and reading.kind == classifier.OPT_OUT_ONLY):
         return "chase"
     if reading.kind == classifier.FORM_REQUIRED and case.category != PEOPLE_SEARCH:
         return "form"
@@ -169,6 +231,9 @@ def send_due(
             failed.append(item.case.broker_name)
             continue
         what = "chase" if item.kind == "chase" else "response"
-        autopilot.record(profile, case, what, REASONS[item.kind], round=round_, asked=item.kind)
+        reason = REASONS[item.kind]
+        if item.reading.kind == classifier.OPT_OUT_ONLY and item.kind == "chase":
+            reason = "they only listed opt-out choices so Stealth asked them to confirm erasure"
+        autopilot.record(profile, case, what, reason, round=round_, asked=item.kind)
         sent.append(case.broker_name)
     return sent, failed

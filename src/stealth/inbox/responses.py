@@ -50,6 +50,8 @@ class Reading:
     phone_format: bool = False  # they asked for the phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words
 
+    expects_link: bool = False
+
     @property
     def label(self) -> str:
         return classifier.LABELS.get(self.kind, classifier.LABELS[classifier.UNKNOWN])
@@ -75,6 +77,7 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         scores={str(k): float(v) for k, v in data.get("scores", {}).items()},
         documents=bool(data.get("documents", True)),
         proven=bool(data.get("proven", False)),
+        expects_link=bool(data.get("expects_link", False)),
         phone_format=bool(data.get("phone_format", False)),
         addresses=tuple(str(a) for a in data.get("addresses", ())),
     )

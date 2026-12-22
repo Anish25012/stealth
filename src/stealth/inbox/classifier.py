@@ -32,9 +32,13 @@ PROCESSOR = "processor"  # "we only process data for our clients: contact them"
 RELATIONSHIP = "relationship"  # "what relationship do you have with us?"
 ACKNOWLEDGED = "acknowledged"  # "we've got it, we'll reply": nothing to do
 AUTO_REPLY = "auto_reply"  # out of office and the like: nothing to do
+OPT_OUT_ONLY = "opt_out_only"
+SENDER_ONLY = "sender_only"
 UNKNOWN = "unknown"
 
 LABELS = {
+    OPT_OUT_ONLY: "They only pointed you at their opt-out page",
+    SENDER_ONLY: "They only searched the address the letter came from",
     REMOVED: "They've deleted your data",
     NO_DATA: "They hold nothing about you",
     ID_REQUESTED: "They want proof of identity",
@@ -63,6 +67,8 @@ OUTSTANDING_FIRST = [
     CANT_IDENTIFY,
     EXTENDED,
     REMOVED,
+    SENDER_ONLY,
+    OPT_OUT_ONLY,
     NO_DATA,
 ]  # a score this high, unopposed, is a confident reading
 NEGATION = re.compile(
@@ -85,7 +91,59 @@ def _r(kind: str, pattern: str, weight: float = 2.0, *, negatable: bool = True) 
     return Rule(kind, re.compile(pattern), weight, negatable)
 
 
+DEVICE = re.compile(
+    r"\b(cookie|device|browser|advertising|digital|online)[ -]+(ids?|identifiers?)\b"
+)
+CHOICES = re.compile(
+    r"\bto (review|see|view) (the |your )?opt[- ]out choices\b[^.!?]{0,100}"
+    r"\bplease visit\b[^!?]{0,80}\b(portal|page)\b"
+)
+STARTED = re.compile(
+    r"\bwe (?:have )?already initiated the necessary procedures to remove your personal data "
+    r"from [^.!?]{1,60}database\b"
+)
+COMMITTED = re.compile(
+    r"\bthis process will be completed within the next few business days\.\s+"
+    r"all relevant data will be permanently deleted from our systems\."
+)
+EXPECTED = re.compile(
+    r"\byou (should|will) receive an? e-?mail\b[^.!?]{0,100}\.\s+"
+    r"please click (on )?the links? in that e-?mail\b"
+)
+CONDITIONAL = re.compile(r"\b(if|once|unless|until|provided that|subject to|after you)\b")
+
 RULES = [
+    _r(
+        SENDER_ONLY,
+        r"\bwe (have not|haven't) processed your request for (the )?other "
+        r"e-?mail addresses\b",
+    ),
+    _r(
+        SENDER_ONLY,
+        r"\bwe can only process requests for the e-?mail address "
+        r"(the request was|you) sent (it )?from\b",
+    ),
+    _r(INFO_REQUESTED, r"\bplease (provide|send) (us )?(an additional|another) identifier\b"),
+    _r(
+        ACKNOWLEDGED,
+        r"\bwe (have )?submitted a (delete my personal information|deletion) "
+        r"request (on your behalf|for your e-?mail address)\b",
+    ),
+    _r(
+        NO_DATA,
+        r"\bwe did not locate the (listed )?identifiers you provided in "
+        r"[^.!?]{1,60}systems?\b",
+    ),
+    _r(
+        NO_DATA,
+        r"\bwe do not (process or hold|hold or process) any matching personal "
+        r"(data|information)( or profiles)? in our systems?\b",
+    ),
+    _r(
+        REMOVED,
+        r"\byour request to have your personal data (under our control )?"
+        r"deleted from our systems has been completed\b",
+    ),
     # Removed -------------------------------------------------------------------------------
     _r(
         REMOVED,
@@ -469,6 +527,8 @@ class Classification:
     phone_format: bool = False  # it asks for your phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words (not the quoted letter)
 
+    expects_link: bool = False
+
     @property
     def label(self) -> str:
         return LABELS[self.kind]
@@ -513,7 +573,12 @@ def plain_text(body: str) -> str:
 def own_words(body: str) -> str:
     """The reply without the quoted letter underneath it."""
     kept = []
-    for line in plain_text(body).splitlines():
+    lines = plain_text(body).splitlines()
+    for i, line in enumerate(lines):
+        if line.lstrip().lower().startswith("from:"):
+            fields = {s.partition(":")[0].strip().lower() for s in lines[i + 1 : i + 4] if ":" in s}
+            if fields & {"sent", "date"} and fields & {"to", "subject"}:
+                break
         if any(start.search(line) for start in QUOTE_STARTS):
             break
         if line.lstrip().startswith(">"):
@@ -535,6 +600,13 @@ def _negated(sentence: str, start: int) -> bool:
     return bool(NEGATION.search(sentence[max(0, start - 30) : start]))
 
 
+def _matches(rule: Rule, sentence: str) -> bool:
+    return any(
+        not rule.negatable or not _negated(sentence, match.start())
+        for match in rule.pattern.finditer(sentence)
+    )
+
+
 def classify(subject: str, body: str, headers: Message | None = None) -> Classification:
     words = own_words(body)
     text = _normalise(words)
@@ -545,16 +617,51 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         auto = auto or submitted.startswith("auto-") or bool(headers.get("X-Autoreply"))
     scores: dict[str, float] = {}
     best: dict[str, tuple[float, str]] = {}
-    for sentence in _sentences(text):
+    sentences = _sentences(text)
+    # Only set aside device instructions if another sentence gives a definite search result.
+    separate_result = any(
+        not DEVICE.search(s)
+        and not CONDITIONAL.search(s)
+        and any(r.kind == NO_DATA and r.weight >= STRONG and _matches(r, s) for r in RULES)
+        for s in sentences
+    )
+    flat = " ".join(text.split())
+    for sentence in sentences:
+        device_note = separate_result and DEVICE.search(sentence)
+        conditional = CONDITIONAL.search(sentence)
+        choices = CHOICES.search(sentence)
+        if choices:
+            scores[OPT_OUT_ONLY] = STRONG
+            best[OPT_OUT_ONLY] = (STRONG, sentence)
+        started = STARTED.search(sentence)
+        if (
+            started
+            and not _negated(sentence, started.start())
+            and COMMITTED.search(flat)
+            and not CONDITIONAL.search(text)
+        ):
+            scores[REMOVED] = STRONG
+            best[REMOVED] = (STRONG, sentence)
         for rule in RULES:
-            for match in rule.pattern.finditer(sentence):
-                if rule.negatable and _negated(sentence, match.start()):
-                    continue
+            if rule.kind == ACKNOWLEDGED and conditional and "submitted" in sentence:
+                continue
+            if choices and rule.kind == FORM_REQUIRED:
+                continue
+            if device_note and rule.kind in (FORM_REQUIRED, ID_REQUESTED, CANT_IDENTIFY):
+                continue
+            if rule.kind in (REMOVED, NO_DATA) and conditional:
+                continue
+            if _matches(rule, sentence):
                 scores[rule.kind] = scores.get(rule.kind, 0.0) + rule.weight
                 if rule.weight > best.get(rule.kind, (0.0, ""))[0]:
                     best[rule.kind] = (rule.weight, sentence)
-                break  # one hit per rule per sentence
     kind, confident = _decide(scores, auto)
+    if kind in (NO_DATA, REMOVED) and re.search(
+        r"\b(send (us )?(your )?id|need more information|about (our )?employees|"
+        r"your marketing data|if you confirm|once you confirm)\b",
+        text,
+    ):
+        confident = False
     if kind == VERIFY_LINK and not urls:
         confident = False  # "click the link below", and no link: a person looks
     if kind == REMOVED and best.get(REMOVED, (0.0, ""))[0] < STRONG:
@@ -564,19 +671,28 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
     phone_format = PHONE_FORMAT.search(text) is not None
     addresses = tuple(dict.fromkeys(a.lower() for a in EMAIL_RE.findall(words)))
     return Classification(
-        kind, confident, _tidy(quote, words), scores, urls, documents, phone_format, addresses
+        kind,
+        confident,
+        _tidy(quote, words),
+        scores,
+        urls,
+        documents,
+        phone_format,
+        addresses,
+        expects_link=kind == ACKNOWLEDGED and bool(EXPECTED.search(flat)),
     )
 
 
 def _decide(scores: dict[str, float], auto: bool) -> tuple[str, bool]:
     strong = {k for k, v in scores.items() if v >= STRONG and k not in (ACKNOWLEDGED, AUTO_REPLY)}
+    if SENDER_ONLY in strong:
+        strong -= {NO_DATA, ID_REQUESTED, CANT_IDENTIFY}
     # Pairs where one meaning explains the other.
     if FORM_REQUIRED in strong:
         strong.discard(REFUSED)  # "we can't accept requests by email" is a pointer, not a refusal
     if NO_DATA in strong:
         strong.discard(REMOVED)  # "we hold nothing, and we've added you to our suppression list"
         strong.discard(REFUSED)  # "unable to delete, as we hold nothing"
-        strong.discard(INFO_REQUESTED)
     if ID_REQUESTED in strong:
         strong.discard(INFO_REQUESTED)
     if NO_DATA in strong:

@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 
-from stealth import autopilot
+from stealth import autopilot, followups
 from stealth.cases.engine import OUTCOMES, apply_outcome, jurisdiction_of, mark_sent, save_message
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases, get_case, transition
 from stealth.core import clock
@@ -236,7 +236,7 @@ def handle(
         return
     case = get_case(profile.conn, case.id)
     reading = classifier.classify(str(message.get("Subject", "")), text, message)
-    _record(profile, case, raw, message_id, sender, message, "reply", reading, proven)
+    path = _record(profile, case, raw, message_id, sender, message, "reply", reading, proven)
     events.append(
         profile.conn,
         "reply_received",
@@ -249,7 +249,7 @@ def handle(
         profile, case, reading, proven, message, matcher.domains[case.id], get, report
     ):
         return
-    _act_on(profile, case, reading, proven, report)
+    _act_on(profile, case, reading, proven, report, message_id, path)
 
 
 def _verified(
@@ -286,8 +286,17 @@ def _verified(
 
 
 def _act_on(
-    profile: Profile, case: Case, reading: Classification, proven: bool, report: InboxReport
+    profile: Profile,
+    case: Case,
+    reading: Classification,
+    proven: bool,
+    report: InboxReport,
+    message_id: str,
+    path: str,
 ) -> None:
+    if proven and followups.file_repeat(profile, case, reading):
+        report.acknowledged.append(case.broker_name)
+        return
     if reading.needs_nothing and case.status in AWAITING_REPLY:
         report.acknowledged.append(case.broker_name)  # filed on the case; the clock keeps running
         return
@@ -298,6 +307,17 @@ def _act_on(
             outcome_of(reading.kind),
             actor="stealth",
             reason=f"reply read: {reading.label}",
+        )
+        events.append(
+            profile.conn,
+            "auto_settled",
+            case_id=case.id,
+            actor="stealth",
+            outcome=outcome_of(reading.kind),
+            quote=reading.quote,
+            rfc_message_id=message_id,
+            path=path,
+            scores=reading.scores,
         )
         report.resolved.append((case.broker_name, reading.label))
         return
@@ -327,8 +347,8 @@ def _record(
     kind: str,
     reading: Classification | None = None,
     proven: bool = False,
-) -> None:
-    save_message(
+) -> str:
+    path = save_message(
         profile,
         case,
         direction="in",
@@ -339,6 +359,7 @@ def _record(
         subject=str(message.get("Subject", "")),
         classification=json.dumps(_stored(reading, proven)) if reading else None,
     )
+    return str(path.relative_to(profile.folder))
 
 
 def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
@@ -352,4 +373,5 @@ def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
         "phone_format": reading.phone_format,
         "addresses": list(reading.addresses),
         "proven": proven,
+        "expects_link": reading.expects_link,
     }

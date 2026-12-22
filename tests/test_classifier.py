@@ -15,6 +15,83 @@ On 2 Nov 2026, at 09:00, Sam Sample <sam@example.org> wrote:
 
 # (name, subject, body, expected kind, confident)
 REPLIES = [
+    (
+        "device_footer",
+        "Re",
+        "Using your details, we were unable to locate any personal information stored by "
+        "Firnest. For a cookie identifier please use our form to verify your identity.",
+        c.NO_DATA,
+        True,
+    ),
+    (
+        "listed",
+        "Re",
+        "We confirm that we did not locate the listed identifiers you provided in Firnest's "
+        "system.",
+        c.NO_DATA,
+        True,
+    ),
+    (
+        "matching",
+        "Re",
+        "With your identifiers, we do not process or hold any matching personal data or "
+        "profiles in our systems.",
+        c.NO_DATA,
+        True,
+    ),
+    (
+        "completed",
+        "Re",
+        "Firnest confirms your request to have your personal data under our control deleted "
+        "from our systems has been completed.",
+        c.REMOVED,
+        True,
+    ),
+    (
+        "started",
+        "Re",
+        "We have already initiated the necessary procedures to remove your personal data from "
+        "Firnest's database. This process will be completed within the next few business days. "
+        "All relevant data will be permanently deleted from our systems. Some identifiers will "
+        "be added to our suppression list.",
+        c.REMOVED,
+        True,
+    ),
+    (
+        "outlook",
+        "Re",
+        "We have submitted a Delete My Personal Information request on your behalf. We will "
+        "notify you once the request has been completed.\nFrom: Firnest\nSent: Monday\nTo: "
+        "Support\nSubject: Help\nPlease submit your request via our portal.",
+        c.ACKNOWLEDGED,
+        True,
+    ),
+    (
+        "choices",
+        "Re",
+        "To review the opt-out choices Firnest offers everyone, please visit Firnest's User "
+        "Choice Portal https://firnest.test/choices",
+        c.OPT_OUT_ONLY,
+        True,
+    ),
+    (
+        "identifier",
+        "Re",
+        "We don't have the phone number you provided in our database. Please provide an "
+        "additional identifier such as a business email.",
+        c.INFO_REQUESTED,
+        True,
+    ),
+    (
+        "sender",
+        "Re",
+        "We have not found any data associated with the email address you sent this message "
+        "from. We have not processed your request for the other email addresses you included. "
+        "We must verify identity. We can only process requests for the email address the "
+        "request was sent from. For digital identifiers please use our form.",
+        c.SENDER_ONLY,
+        True,
+    ),
     # Removed
     (
         "deleted_plain",
@@ -530,3 +607,41 @@ def test_addresses_in_their_own_words_are_kept_but_not_ours_quoted():
     body = "Please contact privacy@example-retail.test.\n\n" + OUR_LETTER
     result = c.classify("Re", body)
     assert result.addresses == ("privacy@example-retail.test",)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "We were unable to locate your account, please send ID.",
+        "We were unable to locate your details. Please use our form. It supports browser "
+        "identifiers.",
+        "We did not locate the listed identifiers in this manual.",
+        "We did not locate the listed identifiers you provided in the attachment.",
+        "We do not hold any data about our employees' families.",
+        "We do not process or hold any matching marketing profiles.",
+        "We have completed our review and need more information.",
+        "Your request to have your personal data deleted from our systems has not been completed.",
+        "We have already initiated the necessary procedures to remove your personal data from "
+        "Firnest's database.",
+        "Your data will be deleted if you confirm via the link.",
+        "We will look into deleting your data.",
+        "We have not submitted a deletion request for your email address.",
+        "We submitted a ticket on your behalf.",
+        "You should receive an email shortly.",
+        "Please click on the links in that email.",
+        "To review the opt-out choices, contact support.",
+        "Please visit Firnest's help desk.",
+        "Please do not provide an additional identifier.",
+        "We may need another identifier.",
+        "We processed your request for the other email addresses.",
+        "We can process requests from several email addresses.",
+    ],
+)
+def test_insufficient_evidence(body):
+    assert not c.classify("Re", body).confident
+
+
+def test_header_requires_both_fields():
+    body = "Check From: in the message.\nFrom: Firnest\nDate: Monday\nStill here"
+    assert c.own_words(body) == body
+    assert c.own_words("OK\nFrom: Firnest\nDate: Monday\nCc: Help\nSubject: Letter") == "OK"

@@ -353,6 +353,8 @@ SUGGESTED_OUTCOME = {
     classifier.CANT_IDENTIFY: "no_data",
 }
 ADVICE = {
+    classifier.OPT_OUT_ONLY: "They haven't confirmed erasure. You can ask them to confirm it.",
+    classifier.SENDER_ONLY: "They haven't checked the other addresses in your letter.",
     classifier.REMOVED: "If that's right, save it below. Stealth still asks again later, because "
     "companies re-list people.",
     classifier.NO_DATA: "If that's right, save it below. Stealth checks again later.",
