@@ -19,7 +19,7 @@ def test_every_task_has_a_sentence_a_time_and_one_button(client, demo):  # noqa:
     found = _tasks(demo)
     assert found
     for task in found:
-        assert task.text.endswith(".") and task.company in task.text or task.key == "approve"
+        assert (task.text.endswith(".") and task.company in task.text) or task.key == "approve"
         assert task.minutes >= 1 and task.button and task.href
         assert task.group in tasks.GROUPS and task.why
     page = client.get("/needs").text
