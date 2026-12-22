@@ -107,6 +107,31 @@ Next steps, in order:
 4. Job 3 (Polish), below.
 Worktrees `../stealth-needs-*` and `../stealth-emails-*` are merged and can be removed.
 
+## In progress: Polish (branch `polish`, built on `needs-you`; draft PR #38 is its base)
+Process: `.claude/skills/polish/SKILL.md` (type `/polish`). Helper: `tools/polish_lab.py`.
+Limits: keep the design; most movement under 250 ms; respect reduced motion; don't touch
+sending rules, letters, encryption, signing or the updater; demo only; draft PR; no merge.
+
+Done:
+- Theme switch is one view transition of the whole window (200 ms), other transitions paused
+  (`.theme-changing`), fast clicks safe, saves sent in order (`static/app.js`).
+- Blocks rise and numbers count from nought only on the first page of a session
+  (`static/first.js` sets `html.arriving`); a changed number counts from its old value.
+  Page to page is a 70/110 ms cross-fade.
+- Dashboard, job and Google sign-in pages patch themselves in place (`meta name="stealth-live"`)
+  instead of reloading; `<noscript>` keeps the old refresh.
+- Tests: `tests/test_motion.py`. Checklist in CLAUDE.md. Before/after clips (GIFs and frames) in
+  `C:\Users\anish\projects\stealth-redesign-shots\polish`.
+
+Loop (up to 5 rounds; stop when a round finds nothing a normal user would notice):
+- Round 1: six testers started (first-time user, daily user, keyboard/screen reader, small or
+  150% screen, slow laptop, designer). Codex was in cooldown until 21:32 on 22 December 2026:
+  check `ai_team.py status`, then run its independent test and review (read-only).
+- Next: merge the testers' findings into one list (severity + proof), fix worst first, add
+  tests, re-check in the browser, run all checks, commit; then round 2 with fresh testers.
+- At the end: draft PR based on `needs-you` with what each round found and fixed, the clips,
+  decisions made, and anything left.
+
 ## Next, in this order (maintainer's briefs, 22 December 2026)
 Stop only if something would send real letters, publish, cost money or can't be undone. Use
 made-up data and local test servers; never the real profile, except the read-only look below.
