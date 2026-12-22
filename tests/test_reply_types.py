@@ -383,3 +383,50 @@ def test_transition_from_refused_back_to_replied_is_allowed(world):
     world.profile.conn.execute("UPDATE cases SET status = 'refused' WHERE id = ?", (case.id,))
     back = transition(world.profile.conn, find_case(world.profile.conn, "acme"), Status.REPLIED)
     assert back.status is Status.REPLIED
+
+
+@pytest.mark.parametrize(
+    ("body", "kind"),
+    [
+        (
+            "Hello, Thank you for contacting Orbit Ads about the personal data we store. We are "
+            "confirming that we did not locate the listed identifiers you provided in the Orbit "
+            "Ads system. Thank you, the Privacy Team",
+            classifier.NO_DATA,
+        ),
+        (
+            "Hi, Based on the specific identifiers provided, we do not process or hold any "
+            "matching personal data or profiles in our systems. Best regards, Orbit Team",
+            classifier.NO_DATA,
+        ),
+        (
+            "Hi there, In response to your request, we have already initiated the necessary "
+            "procedures to remove your personal data from Orbit's database, as provided. This "
+            "process will be completed within the next few business days. All relevant data "
+            "associated with your request will be permanently deleted from our systems.",
+            classifier.REMOVED,
+        ),
+        (
+            "Thank you for your inquiry. To review the opt-out choices Orbit makes available to "
+            "everyone, please visit Orbit's User Choice Porta l. Our Privacy Policy explains our "
+            "information practices.",
+            classifier.OPT_OUT_ONLY,
+        ),
+    ],
+)
+def test_wording_seen_in_real_replies(body, kind):
+    reading = classifier.classify("Re: your request", body)
+    assert reading.kind == kind and reading.confident
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Hello, please note the email sent on 1 December regarding your request. Regards",
+        "The query you raised with us has been marked as closed. You can log in to view it.",
+        "We did not locate the identifiers you provided, so please send a copy of your passport.",
+    ],
+)
+def test_unclear_replies_still_go_to_the_person(body):
+    reading = classifier.classify("Re: your request", body)
+    assert not (reading.confident and reading.kind in (classifier.NO_DATA, classifier.REMOVED))

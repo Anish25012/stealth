@@ -49,7 +49,7 @@ Known limits:
   the app refuses to.
 - The daily limit is checked per send, not reserved across two copies of Stealth running at once.
 
-## In progress: Needs you (branch `needs-you`, built on `multiple-emails`)
+## Built, waiting for the maintainer: Needs you (branch `needs-you`, on `multiple-emails`)
 Goal: far fewer things under Needs you, and what's left obvious. Ends as a **draft** pull request
 with a before-and-after dry run of the maintainer's own list. **Send nothing real; don't merge.**
 
@@ -69,20 +69,43 @@ The maintainer's rules for this job (22 December 2026):
 5. Bounced addresses: a replacement only from the company's own current privacy or contact
    page, with the source link recorded. Never guess.
 
-Work split (each Codex worker in its own worktree, merged into `needs-you` after checks):
-- `needs-replies` (`../stealth-needs-replies`): new reply types in `inbox/classifier.py`, the
-  `auto_settled` event, a repeated question isn't handed to the person twice.
-- `needs-links` (`../stealth-needs-links`): confirmation links that go through an email
-  service (`inbox/verify.py`): every hop HTTPS and public, final page on the company's domain,
-  one visit, only a clearly labelled confirm button pressed.
-- `needs-reach` (`../stealth-needs-reach`): email first for form-only companies
-  (`stealth/reach.py`), the source link for replacement addresses (`addresses.py`), and
-  "Unlikely to have you" for US-only people-search sites (`stealth/relevance.py`).
-- Still to do after those: separate requests from other addresses (rule 2), form filling in a
-  separate browser window (rule 4), the Needs you redesign ("Quick clicks", "Needs a decision",
-  "Optional", one-by-one mode, "Why am I seeing this?"), simpler wording ("Run cycle now"),
-  the before-and-after dry run, a Codex safety review of links and forms.
-Briefs and worker reports are in the session scratchpad, not the repo.
+Built (all merged into `needs-you`; whole suite, ruff, format and mypy pass):
+- New reply types and the `auto_settled` record (`inbox/classifier.py`, `processor.py`).
+- Confirmation links through a known email service (`inbox/verify.py`, list `RELAYS`).
+- Email first for form-only companies (`reach.py`), source links for found addresses
+  (`addresses.py`), "Unlikely to have you" (`relevance.py`).
+- Web forms (`stealth/forms/`, screens in `stealth_app/forms.py`): fill, show a picture, wait
+  for "Send it". Setting `forms` (off / show), `forms_off` per company.
+- Separate requests from the person's other addresses (`stealth/senders.py`, migration 0011,
+  "Send from this address too" on Your details; app-password mailboxes only).
+- The Needs you to-do list (`stealth_app/tasks.py`), "Check now" wording.
+- `tools/needs_dry_run.py`: before and after for a real profile, on a throwaway copy, blanked.
+
+An independent Codex safety review of links and forms found 26 points. Fixed: links (unknown
+first hops, sender proof, exact button labels, specific "done" wording, robot checks,
+timeouts); forms (page read from a separate script world, removal wording required, hidden
+sign-up fields and unseen boxes refused, nothing off the company's site once a detail is typed,
+form destination locked in the browser, pop-ups, dialogs, downloads, service workers and file
+pickers refused, robot check after sending is not a receipt, attempt recorded before sending).
+**Still open, so automatic form sending is locked off (`flow.AUTO_ALLOWED = False`):**
+1. The form window relies on the browser's own DNS: no address pinning or private-address
+   check as `verify.py` has (review finding 2).
+2. Redirect hops after a GET navigation are noticed, not prevented (finding 4); form posts
+   are covered by the browser-enforced `form-action` lock.
+3. Field values are typed into the live page before the person says yes (finding 1): the same
+   exposure as filling it in by hand, but worth a trusted preview later.
+4. Select and radio values are judged by their labels (finding 16); shared-hosting suffixes
+   are not excluded for forms as they are for links (finding 15).
+5. The link and form fixes have not had a second independent review (Codex hit its limit).
+Do not set `AUTO_ALLOWED` to True without that second review and the maintainer's say-so.
+
+Next steps, in order:
+1. Maintainer looks at the draft pull request, the screenshots and the dry-run table.
+2. Second Codex safety review of `inbox/verify.py` and `stealth/forms/*` (read-only brief in
+   this file's history: same rules as the first), then close the five points above.
+3. Only then, and only if the maintainer says so, real use: nothing real has been sent.
+4. Job 3 (Polish), below.
+Worktrees `../stealth-needs-*` and `../stealth-emails-*` are merged and can be removed.
 
 ## Next, in this order (maintainer's briefs, 22 December 2026)
 Stop only if something would send real letters, publish, cost money or can't be undone. Use

@@ -96,7 +96,7 @@ DEVICE = re.compile(
 )
 CHOICES = re.compile(
     r"\bto (review|see|view) (the |your )?opt[- ]out choices\b[^.!?]{0,100}"
-    r"\bplease visit\b[^!?]{0,80}\b(portal|page)\b"
+    r"\bplease visit\b[^!?]{0,80}\b(porta\s?l|page)\b"
 )
 STARTED = re.compile(
     r"\bwe (?:have )?already initiated the necessary procedures to remove your personal data "
@@ -104,7 +104,7 @@ STARTED = re.compile(
 )
 COMMITTED = re.compile(
     r"\bthis process will be completed within the next few business days\.\s+"
-    r"all relevant data will be permanently deleted from our systems\."
+    r"all relevant data (?:[^.!?]{0,60} )?will be permanently deleted from our systems\."
 )
 EXPECTED = re.compile(
     r"\byou (should|will) receive an? e-?mail\b[^.!?]{0,100}\.\s+"
@@ -183,8 +183,9 @@ RULES = [
     # Held nothing ---------------------------------------------------------------------------
     _r(
         NO_DATA,
-        r"\b(do|does|did)\s*(not|n't)\s+(hold|have|store|keep|process|retain)\s+(any\s+)?"
-        r"(personal\s+)?(data|information|records?|details)",
+        r"\b(do|does|did)\s*(not|n't)\s+(hold|have|store|keep|process|retain)\s+"
+        r"(or\s+(hold|have|store|keep|process|retain)\s+)?(any\s+)?(matching\s+)?"
+        r"(personal\s+)?(data|information|records?|details|profiles?)",
         negatable=False,
     ),
     _r(
@@ -221,6 +222,14 @@ RULES = [
         NO_DATA,
         r"\b(not|n't)\s+(stored|held|kept|present|listed|found)\s+(in|on|within)\s+our\s+"
         r"(database|systems?|records|files)",
+        negatable=False,
+    ),
+    _r(
+        NO_DATA,
+        r"\b(did|could|have|were)\s*(not|n't)\s+(able to\s+)?(locate|find|identify|match)\s+"
+        r"(the\s+|any\s+(of\s+the\s+)?)?(listed\s+|provided\s+)?"
+        r"(identifiers?|details|information|data)\s+(that\s+)?you\s+(provided|supplied|gave|sent)"
+        r"\s+(in|on|within)\b[^.!?]{0,80}\b(systems?|databases?|records|platform)\b",
         negatable=False,
     ),
     _r(NO_DATA, r"\bhold no\s+(personal\s+)?(data|information|records?)", negatable=False),

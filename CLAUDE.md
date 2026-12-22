@@ -153,7 +153,8 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Web forms (`stealth/forms/`, setting `forms`: off, show, auto; `forms_off` per company): the
   company's official form, in a separate browser window with a throwaway profile, with only the
   minimum details allowed. "show" waits for the person's OK on a picture of the filled form;
-  "auto" is offered only after three approvals and never switched on by Stealth. A robot check
+  "auto" (offered only after three approvals, never switched on by Stealth) is locked off in
+  code (`flow.AUTO_ALLOWED`) until a second safety review: see HANDOFF.md. A robot check
   is never touched: the person ticks it and sends. Never automatic: ID, photos, a signature,
   paying, creating an account, agreeing to marketing, ICO complaints.
 - US-only people-search forms with no scan hit are "Unlikely to have you" (`relevance.py`):

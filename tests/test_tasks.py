@@ -1,5 +1,7 @@
 """Needs you as a to-do list: what each waiting thing becomes. Made-up companies only."""
 
+import json
+
 from stealth.cases.state import Status, all_cases, transition
 from stealth.db import events
 from stealth_app import tasks
@@ -121,3 +123,24 @@ def test_the_sidebar_number_matches_the_page(client, demo):  # noqa: F811
     number = tasks.count(_tasks(demo))
     link = client.get("/").text.split('href="/needs"')[1][:400]
     assert f">{number}<" in link
+
+
+def test_only_searched_one_address_is_never_a_yes_click(demo):  # noqa: F811
+    from stealth.inbox import classifier
+
+    with demo.store.open() as profile:
+        row = profile.conn.execute(
+            "SELECT id, case_id, classification FROM message WHERE direction = 'in' "
+            "AND kind = 'reply' AND classification IS NOT NULL ORDER BY id LIMIT 1"
+        ).fetchone()
+        reading = {**json.loads(row["classification"]), "kind": classifier.SENDER_ONLY}
+        reading.update(confident=True, proven=True)
+        profile.conn.execute(
+            "UPDATE message SET classification = ? WHERE id = ?", (json.dumps(reading), row["id"])
+        )
+        profile.conn.execute("UPDATE cases SET status = 'replied' WHERE id = ?", (row["case_id"],))
+        profile.conn.commit()
+        found = [t for t in tasks.for_profile(profile) if t.key.endswith(f"-{row['case_id']}")]
+        assert [t.key.split("-")[0] for t in found] == ["sender"]
+        assert found[0].group == tasks.DECISION and not found[0].post
+        assert "only searched the address" in found[0].text

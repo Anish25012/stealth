@@ -130,6 +130,21 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             more=_case_url(case),
             why=[*why, f"The link goes to {host}. Stealth didn't open it by itself."],
         )
+    if reading and reading.kind == classifier.SENDER_ONLY and reading.confident:
+        # Never "holds nothing": they looked for one address only. With no other address in
+        # the person's details there is nothing to write from, so it is theirs to decide.
+        return Task(
+            f"sender-{case.id}",
+            name,
+            DECISION,
+            f"{name} only searched the address your letter came from. If you use other "
+            "email addresses, add them to Your details so Stealth can ask about those too.",
+            3,
+            "Add an address",
+            "/details",
+            more=_case_url(case),
+            why=why,
+        )
     if reading and reading.kind in READINGS and reading.kind != classifier.REFUSED:
         says, outcome = READINGS[reading.kind]
         allowed = {value for value, _label in views.outcomes_for(case)}

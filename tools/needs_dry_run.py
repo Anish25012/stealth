@@ -18,7 +18,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from stealth import autopilot, reach
+from stealth import addresses, autopilot, followups, reach
 from stealth.cases.state import Status, all_cases
 from stealth.core import redact
 from stealth.core.paths import remove_folder
@@ -79,6 +79,9 @@ def _compare(profile: Profile) -> tuple[list[str], int, int, int]:
     reread.reread(profile, live=True)  # on the copy: records what today's rules read
     brokers = custom.with_custom(profile, load_registry())
     email_first = {case.id for case in reach.due(profile)}
+    answers = {item.case.id for item in followups.due(profile)}
+    look_up = {case.id for case in addresses.bounced_due(profile)}
+    on = autopilot.is_on(profile.settings())
     after = {int(t.key.rsplit("-", 1)[1]): t for t in tasks.for_profile(profile) if "-" in t.key}
     cases = {case.id: case for case in all_cases(profile.conn)}
     lines = [
@@ -98,11 +101,21 @@ def _compare(profile: Profile) -> tuple[list[str], int, int, int]:
             )
             if task and task.group != tasks.OPTIONAL:
                 where += f", else {tasks.GROUPS[task.group][0]}"
+        elif case_id in answers and on:
+            now, where = "Autopilot answers them at the next daily check.", "Handled"
+        elif case_id in look_up and on:
+            now, where = (
+                "Stealth looks for a new address on their own privacy or contact page at the "
+                "next daily check, and writes only if it finds one there.",
+                "Handled, else Optional",
+            )
         elif task is None:
             now, where = HANDLED.get(case.status, f"Now: {case.status.value}."), "Handled"
         else:
             now, where = f"{task.text} ({task.time})", tasks.GROUPS[task.group][0]
-        if where.startswith("Handled") or where.startswith("Needs Autopilot"):
+        if where == "Handled, else Optional":
+            optional += 1
+        elif where.startswith("Handled") or where.startswith("Needs Autopilot"):
             pass
         elif task and task.group == tasks.OPTIONAL:
             optional += 1
