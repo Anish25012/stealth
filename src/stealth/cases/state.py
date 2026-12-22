@@ -39,7 +39,8 @@ _OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.REFUSED, S.NEED
 TRANSITIONS: dict[Status, set[Status]] = {
     S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
     S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED},
-    S.AWAITING_FORM: {S.SENT, S.SKIPPED},
+    # QUEUED: Stealth found a privacy address on their site, so the letter goes by email.
+    S.AWAITING_FORM: {S.SENT, S.SKIPPED, S.QUEUED},
     S.SENT: {S.REPLIED, S.BOUNCED, S.COMPLAINT_SENT} | _OUTCOMES,
     # Back to SENT when a vague reply is chased: the original deadline still stands.
     S.REPLIED: {S.SENT, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
@@ -65,7 +66,8 @@ _DATE_COLUMNS = (
     "last_request_on",
     "next_action_on",
 )
-_ALLOWED_UPDATES = {*_DATE_COLUMNS, "round", "contact"}
+# "method": a form-only company Stealth found a privacy address for is written to by email.
+_ALLOWED_UPDATES = {*_DATE_COLUMNS, "round", "contact", "method"}
 
 
 @dataclass

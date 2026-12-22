@@ -12,7 +12,7 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
-from stealth import addresses, autopilot, emails, followups
+from stealth import addresses, autopilot, emails, followups, reach
 from stealth.cases import engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
@@ -38,6 +38,7 @@ class CycleReport:
     email_followups_failed: list[str] = field(default_factory=list)
     email_followups_waiting: int = 0
     addresses: addresses.Report = field(default_factory=addresses.Report)
+    reach: reach.Report = field(default_factory=reach.Report)
     ico_ready: list[str] = field(default_factory=list)
     needs_you: list[str] = field(default_factory=list)
     resends: list[str] = field(default_factory=list)
@@ -173,6 +174,7 @@ def run_cycle(
         report.followups, report.followups_failed = followups.send_due(profile, transport, sleep)
         if lookups is not None:
             report.addresses = addresses.run(profile, brokers, lookups)
+            report.reach = reach.run(profile, brokers, lookups)
     report.email_followups, report.email_followups_failed, report.email_followups_waiting = (
         emails.send_queued(profile, transport, sleep)
     )
@@ -213,6 +215,7 @@ def _autopilot_batch(profile: Profile, brokers: dict[str, Broker]) -> list[Case]
 
 @dataclass
 class CyclePreview:
+    would_look_up: list[str] = field(default_factory=list)
     complaints: list[Path] = field(default_factory=list)
     complaints_waiting: list[str] = field(default_factory=list)
     send: engine.SendReport = field(default_factory=engine.SendReport)
@@ -223,6 +226,7 @@ def preview_cycle(profile: Profile, brokers: dict[str, Broker]) -> CyclePreview:
     jurisdiction = jurisdiction_of(profile)
     person, account = profile.person(), profile.mail_account()
     preview = CyclePreview(send=engine.preview_requests(profile, brokers))
+    preview.would_look_up = [case.broker_name for case in reach.due(profile)]
     assert account
     due = complaints_awaiting_approval(profile)
     if not profile.settings().auto_complaints:
