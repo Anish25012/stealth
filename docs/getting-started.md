@@ -145,8 +145,9 @@ needs you.
 - **Phone view** (in Settings) lets you look at Stealth from a phone on the same Wi-Fi for 30
   minutes, read-only. The phone's browser warns about the certificate once; that's expected.
 - **Updates.** Stealth checks GitHub when it starts and once a day. When a new version is out, it
-  asks before downloading it, checks it's genuine and opens the installer: your records are kept.
-  The list of companies updates by itself, and only if it's signed by the project.
+  asks before downloading the installer, checks it's genuine and opens it: your records are kept.
+  The list of companies updates by itself, and only if it's signed by the project. You can turn
+  these checks off in **Settings** › **Updates**.
 - **More than one person** can be set up on one computer, each kept separately: **Settings** ›
   **People**.
 

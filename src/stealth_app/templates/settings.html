@@ -261,8 +261,9 @@
       <h2 id="updates-h">Updates</h2>
       <p class="muted">When it starts, and once a day, Stealth asks GitHub whether there's a newer
       version, and downloads newer lists of company addresses. Nothing about you is sent. A new list
-      is only used if it's signed by the Stealth project, and a new version is only installed if you
-      say so.</p>
+      is only used if it's signed by the Stealth project. A new version's installer is only
+      downloaded if you say so. With the switch off, Stealth contacts GitHub only when you ask it to,
+      with Check now or Install.</p>
     </div>
   </div>
   {% if new_app and can_install %}
@@ -286,7 +287,7 @@
   <form method="post" action="/settings/updates">
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
-      <label for="f-check_updates">Check for updates when Stealth starts, and every day</label>
+      <label for="f-check_updates">Check for new versions and company lists when Stealth starts, and every day</label>
       <input type="checkbox" class="switch" role="switch" id="f-check_updates" name="check_updates" value="yes"{% if updates.enabled %} checked{% endif %}>
     </div>
     <div class="button-row"><button class="button secondary" type="submit">Save</button></div>

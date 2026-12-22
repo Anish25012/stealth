@@ -67,10 +67,9 @@ fails, don't run the file, and please [open an issue](https://github.com/Anish25
 
 ## Updating
 
-Stealth checks GitHub for a new version when it starts and once a day (you can turn this off in
-**Settings** › **Updates**). When there is one, it asks **"Install now?"**, with a notice by the
-clock if its window is closed. Nothing is downloaded unless you say yes. **Not now** asks again
-next time Stealth starts.
+Stealth checks GitHub for a new version when it starts and once a day, without asking each time.
+When there is one, it asks **"Install now?"**, with a notice by the clock if its window is closed.
+The installer is only downloaded if you say yes. **Not now** asks again next time Stealth starts.
 
 If you choose **Install now**, Stealth:
 
@@ -87,9 +86,12 @@ the new version from the Releases page and install it over the old one.
 
 This works from version 0.3.5. Update older versions by hand, once.
 
-The list of companies is different: it updates by itself, and only if it's signed with the
-project's key. A list that has been tampered with, or an older one, is ignored. See
+The list of companies is different: it updates by itself in the same check, and only if it's
+signed with the project's broker-list key. A list that has been tampered with, or an older one, is ignored. See
 [Fixing the broker list](../README.md#fixing-the-broker-list).
+
+To turn the automatic checks off, switch off **Settings** › **Updates** › **Check for new versions
+and company lists**. Stealth then contacts GitHub only when you ask it to, with **Check now** or **Install** there.
 
 ## Uninstalling
 
@@ -101,8 +103,8 @@ Credential Manager under "stealth-privacy" until you delete it there, or revoke 
 ## For maintainers: making a release
 
 1. Set `__version__` in `src/stealth/__init__.py` and `version` in `pyproject.toml` to the new
-   version, and commit.
-2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
+   version, write the release's notes in `packaging/release-notes.md`, and commit.
+2. Tag it with that version and push the tag, for example `git tag v0.3.5 && git push origin v0.3.5`.
 3. CI builds and tests on every platform as usual. The release job then checks the tag matches
    the version, writes `SHA256SUMS`, signs it with the update key, records build provenance, and
    creates a **draft** release with every file attached.

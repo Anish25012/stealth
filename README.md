@@ -66,8 +66,9 @@ Mac. Windows is the supported platform.
 - An exposure score out of 100, with its formula on screen
 - Broker-list updates that install only when signed with the project's ed25519 key, and can't be
   rolled back to an older list
-- Updates from inside the app: it checks GitHub when it starts and once a day, asks before
-  downloading, and only opens an installer that matches checksums signed with the project's key
+- Updates from inside the app, on Windows: it checks GitHub for a new version when it starts and
+  once a day, asks before downloading an installer, and only opens one that matches checksums
+  signed with the project's update key. The automatic checks can be turned off in Settings
 - A link on each company's page to report an address that bounced, as a prefilled GitHub issue
 - A read-only phone view over your home Wi-Fi, for 30 minutes at a time
 - Works alongside antivirus that inspects HTTPS, such as Norton, by trusting Windows' own
