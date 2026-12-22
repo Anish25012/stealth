@@ -299,6 +299,7 @@ class Scheduler:
                         sleep=self.workspace.sleep,
                         hold_for_approval=True,
                         make_window=self.workspace.form_window,
+                        mail_for=self.workspace.mail_for,
                         lookups=addresses.Lookups(
                             fetch=self.workspace.fetch, blocklist=self.workspace.blocklist()
                         ),

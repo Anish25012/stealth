@@ -50,7 +50,7 @@ def test_filters(client: TestClient, demo: DemoWorkspace) -> None:
     done = client.get("/cases?group=done").text
     assert "<h1>Done</h1>" in done and "Prompt Data Ltd" in done and "Find-a-Neighbour" in done
     page = client.get("/cases").text
-    assert "<h1>Requests</h1>" in page and "Showing 9 of 9 requests" in page
+    assert "<h1>Requests</h1>" in page and "Showing 10 of 10 requests" in page
     assert ' style="' not in page and "<script>" not in page
     assert (
         client.get("/cases?show=bad&sort=bad").text.split("<tbody>")[1].split("</tbody>")[0]
@@ -65,10 +65,10 @@ def test_filters(client: TestClient, demo: DemoWorkspace) -> None:
             ids.extend(item.row.case.id for item in selected)
         rows = views.rows(profile)
         expected = {r.case.id for r in rows if r.case.status != Status.SKIPPED}
-        assert set(ids) == expected and counts[""] == 9
+        assert set(ids) == expected and counts[""] == 10
         # "Needs you" is the Needs you page's own list, so its count matches the sidebar's.
         # A refusal is on it and under Failed as well.
-        assert counts["needs"] == views.nav_counts(views.grouped(rows))["/needs"] == 6
+        assert counts["needs"] == views.nav_counts(views.grouped(rows))["/needs"] == 7
         refused = next(r.case.id for r in rows if r.case.status == Status.REFUSED)
         assert ids.count(refused) == 2
     assert 'Needs you <span class="count">6</span>' in page
@@ -131,7 +131,7 @@ def test_directory(client: TestClient, demo: DemoWorkspace) -> None:
     entries = page.split("<tbody>")[1].split("</tbody>")[0].split("<tr>")[1:]
     with demo.store.open() as profile:
         brokers = views.brokers(profile)
-        assert len(entries) == len(brokers) == 9
+        assert len(entries) == len(brokers) == 10
         for html, broker in zip(entries, brokers, strict=True):
             assert broker.row.case.broker_name in html and broker.kind in html
             assert broker.risk.level in html and broker.record.label in html

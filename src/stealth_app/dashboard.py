@@ -750,6 +750,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 sleep=state.workspace.sleep,
                 hold_for_approval=True,
                 make_window=state.workspace.form_window,
+                mail_for=state.workspace.mail_for,
                 lookups=addresses.Lookups(
                     fetch=state.workspace.fetch, blocklist=state.workspace.blocklist()
                 ),
@@ -975,6 +976,11 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
         lines.append(
             f"Autopilot couldn't safely find an address for: {_names(report.addresses.held)}. "
             "They're under Needs you, with the reason."
+        )
+    if report.extra_mailboxes_failed:
+        lines.append(
+            "Stealth couldn't open the mailbox of one of your other addresses, so nothing was "
+            "sent from it. Reconnect it under Your details."
         )
     if report.complaints_waiting:
         lines.append(

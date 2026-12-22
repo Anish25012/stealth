@@ -1,0 +1,9 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field, field, icon %}
+{% block toolbar_start %}<a class="back" href="/details">{{ icon("arrow-left", "s") }} Your details</a>{% endblock %}
+{% block main %}
+<h1>Send from this address too</h1>
+<p>Some companies only act on a request sent from the address it's about. Connect this mailbox and Stealth can write to them from it, and read their replies. Stealth sends from it only for that.</p>
+<p>Connecting this mailbox gives Autopilot permission to send those requests automatically when it's on.</p>
+{% include "_mailbox_form.html" %}
+{% endblock %}

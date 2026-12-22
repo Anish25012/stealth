@@ -86,7 +86,7 @@ def _on(day: date | None) -> str:
 # What each status means, with {deadline} and {next} filled in from the case's dates.
 EXPLAIN: dict[Status, str] = {
     Status.DRAFT: "Stealth has written this letter. It won't be sent until you approve it.",
-    Status.QUEUED: "Approved. It goes out at the next daily check, within your daily sending limit.",
+    Status.QUEUED: "Approved. It goes out at the next daily check, within your daily limit.",
     Status.AWAITING_FORM: (
         "This company only accepts requests through its own web form. Fill it in, then tell "
         "Stealth."

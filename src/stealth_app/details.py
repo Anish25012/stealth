@@ -9,12 +9,15 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
-from stealth import emails
+from stealth import emails, senders
 from stealth.cases.engine import jurisdiction_of, sent_today
-from stealth.core.errors import ProfileError
+from stealth.core.errors import ProfileError, StealthError
+from stealth.mail import providers
+from stealth.mail.smtp_imap import check_connection
 from stealth.profiles import details as person_details
 from stealth.profiles.models import Person
 from stealth.profiles.store import Profile
+from stealth_app import setup_wizard
 from stealth_app.dashboard import (
     State,
     changing,
@@ -204,12 +207,63 @@ def install(app: FastAPI, state: State) -> None:
                 kinds=KINDS,
                 lists={key: _values(person, key) for key in KINDS},
                 statuses=statuses,
+                connected={a.address.lower() for a in senders.connected(profile)},
+                supported={a for a in person.emails if providers.detect(a).kind == "password"},
                 mailbox=account.address if account else "",
                 note=NOTES.get(note),
                 missing_cases=len(waiting),
                 missing_addresses=sorted({a for item in waiting for a in item.addresses}),
                 queued=len(emails.queued(profile)),
                 unsure=emails.unsure(profile),
+            )
+
+    @app.get("/details/sender")
+    def choose_sender() -> Response:
+        return _back()
+
+    @app.post("/details/sender")
+    async def sender(request: Request) -> Response:
+        form = await read_form(request)
+        address = first(form, "address")
+        with changing(state) as profile:
+            if state.workspace.demo:
+                raise ProfileError("Leave the demo to connect a mailbox.")
+            if first(form, "action") == "disconnect":
+                senders.disconnect(profile, address)
+                return _back()
+            senders.check_address(profile, address)
+            found = providers.detect(address)
+            assert found.provider
+            errors: dict[str, str] = {}
+            if "password" in form:
+                account, password = setup_wizard._account_from(
+                    setup_wizard._flat(form), own=True, errors=errors
+                )
+                if account:
+                    try:
+                        check_connection(account, password)
+                    except StealthError:
+                        errors["password"] = (
+                            "Stealth couldn't connect. Check the app password and try again."  # noqa: S105
+                        )
+                    else:
+                        senders.connect(profile, account, password)
+                        return _back()
+                if not errors.get("password"):
+                    errors["password"] = "Check the address and try again."  # noqa: S105
+            return render(
+                request,
+                "details_sender.html",
+                profile=profile,
+                title="Send from this address too",
+                base="/details/sender",
+                found=found,
+                instructions=providers.steps(found.provider.key),
+                values={"address": address},
+                errors=errors,
+                steps=False,
+                changing_address=False,
+                google=False,
             )
 
     @app.post("/details/name")

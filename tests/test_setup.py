@@ -545,3 +545,37 @@ def test_setup_keeps_one_spelling_of_an_address(client):
     assert done.status_code == 303
     person = client.app.state.setup_drafts["current"].person
     assert person.emails == ["Sam@Example.test", "other@example.test"]
+
+
+def test_extra_sender(client, store, mail, monkeypatch):
+    from stealth import senders
+    from stealth.core.errors import StealthError
+    from stealth_app import details
+
+    through_details(client)
+    finished(client, mail)
+    address = "sample@icloud.com"
+    post(client, "/details/add", kind="email", value=address)
+    url = "/details/sender"
+    assert client.post(url, data={"address": address}).status_code == 403
+    page = post(client, url, address=address)
+    assert address not in str(page.url)
+    assert "App-Specific Passwords" in page.text
+
+    def check(account, secret):
+        with store.open() as profile:
+            assert not senders.connected(profile)
+        if secret != PASSWORD:
+            raise StealthError(secret)
+
+    monkeypatch.setattr(details, "check_connection", check)
+    fields = {"address": address, "provider": "icloud"}
+    result = post(client, url, **fields, password="synthetic-wrong")
+    assert "synthetic-wrong" not in result.text and "couldn" in result.text
+    result = post(client, url, **fields, password=PASSWORD)
+    assert result.headers["location"] == "/details"
+    assert "Connected: Stealth can send from this address" in client.get("/details").text
+    post(client, url, address=address, action="disconnect")
+    with store.open() as profile:
+        assert not senders.connected(profile)
+        assert profile.secrets.get(senders.secret_name(profile, address)) is None

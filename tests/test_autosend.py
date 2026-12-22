@@ -342,9 +342,9 @@ def test_on_autopilot_an_unsafe_company_waits_under_needs_you(client, demo):  # 
     assert letters_to(demo, "privacy@scam-shop.test") == []
     assert letters_to(demo, "hello@chattybox.test") == []
     needs = client.get("/needs").text
-    assert "Companies to check" in needs
-    assert 'data-held="custom-scam-shop-test"' in needs
-    assert 'data-held="custom-chattybox-test"' in needs
+    assert "Needs a decision" in needs
+    assert 'href="/companies/add/custom-scam-shop-test"' in needs
+    assert 'href="/companies/add/custom-chattybox-test"' in needs
     assert "scam and phishing sites" in needs
     assert "Not sent automatically." in client.get("/companies/add/custom-chattybox-test").text
     assert 'data-autopilot="custom-scam-shop-test"' not in client.get("/sent-automatically").text

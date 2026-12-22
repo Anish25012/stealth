@@ -178,9 +178,14 @@ def _on(host: str, domains: Iterable[str]) -> bool:
     return False
 
 
-def safe_url(url: str, domains: set[str]) -> bool:
+def safe_url(url: str, domains: set[str], *, reserved: bool = False) -> bool:
+    """Whether `url` is a plain HTTPS address on one of `domains`.
+
+    `reserved` lets through names that can never be real websites (`.example`, `.test`), for
+    callers that only compare names and reach the network some other way.
+    """
     try:
-        return _on(_host(url), domains)
+        return _on(_host(url, reserved=reserved), domains)
     except (ValueError, _Stop):
         return False
 
@@ -403,7 +408,7 @@ def _join(url: str, target: str) -> str:
     return urljoin(url, target)
 
 
-def _host(url: str) -> str:
+def _host(url: str, *, reserved: bool = False) -> str:
     parts = urlsplit(url)
     host = parts.hostname or ""
     if parts.scheme != "https":
@@ -418,7 +423,7 @@ def _host(url: str) -> str:
         not re.fullmatch(
             r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})", host
         )
-        or host.split(".")[-1] in _NO_SITE
+        or (not reserved and host.split(".")[-1] in _NO_SITE)
         or _BAD_URL.search(url)
         or not parts.netloc.isascii()
     ):

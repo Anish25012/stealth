@@ -63,7 +63,11 @@ def allowed(url: str, domains: Iterable[str], demo_origin: str | None = None) ->
         return bool(
             re.fullmatch(r"(?:[a-z0-9-]+\.)+[a-z]{2,}", host)
             and not host.endswith((".localhost", ".local", ".internal"))
-            and safe_url(url, {d.lower().rstrip(".") for d in domains if "." in d.strip(".")})
+            and safe_url(
+                url,
+                {d.lower().rstrip(".") for d in domains if "." in d.strip(".")},
+                reserved=True,
+            )
         )
     except ValueError:
         return False

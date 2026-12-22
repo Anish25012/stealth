@@ -13,17 +13,18 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
-from stealth import addresses, autopilot, emails, followups, reach, relevance
+from stealth import addresses, autopilot, emails, followups, reach, relevance, senders
 from stealth.cases import engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
 from stealth.core import clock
-from stealth.core.errors import MailSendError
+from stealth.core.errors import MailSendError, StealthError
 from stealth.custom import store as custom
 from stealth.forms import flow
 from stealth.forms.window import FormWindow
 from stealth.inbox.processor import InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
+from stealth.profiles.models import MailAccount
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -42,6 +43,7 @@ class CycleReport:
     email_followups: list[str] = field(default_factory=list)
     email_followups_failed: list[str] = field(default_factory=list)
     email_followups_waiting: int = 0
+    extra_mailboxes_failed: int = 0  # other addresses' mailboxes that couldn't be opened
     addresses: addresses.Report = field(default_factory=addresses.Report)
     reach: reach.Report = field(default_factory=reach.Report)
     ico_ready: list[str] = field(default_factory=list)
@@ -156,6 +158,56 @@ def _send_complaints(
             autopilot.record(profile, sent, "complaint", reason)
 
 
+MailFor = Callable[[Profile, MailAccount], tuple[Transport, Mailbox]]
+
+
+def _extra_mail(
+    profile: Profile,
+    brokers: dict[str, Broker],
+    mail_for: MailFor,
+    sleep: Sleep,
+    report: CycleReport,
+    automatic: bool,
+) -> None:
+    accounts = senders.connected(profile)
+    if not accounts:
+        return
+    working = []
+    for account in accounts:
+        # A mailbox that can't be opened (a changed app password, say) must not stop the
+        # day's work: it is skipped, nothing is sent from it, and the person is told.
+        try:
+            _, mailbox = mail_for(profile, account)
+            inbox = process_inbox(
+                profile, mailbox, brokers, own=account.address, follow_links=automatic
+            )
+        except StealthError:
+            report.extra_mailboxes_failed += 1
+            continue
+        working.append(account.address.lower())
+        report.inbox.replies.extend(inbox.replies)
+        report.inbox.bounces.extend(inbox.bounces)
+        report.inbox.unmatched += inbox.unmatched
+        report.inbox.resolved.extend(inbox.resolved)
+        report.inbox.acknowledged.extend(inbox.acknowledged)
+        report.inbox.verified.extend(inbox.verified)
+    if not working:
+        return
+    if automatic:
+        pairs = [
+            (item.case.id, a)
+            for item in senders.wanted(profile)
+            for a in item.connected
+            if a.lower() in working
+        ]
+        if pairs:
+            senders.queue(profile, pairs, actor=autopilot.ACTOR)
+    sent, failed, waiting = senders.send_queued(profile, lambda a: mail_for(profile, a)[0], sleep)
+    report.email_followups.extend(sent)
+    report.email_followups_failed.extend(failed)
+    report.email_followups_waiting += waiting
+
+
 def run_cycle(
     profile: Profile,
     brokers: dict[str, Broker],
@@ -166,6 +218,7 @@ def run_cycle(
     hold_for_approval: bool = False,
     make_window: Callable[[], FormWindow] | None = None,
     lookups: addresses.Lookups | None = None,
+    mail_for: MailFor = senders.open_mail,
 ) -> CycleReport:
     """A live cycle. See `engine.send_requests` for what `hold_for_approval` changes.
 
@@ -176,14 +229,16 @@ def run_cycle(
     brokers = custom.with_custom(profile, brokers)
     on_autopilot = autopilot.is_on(profile.settings())
     report.inbox = process_inbox(profile, mailbox, brokers, follow_links=on_autopilot)
+    _extra_mail(profile, brokers, mail_for, sleep, report, on_autopilot)
     if on_autopilot:
         report.followups, report.followups_failed = followups.send_due(profile, transport, sleep)
         if lookups is not None:
             report.addresses = addresses.run(profile, brokers, lookups)
             report.reach = reach.run(profile, brokers, lookups)
-    report.email_followups, report.email_followups_failed, report.email_followups_waiting = (
-        emails.send_queued(profile, transport, sleep)
-    )
+    sent_extra, failed, waiting = emails.send_queued(profile, transport, sleep)
+    report.email_followups.extend(sent_extra)
+    report.email_followups_failed.extend(failed)
+    report.email_followups_waiting += waiting
     _update_states(profile, brokers, report, hold=hold_for_approval)
     _send_complaints(profile, transport, sleep, report)
     approved = _autopilot_batch(profile, brokers) if hold_for_approval else []

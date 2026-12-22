@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlsplit
 
-from stealth import relevance
+from stealth import autopilot, relevance, senders
 from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
@@ -359,8 +359,36 @@ def build(
         if profile.settings().forms != "off"
         else set()
     )
+    handled = set()
+    for item in senders.wanted(profile):
+        case = item.case
+        if item.missing:
+            action = (
+                "your other address, connect that mailbox so Stealth can write from it."
+                if len(item.missing) == 1
+                else "your other addresses, connect those mailboxes so Stealth can write from them."
+            )
+            found.append(
+                Task(
+                    f"sender-{case.id}",
+                    case.broker_name,
+                    DECISION,
+                    f"{case.broker_name} only searched the address your letter came from. To cover "
+                    + action,
+                    5,
+                    "Connect it",
+                    "/details",
+                    why=[classifier.LABELS[classifier.SENDER_ONLY] + "."],
+                )
+            )
+        if item.missing or autopilot.is_on(profile.settings()):
+            handled.add(case.id)
     for key in ("you", "problem"):
-        found += [_for_row(profile, row, unlikely, waiting) for row in groups[key]]
+        found += [
+            _for_row(profile, row, unlikely, waiting)
+            for row in groups[key]
+            if row.case.id not in handled
+        ]
     order = list(GROUPS)
     return sorted(found, key=lambda t: (order.index(t.group), t.minutes, t.company.lower()))
 

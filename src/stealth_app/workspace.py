@@ -17,6 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from stealth import senders
 from stealth.breaches.hibp import HibpProvider
 from stealth.breaches.provider import Breach, BreachProvider, FakeProvider
 from stealth.core import clock
@@ -37,6 +38,7 @@ from stealth.mail.gmail_api import GmailApiMailbox
 from stealth.mail.smtp_imap import ImapMailbox, SmtpTransport
 from stealth.oldaccounts.demo import demo_messages
 from stealth.oldaccounts.gmail import FixedSignups, GmailSignups, SignupSource
+from stealth.profiles.models import MailAccount
 from stealth.profiles.store import Profile, ProfileStore
 from stealth.registry.loader import Broker, load_registry
 from stealth.scan.assisted import SearchWindow
@@ -81,6 +83,8 @@ class Workspace(Protocol):
     def forget_brokers(self) -> None:
         """Load the broker list again next time: a newer one was downloaded."""
 
+    def mail_for(self, profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]: ...
+
     def mail(self, profile: Profile) -> tuple[Transport, Mailbox]: ...
 
     def sleep(self, seconds: float) -> None: ...
@@ -122,6 +126,9 @@ class RealWorkspace:
 
     def mail(self, profile: Profile) -> tuple[Transport, Mailbox]:
         return open_mail(profile)
+
+    def mail_for(self, profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]:
+        return senders.open_mail(profile, account)
 
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
@@ -211,6 +218,9 @@ class DemoWorkspace:
         account = profile.mail_account()
         assert account is not None
         return SmtpTransport(account, self._password), ImapMailbox(account, self._password)
+
+    def mail_for(self, profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]:
+        return self.mail(profile)
 
     def sleep(self, seconds: float) -> None:
         pass  # nothing real is being sent, so there's no mailbox to protect
