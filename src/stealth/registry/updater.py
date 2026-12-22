@@ -1,9 +1,9 @@
 """Newer broker lists, downloaded and checked before use.
 
-The project publishes `brokers.json` and its signature as assets of the `broker-list` release on
+The project publishes the list and its signature as assets of the `broker-list` release on
 GitHub. A download replaces the list built into the app only if:
 
-- its ed25519 signature matches the key built into the app (see `signing.py`);
+- its ed25519 signature matches the broker-list key built into the app (see `signing.py`);
 - it passes the same schema check as the built-in list;
 - its version is higher than the built-in list and every list this computer has accepted before,
   so an old (genuinely signed) list can't be replayed to bring back dead addresses.
@@ -27,7 +27,9 @@ from stealth.core.errors import RegistryError, StealthError
 from stealth.registry import signing
 
 REPO = "Anish25012/stealth"
-LIST_URL = f"https://github.com/{REPO}/releases/download/broker-list/brokers.json"
+# "-2": signed with the second broker-list key. `brokers.json` beside it is the last list signed
+# with the first key, left as it was for copies of Stealth up to 0.3.4, which trust only that key.
+LIST_URL = f"https://github.com/{REPO}/releases/download/broker-list/brokers-2.json"
 SIGNATURE_URL = LIST_URL + ".sig"
 MAX_BYTES = 8 * 1024 * 1024
 TIMEOUT = 20
@@ -76,7 +78,7 @@ def read_signed(data: bytes, signature: bytes, origin: str) -> dict[str, Any]:
     """Parse and validate a list, refusing it unless the signature is good."""
     from stealth.registry.loader import validate  # the loader imports this module
 
-    if not signing.verify(data, signature):
+    if not signing.verify(data, signature, signing.BROKER_LIST_PUBLIC_KEY):
         raise RegistryError(f"The broker list from {origin} isn't signed by the Stealth project.")
     try:
         document: dict[str, Any] = json.loads(data.decode("utf-8"))

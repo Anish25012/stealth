@@ -75,7 +75,7 @@ next time Stealth starts.
 If you choose **Install now**, Stealth:
 
 1. downloads the installer from this project's GitHub releases, and nowhere else;
-2. checks that `SHA256SUMS` is signed with the project's key, and that the installer matches it.
+2. checks that `SHA256SUMS` is signed with the project's update key, and that the installer matches it.
    If either check fails, it deletes the download and installs nothing. Don't install that version
    by hand either;
 3. opens the installer's normal window for you to follow. The installer closes Stealth, updates it
@@ -104,8 +104,34 @@ Credential Manager under "stealth-privacy" until you delete it there, or revoke 
    version, and commit.
 2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
 3. CI builds and tests on every platform as usual. The release job then checks the tag matches
-   the version, writes `SHA256SUMS`, signs it with the broker list's key (the `BROKER_LIST_KEY`
-   secret), records build provenance, and creates a **draft** release
-   with every file attached.
+   the version, writes `SHA256SUMS`, signs it with the update key, records build provenance, and
+   creates a **draft** release with every file attached.
 4. Read the draft on GitHub, install the Windows build on a real PC, then publish it. Apps only
    see published releases, never drafts or prereleases.
+   Check the draft has `SHA256SUMS.sig`: without it, no copy of Stealth will install that version.
+
+### Signing keys
+
+There are two, and each signs one thing. The app carries their public halves
+(`src/stealth/registry/signing.py`).
+
+| Key | Signs | Secret | GitHub environment | Used by |
+|---|---|---|---|---|
+| Update key | each release's `SHA256SUMS` | `UPDATE_SIGNING_KEY` | `release-signing` (`v*` tags and `main`) | the release job in `ci.yml` |
+| Broker-list key | the company list | `BROKER_LIST_SIGNING_KEY` | `broker-list` (`main` only) | `broker-list.yml` |
+
+- The private halves exist only as those secrets. There's no other copy, and GitHub never shows
+  them again.
+- The jobs that use them install only pinned packages with known hashes
+  (`tools/sign-requirements.txt` and `tools/sign-list-requirements.txt`).
+- **Test signing** (Actions › Test signing › Run workflow) signs with both and checks the results
+  against the app's public keys, publishing nothing. Run it after changing a key, a signing tool
+  or those package lists.
+- To replace a key: make a new ed25519 key, set the secret, put the new public key in
+  `signing.py` and release. Copies already installed only trust the key they shipped with, so
+  they need that release installed by hand (update key), or get no newer company list until they
+  update (broker-list key).
+
+Copies up to 0.3.4 trust an older broker-list key, now retired. `brokers.json` on the
+`broker-list` release is the last list signed with it and stays as it is for them. From 0.3.5 the
+app reads `brokers-2.json`.

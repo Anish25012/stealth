@@ -27,7 +27,7 @@ def _key_pair():
 def key(monkeypatch):
     """A throwaway signing key, trusted in place of the project's real one."""
     private, public = _key_pair()
-    monkeypatch.setattr(signing, "PUBLIC_KEY", public)
+    monkeypatch.setattr(signing, "BROKER_LIST_PUBLIC_KEY", public)
     return private
 
 
@@ -61,16 +61,38 @@ PACKAGED = loader.packaged_document()["version"]
 # Signatures -------------------------------------------------------------------------------
 
 
-def test_the_real_public_key_is_a_valid_ed25519_key():
-    assert len(base64.b64decode(signing.PUBLIC_KEY)) == 32
-    assert not signing.verify(b"anything", base64.b64encode(b"x" * 64))
+@pytest.mark.parametrize("public", [signing.BROKER_LIST_PUBLIC_KEY, signing.UPDATE_PUBLIC_KEY])
+def test_the_real_public_keys_are_valid_ed25519_keys(public):
+    assert len(base64.b64decode(public)) == 32
+    assert not signing.verify(b"anything", base64.b64encode(b"x" * 64), public)
+
+
+def test_each_job_has_its_own_key_and_the_first_one_is_retired():
+    first = "G3TN2ObQ7+zhvp/0KBQls5yv3qWhUd8HAM2pqrmrCuI="  # signed lists for 0.3.4 and earlier
+    keys = {signing.BROKER_LIST_PUBLIC_KEY, signing.UPDATE_PUBLIC_KEY}
+    assert len(keys) == 2
+    assert first not in keys
+
+
+def test_a_list_signed_with_the_update_key_is_refused(key, tmp_path, monkeypatch):
+    update_private, update_public = _key_pair()
+    monkeypatch.setattr(signing, "UPDATE_PUBLIC_KEY", update_public)
+    data, sig = _published(PACKAGED + 1, update_private)
+    with pytest.raises(RegistryError, match="isn't signed"):
+        updater.update(PACKAGED, _fetcher(data, sig), tmp_path)
+
+
+def test_the_app_asks_for_the_list_signed_with_the_current_key():
+    assert updater.LIST_URL.endswith("/broker-list/brokers-2.json")
+    assert updater.SIGNATURE_URL.endswith("/broker-list/brokers-2.json.sig")
 
 
 def test_a_signature_only_matches_the_exact_bytes(key):
     sig = signing.sign(b"broker list", key)
-    assert signing.verify(b"broker list", sig)
-    assert not signing.verify(b"broker list ", sig)
-    assert not signing.verify(b"broker list", "not base64!")
+    public = signing.BROKER_LIST_PUBLIC_KEY
+    assert signing.verify(b"broker list", sig, public)
+    assert not signing.verify(b"broker list ", sig, public)
+    assert not signing.verify(b"broker list", "not base64!", public)
 
 
 def test_a_list_signed_by_someone_else_is_refused(key, tmp_path):
@@ -127,12 +149,12 @@ def test_the_sign_tool_refuses_a_key_that_doesnt_match_the_app(tmp_path, monkeyp
     import sys
 
     private, _ = _key_pair()  # not the trusted key
-    monkeypatch.setenv("BROKER_LIST_KEY", private)
+    monkeypatch.setenv("BROKER_LIST_SIGNING_KEY", private)
     monkeypatch.setattr(sys, "argv", ["sign_broker_list.py", str(tmp_path)])
     with pytest.raises(SystemExit) as exit_:
         runpy.run_path("tools/sign_broker_list.py", run_name="__main__")
     assert exit_.value.code == 1
-    assert not (tmp_path / "brokers.json.sig").exists()
+    assert not (tmp_path / "brokers-2.json.sig").exists()
 
 
 # App updates ------------------------------------------------------------------------------
@@ -253,6 +275,20 @@ def test_without_a_checker_the_scheduler_never_goes_online(store):
     assert scheduler.check_updates is None
 
 
+def test_the_sign_tool_writes_what_the_app_downloads(key, tmp_path, monkeypatch):
+    import runpy
+    import sys
+
+    monkeypatch.setenv("BROKER_LIST_SIGNING_KEY", key)
+    monkeypatch.setattr(sys, "argv", ["sign_broker_list.py", str(tmp_path)])
+    with pytest.raises(SystemExit) as exit_:
+        runpy.run_path("tools/sign_broker_list.py", run_name="__main__")
+    assert exit_.value.code == 0
+    data = (tmp_path / "brokers-2.json").read_bytes()
+    signature = (tmp_path / "brokers-2.json.sig").read_bytes()
+    assert updater.read_signed(data, signature, "the tool")["version"] == PACKAGED
+
+
 def test_signing_ignores_a_byte_order_mark_from_powershell(key):
     sig = signing.sign(b"list", "﻿" + key + "\r\n")
-    assert signing.verify(b"list", sig)
+    assert signing.verify(b"list", sig, signing.BROKER_LIST_PUBLIC_KEY)

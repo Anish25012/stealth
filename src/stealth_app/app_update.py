@@ -4,8 +4,8 @@
 the person has chosen "Install now":
 
 1. download the release's `SHA256SUMS` and its signature, and the Windows installer, from GitHub;
-2. check the signature against the project's key built into the app (`registry/signing.py`), then
-   check the installer against its line in `SHA256SUMS`;
+2. check the signature against the project's update key built into the app
+   (`registry/signing.py`), then check the installer against its line in `SHA256SUMS`;
 3. lock the installer's file, check it again, and open it. The lock stays until the installer has
    closed, so the file that runs is the file that was checked.
 
@@ -13,9 +13,8 @@ The installer isn't code-signed, so these checks are what stands between a swapp
 computer. If any of them fails, the download is deleted and nothing runs. The installer opens as
 a normal window that the person clicks through: Stealth never passes it a "silent" option.
 
-`SHA256SUMS` is signed with the same key as the broker list. Neither can pass for the other: a
-broker list is JSON, and every line of a `SHA256SUMS` must be a checksum and a file name. The
-version is part of the installer's name, so an older signed `SHA256SUMS` is no use either.
+`SHA256SUMS` is signed with a key that signs nothing else: the broker list has its own. The
+version is part of the installer's name, so an older signed `SHA256SUMS` is no use.
 """
 
 from __future__ import annotations
@@ -212,7 +211,7 @@ def parse_sums(data: bytes) -> dict[str, str]:
 
 def expected_checksum(version: str, sums: bytes, signature: bytes) -> str:
     """The installer's checksum, from a list that's signed by the project."""
-    if not signing.verify(sums, signature):
+    if not signing.verify(sums, signature, signing.UPDATE_PUBLIC_KEY):
         raise UnsafeUpdate("The release's checksums aren't signed by the Stealth project.")
     checksum = parse_sums(sums).get(installer_name(version))
     if checksum is None:

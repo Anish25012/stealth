@@ -1,4 +1,4 @@
-"""Sign a release's SHA256SUMS. Runs in CI with the broker list's key in BROKER_LIST_KEY.
+"""Sign a release's SHA256SUMS. Runs in CI with the update key in UPDATE_SIGNING_KEY.
 
     python tools/sign_checksums.py ARTIFACTS_DIR
 
@@ -23,9 +23,9 @@ from stealth_app import app_update
 
 
 def main() -> int:
-    key = os.environ.get("BROKER_LIST_KEY", "")
+    key = os.environ.get("UPDATE_SIGNING_KEY", "")
     if not key:
-        print("BROKER_LIST_KEY isn't set.", file=sys.stderr)
+        print("UPDATE_SIGNING_KEY isn't set.", file=sys.stderr)
         return 2
     folder = Path(sys.argv[1])
     sums = (folder / app_update.SUMS).read_bytes()
