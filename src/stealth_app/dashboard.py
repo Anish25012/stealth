@@ -7,6 +7,7 @@ a batch of sends) runs as a background job with a progress page that refreshes i
 
 from __future__ import annotations
 
+import os
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, autostart, monthly, updates, views
+from stealth_app import app_update, appearance, autostart, insights, monthly, updates, views
 from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
 
 CSRF_FIELD = "csrf"
@@ -103,6 +104,8 @@ def render(
         # Only then does the page's script ask for the "Install now?" sheet.
         ask_for_update=state.updates_pending() or offered_update(state) is not None,
         version=__version__,
+        theme=appearance.theme(),
+        design=os.environ.get("STEALTH_DESIGN", "a"),
         path=request.url.path,
         jurisdiction=jurisdiction,
         **context,
@@ -257,9 +260,15 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             raise_due_alerts(state, profile)
             rows = views.rows(profile)
             groups = views.grouped(rows)
+            today = views.today_for(profile)
+            points = insights.progress(profile, today)
             return render(
                 request,
                 "overview.html",
+                totals=insights.totals(profile, today),
+                points=points,
+                chart=insights.chart(points),
+                activity=insights.recent(profile, 6),
                 profile=profile,
                 title="Stealth",
                 person=profile.person(),
@@ -313,7 +322,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 case=case,
                 info=views.status_info(case, today, settings),
                 explanation=views.explain(case, today, settings),
-                timeline=views.timeline(profile, case),
+                story=views.story(profile, case),
+                journey=views.JOURNEY,
+                stage=views.stage(case),
+                record=insights.record(profile, case),
+                risk=insights.risk(broker.category if broker else None),
+                kind=views.KINDS.get(broker.category) if broker else None,
                 outcomes=views.outcomes_for(case),
                 reply=views.latest_reply(profile, case),
                 suggestion=views.suggestion(
@@ -354,6 +368,19 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 views.evidence_pack(profile, case),
                 media_type="application/zip",
                 headers={"Content-Disposition": attachment(f"stealth-{case.broker_id}.zip")},
+            )
+
+    @app.get("/activity", response_class=HTMLResponse)
+    def activity_log(request: Request) -> Response:
+        with opened(state) as profile:
+            if profile is None:
+                return not_set_up(request)
+            return render(
+                request,
+                "activity.html",
+                profile=profile,
+                title="Activity",
+                activity=insights.recent(profile, 200),
             )
 
     @app.get("/approve", response_class=HTMLResponse)
@@ -487,6 +514,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 google_available=google_oauth.client() is not None,
                 **update_context(),
             )
+
+    @app.post("/settings/theme")
+    async def choose_theme(request: Request) -> Response:
+        form = await read_form(request)
+        appearance.set_theme(first(form, "theme"))
+        # The page's script changes the colours itself and wants no page back.
+        if request.headers.get("x-requested-with") == "stealth":
+            return Response(status_code=204)
+        back = first(form, "back")
+        return redirect(back if back.startswith("/") and not back.startswith("//") else "/settings")
 
     @app.post("/settings/updates")
     async def update_setting(request: Request) -> Response:

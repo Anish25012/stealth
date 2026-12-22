@@ -33,17 +33,17 @@ from stealth_app.monthly import Monthly
 
 ICON = Path(__file__).parent / "assets" / "icon.png"
 
-INK = colors.HexColor("#15181c")
-MUTED = colors.HexColor("#5b636e")
-LINE = colors.HexColor("#e3e6ea")
-ACCENT = colors.HexColor("#0e7a70")
-PANEL = colors.HexColor("#f4f5f7")
+INK = colors.HexColor("#0b1b3a")
+MUTED = colors.HexColor("#4a5f85")
+LINE = colors.HexColor("#dde6f5")
+ACCENT = colors.HexColor("#2563eb")
+PANEL = colors.HexColor("#f3f7ff")
 TONES = {
     "good": (colors.HexColor("#e2f4e9"), colors.HexColor("#0f5f37")),
-    "waiting": (colors.HexColor("#e5edfa"), colors.HexColor("#1d4c99")),
+    "waiting": (colors.HexColor("#e3ecff"), colors.HexColor("#1d4599")),
     "action": (colors.HexColor("#fcefd3"), colors.HexColor("#864700")),
     "problem": (colors.HexColor("#fce6e6"), colors.HexColor("#a11a28")),
-    "neutral": (colors.HexColor("#eceef1"), colors.HexColor("#3d444d")),
+    "neutral": (colors.HexColor("#e9eef8"), colors.HexColor("#44557a")),
 }
 
 
@@ -114,7 +114,7 @@ def _score_text(report: Monthly) -> str:
 def _panel(report: Monthly, width: float) -> Table:
     figure = [
         _p("Exposure score", LABEL),
-        Paragraph(f"{report.score_end.value}<font size=11 color='#5b636e'> / 100</font>", FIGURE),
+        Paragraph(f"{report.score_end.value}<font size=11 color='#4a5f85'> / 100</font>", FIGURE),
         _p(report.score_end.words + ".", BODY),
         _p(_score_text(report), SMALL),
     ]
@@ -122,7 +122,7 @@ def _panel(report: Monthly, width: float) -> Table:
         figure.append(_p("People-search listings weren't checked yet.", SMALL))
     done = [
         _p("Companies done", LABEL),
-        Paragraph(f"{report.done}<font size=11 color='#5b636e'> of {report.active}</font>", FIGURE),
+        Paragraph(f"{report.done}<font size=11 color='#4a5f85'> of {report.active}</font>", FIGURE),
         _p(f"{report.percent}% removed you or hold nothing.", BODY),
     ]
     panel = Table([[figure, done]], colWidths=[width / 2, width / 2])
@@ -175,10 +175,10 @@ def _companies(report: Monthly, width: float) -> Table:
     for line in report.lines:
         happened = (
             "<br/>".join(
-                f"<font color='#5b636e'>{h.on.day} {h.on:%b}</font>&nbsp;&nbsp;{escape(h.text)}"
+                f"<font color='#4a5f85'>{h.on.day} {h.on:%b}</font>&nbsp;&nbsp;{escape(h.text)}"
                 for h in line.happenings
             )
-            or "<font color='#5b636e'>Nothing new</font>"
+            or "<font color='#4a5f85'>Nothing new</font>"
         )
         rows.append(
             [

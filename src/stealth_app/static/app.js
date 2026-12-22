@@ -67,23 +67,38 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
   button.addEventListener("click", () => toast(button.dataset.toast, button.dataset.tone));
 });
 
-// Appearance: radios named "theme" or "accent" pin a choice; "system" clears it.
-document.querySelectorAll('input[name="theme"], input[name="accent"]').forEach((input) => {
-  const key = `stealth-${input.name}`;
-  const saved = localStorage.getItem(key) || (input.name === "theme" ? "system" : "lagoon");
-  input.checked = input.value === saved;
-  input.addEventListener("change", () => {
+// Appearance. The server keeps the choice and writes it into every page; this only saves the
+// trip: it tells the server, then changes the colours in place.
+(() => {
+  const apply = (theme, csrf) => {
     const root = document.documentElement;
-    const plain = input.value === "system" || input.value === "lagoon";
-    if (plain) {
-      delete root.dataset[input.name];
-      localStorage.removeItem(key);
-    } else {
-      root.dataset[input.name] = input.value;
-      localStorage.setItem(key, input.value);
-    }
+    if (theme === "system") delete root.dataset.theme;
+    else root.dataset.theme = theme;
+    document.querySelectorAll(".theme-switch button").forEach((button) => {
+      button.setAttribute("aria-pressed", String(button.value === theme));
+    });
+    document.querySelectorAll('.theme-choice input[name="theme"]').forEach((input) => {
+      input.checked = input.value === theme;
+    });
+    fetch("/settings/theme", {
+      method: "POST",
+      headers: { "X-Requested-With": "stealth" },
+      body: new URLSearchParams({ csrf, theme }),
+    });
+  };
+  document.querySelectorAll(".theme-switch").forEach((form) => {
+    form.addEventListener("submit", (event) => {
+      if (!event.submitter?.value) return;
+      event.preventDefault();
+      apply(event.submitter.value, form.querySelector('input[name="csrf"]').value);
+    });
   });
-});
+  document.querySelectorAll(".theme-choice").forEach((form) => {
+    form.addEventListener("change", (event) => {
+      apply(event.target.value, form.querySelector('input[name="csrf"]').value);
+    });
+  });
+})();
 
 // Numbers count up to their value as the page arrives: the ring's figure and the stat cards.
 // The final number is already in the page, so without this (or with reduced motion) it just shows.

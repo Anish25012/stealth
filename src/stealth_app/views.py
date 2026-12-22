@@ -15,7 +15,7 @@ import json
 import re
 import zipfile
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
@@ -721,3 +721,163 @@ def regulator_wording(text: str, jurisdiction: Jurisdiction) -> str:
     )
     text = text.replace("the ICO", jurisdiction.regulator_short)
     return _ICO_WORD.sub(jurisdiction.regulator_abbr, text)
+
+
+# A company's page: its story, where it is in the journey, and what kind of company it is --------
+
+_ISO_DAY = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+# Notes the engine keeps for itself. They say nothing the line above them doesn't.
+_QUIET_REASONS = {"new broker", "reply received", "email bounced", "formal complaint sent"}
+
+
+def plain_reason(reason: str) -> str:
+    """An audit-log note in the app's own words: real dates, a capital letter, no shorthand."""
+    if not reason or reason in _QUIET_REASONS:
+        return ""
+    text = _ISO_DAY.sub(lambda m: format_date(date(*(int(g) for g in m.groups()))), reason)
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "?", "!")) else ".")
+
+
+@dataclass(frozen=True)
+class Step:
+    at: datetime
+    day: str  # "22 December 2026"
+    time: str  # "09:00", in the person's own time zone
+    text: str
+    detail: str
+    who: str
+    tone: str  # "good", "waiting", "action", "problem", "accent" or ""
+    glyph: str
+    message_id: int | None = None
+
+
+def _look(entry: Entry) -> tuple[str, str]:
+    if entry.message_id and entry.who == "Stealth":
+        return "send", "accent"
+    if entry.message_id:
+        return ("circle-alert", "problem") if "bounced" in entry.text else ("mail-open", "waiting")
+    if entry.who == "You":
+        return "user", ""
+    if "Removed" in entry.text or "Held nothing" in entry.text:
+        return "circle-check", "good"
+    if "failed" in entry.text or "Refused" in entry.text or "didn't arrive" in entry.text:
+        return "circle-alert", "problem"
+    return "clock", ""
+
+
+def story(profile: Profile, case: Case) -> list[Step]:
+    """A case's history for reading, newest first.
+
+    The audit log records a status change beside the letter or reply that caused it. Shown
+    together they say the same thing twice, so a change is left out when something else happened
+    in the same minute; a change on its own stays, in plain words.
+    """
+    from zoneinfo import ZoneInfo
+
+    from stealth.cases.engine import jurisdiction_of
+
+    zone = ZoneInfo(jurisdiction_of(profile).tz)
+    entries = timeline(profile, case)
+    minutes: dict[datetime, int] = {}
+    for entry in entries:
+        if not entry.text.startswith("Now: "):
+            minute = entry.at.replace(second=0, microsecond=0)
+            minutes[minute] = minutes.get(minute, 0) + 1
+    # "Stealth found their reply" and the reply itself are one step: the reply, with the reading.
+    readings = {
+        e.at.replace(second=0, microsecond=0): e.detail
+        for e in entries
+        if e.text == EVENT_TEXT["reply_received"]
+    }
+    replies = {
+        e.at.replace(second=0, microsecond=0)
+        for e in entries
+        if e.message_id and e.who != "Stealth"
+    }
+    steps = []
+    for entry in entries:
+        change = entry.text.startswith("Now: ")
+        minute = entry.at.replace(second=0, microsecond=0)
+        if change and minutes.get(minute):
+            continue
+        if entry.text == EVENT_TEXT["reply_received"] and minute in replies:
+            continue
+        if entry.message_id and entry.who != "Stealth" and readings.get(minute):
+            entry = Entry(entry.at, entry.text, readings[minute], entry.who, entry.message_id)
+        glyph, tone = _look(entry)
+        moment = entry.at if entry.at.tzinfo else entry.at.replace(tzinfo=UTC)
+        local = moment.astimezone(zone)
+        steps.append(
+            Step(
+                at=entry.at,
+                day=format_date(local.date()),
+                time=f"{local:%H:%M}",
+                text=entry.text.removeprefix("Now: ") if change else entry.text,
+                detail=plain_reason(entry.detail)
+                if not entry.message_id or entry.detail.startswith("Stealth's reading")
+                else "",
+                who=entry.who,
+                tone=tone,
+                glyph=glyph,
+                message_id=entry.message_id,
+            )
+        )
+    steps.reverse()
+    return steps
+
+
+JOURNEY = ("Written", "Sent", "Answered", "Settled")
+_STAGE = {
+    Status.DRAFT: 1,
+    Status.QUEUED: 1,
+    Status.AWAITING_FORM: 1,
+    Status.SENT: 2,
+    Status.EXTENDED: 2,
+    Status.BOUNCED: 2,
+    Status.COMPLAINT_SENT: 2,
+    Status.ESCALATED: 2,
+    Status.REPLIED: 3,
+    Status.ID_REQUESTED: 3,
+    Status.NEEDS_YOU: 3,
+    Status.REFUSED: 3,
+    Status.ICO_READY: 3,
+    Status.REMOVED: 4,
+    Status.NO_DATA: 4,
+}
+
+
+def stage(case: Case) -> int:
+    """How far along JOURNEY this company is: 1 to 4, or 0 for one that was skipped."""
+    return _STAGE.get(case.status, 0)
+
+
+# What each kind of company in the broker list does, in a sentence.
+KINDS: dict[str, tuple[str, str]] = {
+    "people-search": (
+        "People-search site",
+        "Lets anyone look a person up by name and shows addresses, phone numbers and relatives.",
+    ),
+    "public-records": (
+        "Public-records company",
+        "Collects records such as the electoral roll, court and company filings, and sells "
+        "access to them.",
+    ),
+    "marketing-list": (
+        "Marketing-list seller",
+        "Sells lists of names and addresses to companies that send post, email and calls.",
+    ),
+    "social-scraper": (
+        "Contact and profile collector",
+        "Gathers work and social profiles, emails and phone numbers, and sells them to sales "
+        "teams.",
+    ),
+    "location-tracking": (
+        "Location-data company",
+        "Collects where phones go, from apps, and sells that movement data.",
+    ),
+    "data-aggregator": (
+        "Advertising-data company",
+        "Builds profiles of interests and behaviour and sells them to advertisers.",
+    ),
+    "other": ("Data company", "Collects and trades personal data."),
+}

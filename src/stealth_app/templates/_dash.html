@@ -1,0 +1,142 @@
+{% from "_macros.html" import badge, csrf_field, icon, avatar %}
+
+{# Progress over time, drawn by the server from the stored history: no script, no library. #}
+{% macro progress_chart(chart, points, size="") %}
+{% if chart.written_line %}
+<figure class="chart{{ " " ~ size if size }}">
+  <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="Since {{ points[0].day|day }}: {{ chart.last.written }} companies written to, {{ chart.last.deleted }} deleted your data, {{ chart.last.held_nothing }} held nothing." preserveAspectRatio="none">
+    {% for value, y in chart.y_ticks %}
+    <line class="chart-grid" x1="0" x2="{{ chart.width }}" y1="{{ y }}" y2="{{ y }}"></line>
+    {% endfor %}
+    <path class="chart-held" d="{{ chart.held_area }}"></path>
+    <path class="chart-deleted" d="{{ chart.deleted_area }}"></path>
+    <path class="chart-written" d="{{ chart.written_line }}"></path>
+  </svg>
+  <div class="chart-y" aria-hidden="true">{% for value, y in chart.y_ticks|reverse %}<span>{{ value }}</span>{% endfor %}</div>
+  <div class="chart-x" aria-hidden="true">{% for label, x in chart.x_labels %}<span>{{ label }}</span>{% endfor %}</div>
+</figure>
+{% else %}
+<div class="empty chart-empty">
+  <span class="glyph l tone-accent">{{ icon("trending-up", "xl") }}</span>
+  <h3>Your progress will show here</h3>
+  <p>Once Stealth has been running for a couple of days, this chart shows the companies it has
+  written to and what they did.</p>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro chart_legend(totals) %}
+<ul class="legend" aria-label="What the chart shows">
+  <li><span class="key key-written"></span>Written to <strong>{{ totals.written }}</strong></li>
+  <li><span class="key key-deleted"></span>Deleted your data <strong>{{ totals.deleted }}</strong></li>
+  <li><span class="key key-held"></span>Held nothing <strong>{{ totals.held_nothing }}</strong></li>
+</ul>
+{% endmacro %}
+
+{% macro needs_rows(groups, limit=5) %}
+<ul class="rows">
+  {% if groups.approve %}
+  <li><a class="row" href="/approve">
+    <span class="glyph tone-action">{{ icon("mail") }}</span>
+    <span class="row-main">
+      <span class="row-title">{{ groups.approve|length }} letter{{ "" if groups.approve|length == 1 else "s" }} waiting for your OK</span>
+      <span class="row-text">Stealth never sends a letter you haven't approved.</span>
+    </span>
+    <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
+  </a></li>
+  {% endif %}
+  {% for row in (groups.you + groups.problem)[:(limit - 1 if groups.approve else limit)] %}
+  <li><a class="row" href="/cases/{{ row.case.broker_id|urlencode }}">
+    {{ avatar(row.case.broker_name) }}
+    <span class="row-main">
+      <span class="row-title">{{ row.case.broker_name }}</span>
+      <span class="row-text">{{ row.explanation }}</span>
+    </span>
+    <span class="row-end">{{ badge(row.info) }}{{ icon("chevron-right", "s chevron") }}</span>
+  </a></li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro all_clear() %}
+<div class="empty">
+  <span class="glyph l tone-good">{{ icon("circle-check", "xl") }}</span>
+  <h3>Nothing needs you right now</h3>
+  <p>Stealth is waiting for companies to answer, and checks for replies every day.</p>
+</div>
+{% endmacro %}
+
+{% macro activity_list(activity) %}
+{% if activity %}
+<ol class="feed">
+  {% for item in activity %}
+  <li>
+    <span class="glyph{{ " tone-" ~ item.tone if item.tone }}">{{ icon(item.glyph) }}</span>
+    <div class="feed-body">
+      <p class="what">{{ item.text }}</p>
+      <p class="when"><a href="/cases/{{ item.broker_id|urlencode }}">{{ item.company }}</a> · {{ item.day }}</p>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<div class="empty">
+  <span class="glyph l">{{ icon("history", "xl") }}</span>
+  <h3>Nothing has happened yet</h3>
+  <p>Letters, replies and outcomes appear here as they happen.</p>
+</div>
+{% endif %}
+{% endmacro %}
+
+{# The five figures. "Deleted" and "Held nothing" are never added together. #}
+{% macro totals_strip(totals) %}
+<dl class="strip" aria-label="Totals">
+  {% for href, glyph, tone, number, label, note in [
+    ("/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
+    ("/cases?group=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
+    ("/cases?group=done", "circle-check", "good", totals.deleted, "Deleted", "confirmed they removed you"),
+    ("/cases?group=done", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
+    ("/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
+  ] %}
+  <a class="strip-cell" href="{{ href }}">
+    <dt><span class="strip-icon{{ " tone-" ~ tone if tone }}">{{ icon(glyph, "s") }}</span>{{ label }}</dt>
+    <dd><span class="strip-number">{{ number }}</span><span class="strip-note">{{ note }}</span></dd>
+  </a>
+  {% endfor %}
+</dl>
+{% endmacro %}
+
+{% macro autopilot_intro(settings, csrf, autopilot_suggest) %}
+<section class="card banner" aria-labelledby="autopilot-intro-h" data-autopilot-intro>
+  <span class="glyph tone-accent">{{ icon("send") }}</span>
+  <div class="banner-text">
+    <h2 id="autopilot-intro-h">{% if settings.autopilot %}Autopilot is on{% else %}Let Stealth run itself?{% endif %}</h2>
+    <p class="muted">{% if settings.autopilot %}Stealth looks after your requests by itself, once a day.{% else %}With Autopilot, Stealth looks after your requests by itself, once a day. It's off for you at the moment, so nothing goes without your OK.{% endif %}</p>
+    <details class="banner-more">
+      <summary>What Autopilot does, and what it never does</summary>
+      {% include "_autopilot_text.html" %}
+    </details>
+  </div>
+  <form method="post" action="/autopilot/choose" class="banner-actions">
+    {{ csrf_field(csrf) }}
+    {% if not settings.autopilot %}
+    <div class="field">
+      <label for="f-intro-from">Start first letters on <span class="muted">(optional)</span></label>
+      <input id="f-intro-from" name="autopilot_from" type="date" value="{{ autopilot_suggest }}">
+      <p class="muted small">{% if autopilot_suggest %}You have letters waiting for your OK, so
+      Autopilot holds them until this date, then sends them in daily batches. Clear it to start
+      straight away.{% else %}Leave it empty to start straight away.{% endif %}</p>
+    </div>
+    {% endif %}
+    <div class="button-row">
+    {% if settings.autopilot %}
+    <button class="button" type="submit" name="autopilot" value="yes">Got it</button>
+    <button class="button secondary" type="submit" name="autopilot" value="no">Turn Autopilot off</button>
+    {% else %}
+    <button class="button" type="submit" name="autopilot" value="yes">Turn on Autopilot</button>
+    <button class="button secondary" type="submit" name="autopilot" value="no">Not now</button>
+    {% endif %}
+    </div>
+  </form>
+</section>
+{% endmacro %}

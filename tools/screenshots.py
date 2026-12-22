@@ -224,6 +224,10 @@ def _shoot_theme(
     scale: float = 1,
 ) -> list[Shot]:
     shots: list[Shot] = []
+    # The person's choice is kept by the server, so pin it there as Settings would.
+    from stealth_app import appearance
+
+    appearance.set_theme(theme)
     context = browser.new_context(  # type: ignore[attr-defined]
         viewport={"width": viewport[0], "height": viewport[1]},
         device_scale_factor=scale,

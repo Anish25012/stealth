@@ -1,142 +1,130 @@
 {% extends "base.html" %}
-{% from "_macros.html" import badge, help, csrf_field, icon, ring, avatar %}
+{% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
+{% from "_dash.html" import progress_chart, chart_legend, needs_rows, all_clear, activity_list, totals_strip, autopilot_intro with context %}
 {% block body_attrs %}{% if running %} class="refreshing"{% endif %}{% endblock %}
 {% block head %}{% if running %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
-    <h1>Overview</h1>
+    <h1>Dashboard</h1>
     <p>For {{ person.display_name }}. {{ total }} compan{{ "y" if total == 1 else "ies" }} so far.</p>
   </div>
-  <a class="button secondary" href="/recovery">{{ icon("triangle-alert") }} Something's gone wrong</a>
+  <div class="page-actions">
+    <a class="button quiet" href="/recovery">{{ icon("triangle-alert") }} Something's gone wrong</a>
+    <form method="post" action="/cycle">
+      {{ csrf_field(csrf) }}
+      <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Run cycle now</button>
+    </form>
+  </div>
 </div>
 
 {% if running %}
 <div class="notice" role="status">{{ icon("refresh-cw") }}<p>Stealth is working: <a href="/jobs/{{ running.id }}">{{ running.title }}</a>.</p></div>
 {% endif %}
 
-{% if not settings.autopilot_explained %}
-<section class="card" aria-labelledby="autopilot-intro-h" data-autopilot-intro>
-  <div class="card-head">
-    <span class="glyph tone-accent">{{ icon("send") }}</span>
-    <div>
-      <h2 id="autopilot-intro-h">{% if settings.autopilot %}Autopilot is on{% else %}Let Stealth run itself?{% endif %}</h2>
-      <p class="muted">{% if settings.autopilot %}Stealth looks after your requests by itself, once a day.{% else %}With Autopilot, Stealth looks after your requests by itself, once a day. It's off for you at the moment, so nothing goes without your OK.{% endif %}</p>
-    </div>
-  </div>
-  {% include "_autopilot_text.html" %}
-  <form method="post" action="/autopilot/choose">
-    {{ csrf_field(csrf) }}
-    {% if not settings.autopilot %}
-    <div class="field">
-      <label for="f-intro-from">Start first letters on <span class="muted">(optional)</span></label>
-      <input id="f-intro-from" name="autopilot_from" type="date" value="{{ autopilot_suggest }}">
-      <p class="muted small">{% if autopilot_suggest %}You have letters waiting for your OK, so
-      Autopilot holds them until this date, then sends them in daily batches. Clear it to start
-      straight away.{% else %}Leave it empty to start straight away.{% endif %}</p>
-    </div>
-    {% endif %}
-    <div class="button-row">
-    {% if settings.autopilot %}
-    <button class="button" type="submit" name="autopilot" value="yes">Got it</button>
-    <button class="button secondary" type="submit" name="autopilot" value="no">Turn Autopilot off</button>
-    {% else %}
-    <button class="button" type="submit" name="autopilot" value="yes">Turn on Autopilot</button>
-    <button class="button secondary" type="submit" name="autopilot" value="no">Not now</button>
-    {% endif %}
-    </div>
-  </form>
-</section>
-{% endif %}
+{% if not settings.autopilot_explained %}{{ autopilot_intro(settings, csrf, autopilot_suggest) }}{% endif %}
 
-<section class="card hero" aria-labelledby="status-h">
-  {{ ring(summary.percent, summary.percent ~ "%", "removed",
-          label=summary.removed ~ " of " ~ summary.active ~ " companies have removed your data",
-          tone=("" if summary.tone == "good" else "action")) }}
-  <div class="hero-text">
-    {% if summary.tone == "good" %}
-    <p class="eyebrow">{{ icon("shield-check", "s") }} Protection</p>
-    {% else %}
-    <p class="eyebrow tone-action">{{ icon("shield", "s") }} Protection</p>
-    {% endif %}
+{% set checks %}
+{% if demo %}Checks for replies, chases late companies and sends approved letters.
+{% elif settings.auto_run %}Stealth checks by itself every day at {{ "%02d:00"|format(settings.auto_run_hour) }}.{% if last_run.when %} Last check: {{ last_run.when|lower if last_run.when.startswith(("Today", "Yesterday")) else last_run.when }}.{% endif %}
+{% else %}Daily checks are off. <a href="/settings">Turn them on</a>{% endif %}
+{% endset %}
+
+{% if design == "b" %}
+{# Direction B: what needs you leads; the figures sit beside it. #}
+<div class="lead-grid">
+  <section class="card focus{{ " calm" if summary.tone == "good" }}" aria-labelledby="status-h">
+    <p class="eyebrow{{ " tone-action" if summary.tone != "good" }}">{{ icon("shield-check" if summary.tone == "good" else "inbox", "s") }} {{ "Protection" if summary.tone == "good" else "Needs you" }}</p>
     <h2 id="status-h" class="hero-title">{{ summary.headline }}</h2>
-    <p>{{ summary.text }}</p>
-    <form method="post" action="/cycle" class="button-row">
-      {{ csrf_field(csrf) }}
-      <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Run cycle now</button>
-      {% if groups.approve %}<a class="button secondary" href="/approve">Read and approve</a>{% endif %}
-    </form>
-    {% if demo %}
-    <p class="small muted">Checks for replies, chases late companies and sends approved letters.</p>
-    {% elif settings.auto_run %}
-    <p class="small muted">{{ icon("clock", "s") }} Stealth checks by itself every day at {{ "%02d:00"|format(settings.auto_run_hour) }}.{% if last_run.when %} Last check: {{ last_run.when|lower if last_run.when.startswith(("Today", "Yesterday")) else last_run.when }}.{% endif %}</p>
-    {% else %}
-    <p class="small muted">Daily checks are off. <a href="/settings">Turn them on</a></p>
-    {% endif %}
-  </div>
-</section>
+    <p class="muted">{{ summary.text }}</p>
+    {% if summary.needs or summary.problems %}
+    {{ needs_rows(groups, 4) }}
+    <p class="focus-foot">{% if groups.approve %}<a class="button" href="/approve">Read and approve</a> {% endif %}<a class="button secondary" href="/needs">See all {{ summary.needs + summary.problems }}</a></p>
+    {% else %}{{ all_clear() }}{% endif %}
+  </section>
 
-<ul class="stats five" aria-label="Summary">
-  {% for key, href, glyph, tone, number, label in [
-    ("removed", "/cases?group=done", "circle-check", "good", summary.removed, "Removed"),
-    ("progress", "/cases?group=progress", "hourglass", "waiting", summary.progress, "In progress"),
-    ("needs", "/needs", "inbox", "action", summary.needs, "Need you"),
-    ("problems", "/cases?group=problem", "triangle-alert", "problem", summary.problems, "Problems"),
-    ("score", "/scan", "shield", {"low": "good", "medium": "waiting", "high": "problem"}[score.band], score.value, "Exposure score"),
-  ] %}
-  <li data-stat="{{ key }}">
-    <a class="card stat" href="{{ href }}">
-      <span class="glyph tone-{{ tone if number else '' }}">{{ icon(glyph) }}</span>
-      <span class="stat-number">{{ number }}</span>
-      <span class="stat-label">{{ label }}</span>
-    </a>
-  </li>
-  {% endfor %}
-</ul>
+  <section class="card outcome" aria-labelledby="stand-h">
+    <h2 id="stand-h">Where your requests stand</h2>
+    {% set parts = [("deleted", "Deleted", totals.deleted), ("held", "Held nothing", totals.held_nothing), ("progress", "In progress", totals.in_progress), ("needs", "Need you", totals.needs_you), ("problems", "Problems", totals.problems)] %}
+    {% set sum = totals.deleted + totals.held_nothing + totals.in_progress + totals.needs_you + totals.problems %}
+    {% if sum %}
+    <svg class="stack" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{% for key, label, n in parts %}{{ label }}: {{ n }}{{ ", " if not loop.last }}{% endfor %}">
+      {% set ns = namespace(x=0) %}
+      {% for key, label, n in parts if n %}
+      <rect class="stack-{{ key }}" x="{{ ns.x }}" y="0" width="{{ [100 * n / sum - 0.6, 0.4]|max }}" height="4" rx="1"></rect>
+      {% set ns.x = ns.x + 100 * n / sum %}
+      {% endfor %}
+    </svg>
+    {% endif %}
+    <dl class="tally">
+      {% for key, label, n in parts %}
+      <div><dt><span class="key key-{{ key }}"></span>{{ label }}</dt><dd>{{ n }}</dd></div>
+      {% endfor %}
+      <div class="tally-extra"><dt>{{ icon("calendar", "s") }} Scheduled</dt><dd>{{ totals.scheduled }}</dd></div>
+      <div class="tally-extra"><dt>{{ icon("shield", "s") }} <a href="/scan">Exposure score</a></dt><dd>{{ score.value }}</dd></div>
+    </dl>
+    <p class="small muted">{{ checks }}</p>
+    <div class="card-head sub-head">
+      <h3 id="activity-h">Recent activity</h3>
+      <a class="more" href="/activity">Full log</a>
+    </div>
+    {{ activity_list(activity[:3]) }}
+  </section>
+</div>
+
+<section class="card" aria-labelledby="progress-h">
+  <div class="card-head">
+    <h2 id="progress-h">Progress over time</h2>
+    {{ chart_legend(totals) }}
+  </div>
+  {{ progress_chart(chart, points, "short") }}
+</section>
 
 {% include "_alerts.html" %}
 
-<section class="card" aria-labelledby="needs-h">
-  <div class="card-head">
-    <h2 id="needs-h">Needs you</h2>
-    {% if summary.needs + summary.problems > 5 %}<a class="more" href="/needs">See all</a>{% endif %}
+{% else %}
+{# Direction A: the chart leads, with the totals as its footer. #}
+<section class="card panel" aria-labelledby="status-h">
+  <div class="panel-head">
+    <div>
+      <p class="eyebrow">{{ icon("trending-up", "s") }} Progress over time</p>
+      <h2 id="status-h" class="hero-title">{{ summary.headline }}</h2>
+      <p class="muted">{{ summary.text }} <span class="small">{{ checks }}</span></p>
+    </div>
+    {{ chart_legend(totals) }}
   </div>
-  {% if summary.needs or summary.problems %}
-  <ul class="rows">
-    {% if groups.approve %}
-    <li><a class="row" href="/approve">
-      <span class="glyph tone-action">{{ icon("mail") }}</span>
-      <span class="row-main">
-        <span class="row-title">{{ groups.approve|length }} letter{{ "" if groups.approve|length == 1 else "s" }} waiting for your OK</span>
-        <span class="row-text">Stealth never sends a letter you haven't approved.</span>
-      </span>
-      <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
-    </a></li>
-    {% endif %}
-    {% for row in (groups.you + groups.problem)[:(4 if groups.approve else 5)] %}
-    <li><a class="row" href="/cases/{{ row.case.broker_id|urlencode }}">
-      {{ avatar(row.case.broker_name) }}
-      <span class="row-main">
-        <span class="row-title">{{ row.case.broker_name }}</span>
-        <span class="row-text">{{ row.explanation }}</span>
-      </span>
-      <span class="row-end">{{ badge(row.info) }}{{ icon("chevron-right", "s chevron") }}</span>
-    </a></li>
-    {% endfor %}
-  </ul>
-  {% else %}
-  <div class="empty">
-    <span class="glyph l tone-good">{{ icon("circle-check", "xl") }}</span>
-    <h3>Nothing needs you right now</h3>
-    <p>Stealth is waiting for companies to answer. You can check for replies any time with
-    <strong>Run cycle now</strong>.</p>
-  </div>
-  {% endif %}
+  {{ progress_chart(chart, points) }}
+  {{ totals_strip(totals) }}
 </section>
 
+{% include "_alerts.html" %}
+
+<div class="dash-grid">
+  <section class="card" aria-labelledby="needs-h">
+    <div class="card-head">
+      <h2 id="needs-h">Needs you</h2>
+      {% if summary.needs + summary.problems %}<span class="count">{{ summary.needs + summary.problems }}</span>{% endif %}
+      {% if summary.needs + summary.problems > 5 %}<a class="more" href="/needs">See all</a>{% endif %}
+    </div>
+    {% if summary.needs or summary.problems %}{{ needs_rows(groups) }}{% else %}{{ all_clear() }}{% endif %}
+  </section>
+
+  <section class="card" aria-labelledby="activity-h">
+    <div class="card-head">
+      <h2 id="activity-h">Recent activity</h2>
+      <a class="more" href="/activity">Full log</a>
+    </div>
+    {{ activity_list(activity) }}
+  </section>
+</div>
+{% endif %}
+
 {% call help() %}
-<p><strong>The ring</strong> shows how many companies have removed your data, or said they held
-none, out of every company Stealth is dealing with.</p>
+<p><strong>The chart</strong> is drawn from Stealth's own record of what happened. The blue line is
+the companies Stealth has written to. The green areas are the ones that deleted your data and
+the ones that said they held nothing, counted separately, because they aren't the same thing.</p>
+<p><strong>Scheduled</strong> counts letters waiting to go and repeat checks Stealth has booked
+with companies that already answered, because they can list you again.</p>
 <p><strong>Run cycle now</strong> does everything that's due: it reads your mailbox for replies,
 spam included.{% if settings.autopilot %} Autopilot is on, so it also sends today's batch of first
 letters, any repeat requests, and formal complaints to companies that missed their deadline or

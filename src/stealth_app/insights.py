@@ -1,0 +1,281 @@
+"""Read-only dashboard figures from a profile's history."""
+
+from collections import Counter
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from stealth.cases import deadlines
+from stealth.cases.engine import jurisdiction_of
+from stealth.cases.state import Case, Status, all_cases
+from stealth.core import clock
+from stealth.profiles.store import Profile
+from stealth_app import views
+from stealth_app.monthly import MONTH_NAMES, _histories, _status_at, _tz, _when
+
+
+@dataclass(frozen=True)
+class Point:
+    day: date
+    written: int
+    deleted: int
+    held_nothing: int
+
+
+def _indices(size: int, limit: int) -> list[int]:
+    if size <= max(2, limit):
+        return list(range(size))
+    intervals = max(1, limit - 1)
+    return [round(i * (size - 1) / intervals) for i in range(intervals + 1)]
+
+
+def _first_requests(profile: Profile) -> list[datetime]:
+    first: dict[int, datetime] = {}
+    for row in profile.conn.execute(
+        "SELECT case_id, occurred_at FROM message WHERE case_id IS NOT NULL "
+        "AND direction = 'out' AND kind = 'request'"
+    ):
+        key, at = row["case_id"], _when(row["occurred_at"])
+        first[key] = min(at, first.get(key, at))
+    return list(first.values())
+
+
+def progress(profile: Profile, today: date, max_points: int = 60) -> list[Point]:
+    histories = _histories(profile)
+    if not histories:
+        return []
+    zone = ZoneInfo(_tz(profile))
+    first = min(h.created for h in histories.values()).astimezone(zone).date()
+    requests = _first_requests(profile)
+    points = []
+    for offset in _indices((today - first).days + 1, max_points):
+        day = first + timedelta(days=offset)
+        end = datetime.combine(day + timedelta(days=1), time.min, zone).astimezone(UTC)
+        counts = Counter(_status_at(h, end) for h in histories.values())
+        points.append(
+            Point(
+                day,
+                sum(at < end for at in requests),
+                counts[Status.REMOVED],
+                counts[Status.NO_DATA],
+            )
+        )
+    return points
+
+
+@dataclass(frozen=True)
+class Totals:
+    written: int
+    in_progress: int
+    deleted: int
+    held_nothing: int
+    needs_you: int
+    problems: int
+    scheduled: int
+
+
+def totals(profile: Profile, today: date) -> Totals:
+    rows = views.rows(profile)
+    summary = views.summary(views.grouped(rows))
+    counts = Counter(row.case.status for row in rows)
+    repeats = sum(
+        1
+        for row in rows
+        if row.case.status in (Status.REMOVED, Status.NO_DATA)
+        and row.case.next_action_on is not None
+        and row.case.next_action_on > today
+    )
+    now = clock.now()
+    return Totals(
+        sum(at <= now for at in _first_requests(profile)),
+        summary.progress,
+        counts[Status.REMOVED],
+        counts[Status.NO_DATA],
+        summary.needs,
+        summary.problems,
+        counts[Status.QUEUED] + repeats,
+    )
+
+
+@dataclass(frozen=True)
+class Activity:
+    at: datetime
+    company: str
+    broker_id: str
+    text: str
+    detail: str
+    tone: str
+    message_id: int | None
+    day: str = ""
+    time: str = ""
+    glyph: str = "clock"
+
+
+def recent(profile: Profile, limit: int = 8) -> list[Activity]:
+    """The newest things that happened, across every company, in each company page's words."""
+    activities = [
+        Activity(
+            step.at if step.at.tzinfo else step.at.replace(tzinfo=UTC),
+            case.broker_name,
+            case.broker_id,
+            step.text,
+            step.detail,
+            step.tone,
+            step.message_id,
+            step.day,
+            step.time,
+            step.glyph,
+        )
+        for case in all_cases(profile.conn)
+        for step in views.story(profile, case)
+    ]
+    activities.sort(key=lambda item: item.at, reverse=True)
+    return activities[: max(0, limit)]
+
+
+@dataclass(frozen=True)
+class Record:
+    requests: int
+    answered: int
+    on_time: int
+    missed: int
+    average_days: int | None
+    label: str
+    explanation: str
+
+
+def record(profile: Profile, case: Case) -> Record:
+    jurisdiction = jurisdiction_of(profile)
+    today = views.today_for(profile)
+    rows = profile.conn.execute(
+        "SELECT occurred_at, kind FROM message WHERE case_id = ? AND "
+        "((direction = 'out' AND kind = 'request') OR (direction = 'in' AND kind = 'reply')) "
+        "ORDER BY id",
+        (case.id,),
+    )
+    starts: list[datetime] = []
+    replies: dict[int, datetime] = {}
+    for row in sorted(rows, key=lambda r: _when(r["occurred_at"])):
+        at = _when(row["occurred_at"]).astimezone(UTC)
+        if row["kind"] == "request":
+            starts.append(at)
+        elif starts:
+            replies.setdefault(len(starts), at)
+
+    on_time = missed = 0
+    days = []
+    for number, start in enumerate(starts, 1):
+        due = deadlines.response_deadline(clock.to_local_date(start, jurisdiction.tz), jurisdiction)
+        reply = replies.get(number)
+        if reply is None:
+            missed += today > due
+        else:
+            days.append((reply - start).days)
+            if clock.to_local_date(reply, jurisdiction.tz) <= due:
+                on_time += 1
+            else:
+                missed += 1
+    average = round(sum(days) / len(days)) if days else None
+    if not (on_time or missed):
+        label = "Not enough history yet"
+        text = "Stealth rates a company once it has answered a request or missed a deadline"
+    else:
+        label = "Has missed a deadline" if missed else "Answers on time"
+        noun = "request" if len(starts) == 1 else "requests"
+        text = f"Answered {on_time} of {len(starts)} {noun} by the legal deadline"
+        if average is not None:
+            unit = "day" if average == 1 else "days"
+            text += f", in {average} {unit} on average"
+    return Record(
+        len(starts),
+        len(days),
+        on_time,
+        missed,
+        average,
+        label,
+        text + ". Based only on your own requests.",
+    )
+
+
+@dataclass(frozen=True)
+class Risk:
+    level: str
+    reason: str
+
+
+def risk(category: str | None) -> Risk:
+    if category in ("people-search", "public-records"):
+        return Risk(
+            "Higher", "Anyone can look you up by name and see your address or phone number."
+        )
+    if category in ("marketing-list", "social-scraper", "location-tracking"):
+        return Risk(
+            "Medium",
+            "Your details are sold on or used to contact or follow you, "
+            "but aren't shown to the public.",
+        )
+    if category in ("data-aggregator", "other"):
+        return Risk(
+            "Lower",
+            "It links you to adverts and online behaviour, not usually to your name and address.",
+        )
+    return Risk("Not rated", "Stealth doesn't know what kind of company this is.")
+
+
+@dataclass(frozen=True)
+class Chart:
+    width: int
+    height: int
+    deleted_area: str
+    held_area: str
+    written_line: str
+    y_max: int
+    y_ticks: list[tuple[int, float]]
+    x_labels: list[tuple[str, float]]
+    last: Point | None
+
+
+_PAD_X = 12
+_PAD_Y = 8
+
+
+def chart(points: list[Point], width: int = 720, height: int = 220) -> Chart:
+    last = points[-1] if points else None
+    if len(points) < 2:
+        return Chart(width, height, "", "", "", 4, [], [], last)
+    step = 1
+    peak = max(p.written for p in points)
+    while 4 * step < peak:
+        step *= 2
+    top = 4 * step
+    px, py = min(_PAD_X, width / 4), min(_PAD_Y, height / 4)
+
+    def x(i: int) -> float:
+        return round(px + i * (width - 2 * px) / (len(points) - 1), 1)
+
+    def y(value: int) -> float:
+        return round(height - py - value * (height - 2 * py) / top, 1)
+
+    def path(values: list[int], base: list[int] | None = None) -> str:
+        coords = [f"{x(i):.1f} {y(v):.1f}" for i, v in enumerate(values)]
+        if base is not None:
+            coords.extend(f"{x(i):.1f} {y(base[i]):.1f}" for i in reversed(range(len(base))))
+        return "M " + " L ".join(coords) + (" Z" if base is not None else "")
+
+    deleted = [p.deleted for p in points]
+    ticks = [(v, y(v)) for v in range(0, top + 1, step)]
+    labels = []
+    for i in _indices(len(points), 5):
+        day = points[i].day
+        labels.append((f"{day.day} {MONTH_NAMES[day.month - 1][:3]}", x(i)))
+    return Chart(
+        width,
+        height,
+        path(deleted, [0] * len(points)),
+        path([p.deleted + p.held_nothing for p in points], deleted),
+        path([p.written for p in points]),
+        top,
+        ticks,
+        labels,
+        last,
+    )
