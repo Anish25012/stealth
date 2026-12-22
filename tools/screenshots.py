@@ -62,6 +62,7 @@ PAGES = [
     ("reports", "/reports"),
     ("report-month", f"/reports/monthly/{_LAST_MONTH}"),
     ("settings", "/settings"),
+    ("form-review", "/needs"),
     ("people", "/people"),
     ("scan", "/scan"),
     ("protect", "/protect"),
@@ -272,8 +273,14 @@ def _shoot_theme(
         )
         if target in SETUP:
             _advance_setup(page, server, target, setup_done, ports)
+        if name == "form-review":
+            page.request.post(f"{base}/settings/forms", form={"csrf": csrf, "forms": "show"})
         problems.clear()
         page.goto(base + path)
+        if name == "form-review":
+            page.locator('form[action="/forms/orbit-data/fill"] button').click()
+            page.get_by_role("link", name="Continue").click(timeout=60000)
+            page.locator(".form-picture").wait_for()
         page.wait_for_load_state("networkidle")
         if name == "setup-icloud":
             page.locator("#f-address").fill("sam@icloud.com")

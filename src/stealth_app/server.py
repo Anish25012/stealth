@@ -38,6 +38,7 @@ from stealth_app import (
     dashboard,
     details,
     discover,
+    forms,
     old_accounts,
     phone,
     protect,
@@ -196,6 +197,7 @@ def create_app(
     recovery.install(app, state)
     old_accounts.install(app, state)
     details.install(app, state)
+    forms.install(app, state)
     phone.install(app, state)
     if styleguide.enabled():
         styleguide.install(app)

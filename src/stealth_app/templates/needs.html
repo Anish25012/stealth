@@ -12,6 +12,7 @@
   {% endif %}
 </div>
 
+{% if offer %}<p><a href="/settings#forms-h">You've approved {{ settings.forms_approved }} forms. Stealth can send them by itself from now on, if you'd like.</a></p>{% endif %}
 {% if tasks %}
 {% for key, (heading, hint) in group_text.items() if groups[key] %}
 <section class="card" aria-labelledby="{{ key }}-h" id="{{ key }}">

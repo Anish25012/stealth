@@ -2,6 +2,10 @@
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
 {% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endblock %}
 {% block main %}
+{% if confirmed %}
+<p class="notice good" role="status">Sent. {{ case.broker_name }} confirmed it. A picture of the page is in this company's evidence.</p>
+{% if offer %}<p><a href="/settings#forms-h">You've approved {{ settings.forms_approved }} forms. Stealth can send them by itself from now on, if you'd like.</a></p>{% endif %}
+{% endif %}
 {% set actions %}
   {% if case.status.value == "draft" and info.group == "approve" %}
   <section class="card attention" aria-labelledby="draft-h">
@@ -217,6 +221,13 @@
 {# Two balanced columns: the browser fills the first, then the second, so neither is left half empty. #}
 <div class="balanced">
   {{ actions }}
+    {% if settings.forms != "off" and case.method == "form" %}
+    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/forms">
+      {{ csrf_field(csrf) }}
+      <button class="button secondary" type="submit">{% if case.broker_id in settings.forms_off %}Fill in this company's form for me{% else %}Don't fill in this company's form for me{% endif %}</button>
+    </form>
+    {% endif %}
+
   <section class="card" aria-labelledby="history-h">
     <div class="card-head"><h2 id="history-h">History</h2><span class="muted small">Newest first</span></div>
     {{ history }}

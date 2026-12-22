@@ -1398,3 +1398,4 @@ body.phone { margin: 0; }
 .phone-foot { display: flex; gap: .4rem; align-items: flex-start; }
 .phone-code { font-size: 2rem; font-variant-numeric: tabular-nums; letter-spacing: .2em; font-weight: 600; }
 .fingerprint { font-family: ui-monospace, monospace; font-size: .75rem; word-break: break-all; }
+.form-picture { max-width: 100%; height: auto; border: 1px solid var(--separator); border-radius: var(--radius-m); }
