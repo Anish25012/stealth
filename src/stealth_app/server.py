@@ -36,6 +36,7 @@ from stealth.core.errors import StealthError
 from stealth.core.logging_scrub import scrub
 from stealth_app import (
     dashboard,
+    details,
     discover,
     old_accounts,
     phone,
@@ -194,6 +195,7 @@ def create_app(
     protect.install(app, state)
     recovery.install(app, state)
     old_accounts.install(app, state)
+    details.install(app, state)
     phone.install(app, state)
     if styleguide.enabled():
         styleguide.install(app)

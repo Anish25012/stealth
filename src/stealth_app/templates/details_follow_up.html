@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% from "_macros.html" import help, csrf_field, icon, avatar %}
+{% block toolbar_start %}<a class="back" href="/details">{{ icon("arrow-left", "s") }} Your details</a>{% endblock %}
+{% block main %}
+<div class="page-head">
+  <div>
+    <h1>Tell companies about {{ addresses|join(" and ") }}?</h1>
+    <p>{{ waiting|length }} {{ "company was" if waiting|length == 1 else "companies were" }} written to
+    before you added {{ "this address" if addresses|length == 1 else "these addresses" }}, so
+    {{ "its" if waiting|length == 1 else "their" }} letter didn't mention it.</p>
+  </div>
+</div>
+<form method="post" action="/details/follow-up">
+  {{ csrf_field(csrf) }}
+  <section class="card" aria-labelledby="fu-h">
+    <h2 id="fu-h">Send a short follow-up</h2>
+    <p class="muted">One short email each, in the same conversation as your request, asking them to
+    cover the new address too. It carries only your name, the new address and your reference. The
+    deadline they already have doesn't change, and nobody is sent it twice.</p>
+    <ul class="rows">
+      {% for item in waiting %}
+      <li><label class="row" for="fu-{{ item.case.id }}">
+        <input type="checkbox" id="fu-{{ item.case.id }}" name="case" value="{{ item.case.id }}" checked>
+        <span class="row-main">
+          <span class="row-title">{{ item.case.broker_name }}</span>
+          <span class="row-text">Hasn't been told about {{ item.addresses|join(" or ") }}</span>
+        </span>
+      </label></li>
+      {% endfor %}
+    </ul>
+  </section>
+  <section class="card" aria-labelledby="fu-letter-h">
+    <h2 id="fu-letter-h">What it says</h2>
+    <p class="muted small">This is the one to {{ waiting[0].case.broker_name }}. The others are the same, with their own reference.</p>
+    <pre class="mail" tabindex="0">{{ preview.get_content() }}</pre>
+  </section>
+  <div class="notice">
+    {{ icon("info") }}
+    <div>
+      <p>Stealth sends at most {{ daily_limit }} emails a day. {% if left_today >= waiting|length %}These all fit today.{% elif left_today %}{{ left_today }} can go today; the rest go on the following days.{% else %}Today's limit is used up, so these go from tomorrow.{% endif %}</p>
+    </div>
+  </div>
+  <div class="button-row">
+    <button class="button secondary" type="submit" name="choice" value="skip">Don't send any</button>
+    <button class="button" type="submit" name="choice" value="send">{{ icon("send") }} Send to the ticked companies</button>
+  </div>
+</form>
+{% if settled %}
+<section class="card" aria-labelledby="fu-settled-h">
+  <h2 id="fu-settled-h">Already answered</h2>
+  <p class="muted">{{ settled|length }} {{ "company has" if settled|length == 1 else "companies have" }} already
+  deleted your data or said they held nothing. Stealth doesn't write to them again now: the new
+  address goes in the next repeat request.</p>
+  <ul class="plain-list">
+    {% for item in settled %}<li>{{ item.case.broker_name }}</li>{% endfor %}
+  </ul>
+</section>
+{% endif %}
+{% endblock %}
