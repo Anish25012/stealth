@@ -102,8 +102,8 @@ Credential Manager under "stealth-privacy" until you delete it there, or revoke 
 
 ## For maintainers: making a release
 
-1. Set `__version__` in `src/stealth/__init__.py` and `version` in `pyproject.toml` to the new
-   version, write the release's notes in `packaging/release-notes.md`, and commit.
+1. Set `__version__` in `src/stealth/__init__.py`, `version` in `pyproject.toml` and "The current
+   version is" in `site/index.html` to the new version, write the release's notes in `packaging/release-notes.md`, and commit.
 2. Tag it with that version and push the tag, for example `git tag v0.3.5 && git push origin v0.3.5`.
 3. CI builds and tests as usual. Windows and Linux must pass. macOS is optional: if GitHub has
    no Mac runner free, or the Mac build fails, the release is drafted without a Mac build. The

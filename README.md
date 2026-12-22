@@ -84,13 +84,14 @@ These are from the demo, so the details are made up.
 | Light | Dark |
 |---|---|
 | ![Dashboard in light mode](docs/screenshots/overview-light.png) | ![Dashboard in dark mode](docs/screenshots/overview-dark.png) |
+| ![Requests](docs/screenshots/companies-light.png) | ![Data brokers](docs/screenshots/brokers-dark.png) |
 | ![A company's history](docs/screenshots/company-light.png) | ![Things that need you](docs/screenshots/needs-dark.png) |
 
 More, in both themes: [welcome](docs/screenshots/welcome-light.png),
-[companies](docs/screenshots/companies-light.png),
+[exposure](docs/screenshots/scan-light.png),
 [approving letters](docs/screenshots/approve-light.png),
 [reports](docs/screenshots/reports-light.png),
-[a monthly report](docs/screenshots/report-month-light.png), [scan](docs/screenshots/scan-light.png),
+[a monthly report](docs/screenshots/report-month-light.png), [the activity log](docs/screenshots/activity-light.png),
 [adding a company](docs/screenshots/add-company-light.png), [settings](docs/screenshots/settings-light.png),
 [help](docs/screenshots/help-light.png) and the rest in [docs/screenshots](docs/screenshots).
 
