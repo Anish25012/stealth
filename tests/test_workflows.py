@@ -175,6 +175,7 @@ def test_a_release_needs_windows_and_linux_but_not_a_mac_build():
     )
     assert release["environment"] == "release-signing"
     names = [step.get("name") or step.get("uses", "").split("@")[0] for step in release["steps"]]
+    assert names.index("Start with no build folders") < names.index("actions/download-artifact")
     order = [
         "actions/download-artifact",
         "Collect the installers",
@@ -188,6 +189,8 @@ def test_a_release_needs_windows_and_linux_but_not_a_mac_build():
     assert names.index("actions/download-artifact") < names.index("Collect the installers")
     runs = {step["name"]: step["run"] for step in release["steps"] if "name" in step}
     assert "sha256sum * > SHA256SUMS" in runs["Checksums"]
+    assert "[ -e staging ] || [ -e artifacts ]" in runs["Start with no build folders"]
+    assert "\nmkdir artifacts\n" in runs["Collect the installers"]
     draft = runs["Draft release"]
     assert "artifacts/* --draft --verify-tag" in draft
     assert '--notes-file "$RUNNER_TEMP/notes.md"' in draft

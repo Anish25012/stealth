@@ -265,6 +265,13 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} doesn't match __version__ ${version}" >&2
             exit 1
           fi
+      # The repo must not bring files of its own into the folders the release is made from.
+      - name: Start with no build folders
+        run: |
+          if [ -e staging ] || [ -e artifacts ]; then
+            echo "staging/ or artifacts/ is already there" >&2
+            exit 1
+          fi
       # Each build is fetched by name. The Windows and Linux ones must be there; the macOS one is
       # taken only if its job finished every step.
       - uses: actions/download-artifact@v4
@@ -285,7 +292,8 @@ jobs:
       - name: Collect the installers
         run: |
           version="${GITHUB_REF_NAME#v}"
-          mkdir -p staging/macos artifacts
+          mkdir -p staging/macos
+          mkdir artifacts
           python3 - "$version" <<'PY'
           import re, shutil, sys
           from pathlib import Path
