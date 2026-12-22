@@ -8,7 +8,6 @@
 <meta name="robots" content="noindex">
 <title>{{ title if title == "Stealth" else title ~ " · Stealth" }}</title>
 <link rel="stylesheet" href="/static/app.css">
-<script src="/static/theme.js"></script>
 </head>
 <body class="phone">
 <header class="toolbar phone-bar">
@@ -16,7 +15,7 @@
   {% if view.session %}
   <nav aria-label="Main"><ul class="segmented">
     <li><a href="/home"{% if title == "Stealth" %} aria-current="page"{% endif %}>Home</a></li>
-    <li><a href="/companies"{% if title == "Companies" %} aria-current="page"{% endif %}>Companies</a></li>
+    <li><a href="/companies"{% if title == "Requests" %} aria-current="page"{% endif %}>Requests</a></li>
   </ul></nav>
   {% endif %}
 </header>

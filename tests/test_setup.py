@@ -100,7 +100,7 @@ def test_the_wizard_makes_a_profile_and_drafts_letters_without_sending_any(clien
     assert response.headers["location"] == "/setup/finish"
     assert "Write the letters" in client.get("/setup/finish").text
 
-    assert post(client, "/setup/finish").headers["location"] == "/approve"
+    assert post(client, "/setup/finish").headers["location"] == "/approve?start=1"
     with store.open() as profile:
         assert profile.person().display_name == "Sam Sample"
         assert profile.settings().skip_brokers == [offered[0]]

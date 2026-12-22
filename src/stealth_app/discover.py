@@ -310,5 +310,5 @@ async def _in_thread(function: Callable[..., T], *args: object) -> T:
     except Exception as exc:  # the browser was closed mid-way, or failed to start
         raise StealthError(
             "The search window stopped responding.",
-            hint="Close it if it's still open, then open it again from the Scan page.",
+            hint="Close it if it's still open, then open it again from the Exposure page.",
         ) from exc

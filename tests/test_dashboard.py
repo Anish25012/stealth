@@ -91,7 +91,7 @@ def test_acceptance_dashboard_loads_lists_demo_cases_and_approves_a_send(client,
     """Phase 2 acceptance: the dashboard loads, lists demo cases and approves a send."""
     overview = client.get("/")
     assert overview.status_code == 200
-    assert "Overview" in overview.text and "Alex Example" in overview.text
+    assert "Dashboard" in overview.text and "Alex Example" in overview.text
 
     listing = client.get("/cases")
     for name in ("Prompt Data Ltd", "Silent Lists Ltd", "Refusing Corp", "New Lists Ltd"):
@@ -131,8 +131,8 @@ def test_with_no_profile_the_welcome_page_offers_the_demo(client):
 @pytest.mark.parametrize(
     ("url", "title"),
     [
-        ("/cases", "Companies"),
-        ("/scan", "Scan"),
+        ("/cases", "Requests"),
+        ("/scan", "Exposure"),
         ("/protect", "Protect yourself"),
         ("/recovery", "Something&#39;s gone wrong"),
         ("/old-accounts", "Find my old accounts"),
@@ -154,12 +154,22 @@ def test_with_no_profile_every_tab_opens_and_says_why_its_empty(client, url, tit
 
 def test_overview_counts_every_group(client, demo):
     page = client.get("/").text
-    stat = r'data-stat="(\w+)".*?<span class="stat-number">(\d+)</span>'
+    stat = r'data-stat="(\w+)".*?<span class="strip-number">(\d+)</span>'
     counts = dict(re.findall(stat, page, re.S))
-    # Needs you is the letters to approve (2) plus the things only the person can do (3): a reply
-    # to read, a web form, and a late company whose complaint waits for an OK.
-    assert counts.pop("score").isdigit()  # the exposure score, as its own tile
-    assert counts == {"removed": "2", "progress": "1", "needs": "5", "problems": "1"}
+    # Seven of the nine companies have been written to, one of them through its own web form;
+    # two letters wait for an OK. "Deleted" and "Held nothing" are counted apart, never added up.
+    # Scheduled: the repeat checks booked with the two companies that answered.
+    assert counts == {
+        "written": "7",
+        "progress": "1",
+        "deleted": "1",
+        "held": "1",
+        "scheduled": "2",
+    }
+    assert re.search(r'class="score-chip".*?<strong>\d+</strong>', page, re.S)
+    # Needs you is the letters to approve (2) plus the things only the person can do (3), and the
+    # one problem: six in all, as the sidebar says.
+    assert re.search(r'id="needs-h">Needs you</h2>\s*<span class="count">6</span>', page)
 
 
 def test_filtering_the_list_by_group(client, demo):
@@ -530,3 +540,58 @@ def test_quitting_the_app_cleans_up_an_open_demo():
     server.stop()
     assert state.demo is None
     assert not folder.exists()
+
+
+# The look: kept by the server, because the window's own storage doesn't outlive a launch ---------
+
+
+def _restarted(real):
+    """A second launch: a new server on another port, and nothing the old page kept."""
+    port = PORT + 7
+    again = create_app(TOKEN, port, workspace=real)
+    fresh = TestClient(again, base_url=f"http://127.0.0.1:{port}", follow_redirects=False)
+    assert fresh.get("/auth", params={"t": TOKEN}).status_code == 303
+    return fresh
+
+
+def test_stealth_is_dark_until_the_person_chooses(client):
+    assert '<html lang="en-GB" data-theme="dark"' in client.get("/").text
+
+
+@pytest.mark.parametrize(
+    ("choice", "written"),
+    [("light", ' data-theme="light"'), ("dark", ' data-theme="dark"'), ("system", "")],
+)
+def test_the_chosen_look_survives_a_restart(client, real, choice, written):
+    assert (
+        post(client, "/settings/theme", theme=choice, back="/help").headers["location"] == "/help"
+    )
+    for page in (client.get("/").text, _restarted(real).get("/").text):
+        assert f'<html lang="en-GB"{written}' in page
+        assert "localStorage" not in page and "theme.js" not in page
+
+
+def test_the_page_can_save_the_look_without_reloading(client, real):
+    data = {"csrf": csrf(client), "theme": "light"}
+    response = client.post("/settings/theme", data=data, headers={"X-Requested-With": "stealth"})
+    assert response.status_code == 204
+    assert ' data-theme="light"' in _restarted(real).get("/settings").text
+
+
+def test_an_unknown_look_changes_nothing_and_needs_the_token(client):
+    post(client, "/settings/theme", theme="light")
+    post(client, "/settings/theme", theme="neon")
+    assert ' data-theme="light"' in client.get("/").text
+    assert client.post("/settings/theme", data={"theme": "dark"}).status_code in (400, 403)
+    assert ' data-theme="light"' in client.get("/").text
+
+
+def test_the_look_only_goes_back_to_a_page_of_this_app(client):
+    response = post(client, "/settings/theme", theme="dark", back="//elsewhere.example")
+    assert response.headers["location"] == "/settings"
+
+
+def test_nothing_keeps_the_look_in_the_window(client):
+    script = client.get("/static/app.js").text
+    assert "localStorage" not in script
+    assert client.get("/static/theme.js").status_code == 404

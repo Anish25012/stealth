@@ -131,7 +131,7 @@ def test_a_past_month_shows_where_things_stood_then(history):
     assert texts(october, "beta") == [
         "Sent a removal request",
         "They replied",
-        "Refused to remove you",
+        "Refused to delete your data",
     ]
     assert [n.broker_id for n in october.needs] == ["beta"]
 
@@ -140,7 +140,7 @@ def test_this_month_so_far(history):
     november = monthly.build(history, Month(2026, 11))
     assert november.so_far
     assert (november.letters, november.replies, november.confirmed) == (0, 1, 1)
-    assert texts(november, "acme") == ["They replied", "Confirmed they removed your data"]
+    assert texts(november, "acme") == ["They replied", "Confirmed they deleted your data"]
     assert texts(november, "gamma") == ["New letter written, waiting for your OK"]
     assert texts(november, "beta") == []
     assert [item.broker_id for item in november.lines][:2] == ["acme", "gamma"]  # news first

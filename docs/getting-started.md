@@ -138,9 +138,13 @@ needs you.
 
 ## Everything else
 
-- **Reports** has a monthly report you can save as a PDF, an exposure score, and the evidence for
-  every company.
-- **Scan** helps you search people-search sites for yourself. Stealth opens your own browser in a
+- **Reports** has a month-by-month chart, a monthly report you can save as a PDF, and the evidence
+  for every company.
+- **Requests** lists every request with its reference, last update and status, with filters,
+  search and sorting. **Data brokers** lists every company with its risk to you and its record
+  with you, each rated by a simple rule the page explains.
+- **Exposure** shows your exposure score and how it's worked out, and helps you search
+  people-search sites for yourself. Stealth opens your own browser in a
   separate, empty window, you do the searching, and it saves what the page showed as evidence.
 - **Phone view** (in Settings) lets you look at Stealth from a phone on the same Wi-Fi for 30
   minutes, read-only. The phone's browser warns about the certificate once; that's expected.

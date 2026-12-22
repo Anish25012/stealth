@@ -8,18 +8,30 @@
   </div>
 </div>
 
+<nav aria-label="On this page">
+  <ul class="chips">
+    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
+    {% set there = person or id in ("look-h", "updates-h") %}
+    {% if there and (id != "backup-h" or (account and account.provider == "gmail-oauth" and not demo)) %}<li><a href="#{{ id }}">{{ label }}</a></li>{% endif %}
+    {% endfor %}
+  </ul>
+</nav>
+
 <section class="card" aria-labelledby="look-h">
   <h2 id="look-h">Appearance</h2>
   <div class="setting">
     <div>
       <p class="setting-name" id="theme-l">Light or dark</p>
-      <p class="muted small">System follows your Windows setting. Your choice is saved on this computer.</p>
+      <p class="muted small">System follows your Windows setting. Your choice is saved on this
+      computer, and you can also change it from the top of any page.</p>
     </div>
-    <div class="segmented" role="radiogroup" aria-labelledby="theme-l">
-      {% for value, label, glyph in [("system","System","settings"),("light","Light","sun"),("dark","Dark","moon")] %}
-      <input type="radio" id="theme-{{ value }}" name="theme" value="{{ value }}"{% if loop.first %} checked{% endif %}><label for="theme-{{ value }}">{{ icon(glyph, "s") }} {{ label }}</label>
+    <form method="post" action="/settings/theme" class="segmented theme-choice" role="radiogroup" aria-labelledby="theme-l">
+      {{ csrf_field(csrf) }}
+      {% for value, label, glyph in [("dark","Dark","moon"),("light","Light","sun"),("system","System","monitor")] %}
+      <input type="radio" id="theme-{{ value }}" name="theme" value="{{ value }}"{% if (theme or "dark") == value %} checked{% endif %}><label for="theme-{{ value }}">{{ icon(glyph, "s") }} {{ label }}</label>
       {% endfor %}
-    </div>
+      <noscript><button class="button secondary small" type="submit">Save</button></noscript>
+    </form>
   </div>
 </section>
 

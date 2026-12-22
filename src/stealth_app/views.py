@@ -15,11 +15,11 @@ import json
 import re
 import zipfile
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode, urlsplit
 
 from stealth import __version__, autopilot, score
@@ -35,6 +35,9 @@ from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
 
+if TYPE_CHECKING:
+    from stealth_app import insights
+
 # Statuses ----------------------------------------------------------------------------------
 
 
@@ -42,7 +45,7 @@ from stealth.templates.render import format_date
 class StatusInfo:
     label: str  # short, shown in a badge
     group: str  # which list on the overview it belongs to
-    tone: str  # badge style: action, waiting, good, problem or neutral
+    tone: str  # badge style: action, waiting, good, held, problem or neutral
 
 
 STATUS: dict[Status, StatusInfo] = {
@@ -53,8 +56,8 @@ STATUS: dict[Status, StatusInfo] = {
     Status.REPLIED: StatusInfo("Reply to read", "you", "action"),
     Status.ID_REQUESTED: StatusInfo("They asked for ID", "you", "action"),
     Status.EXTENDED: StatusInfo("They took extra time", "progress", "waiting"),
-    Status.REMOVED: StatusInfo("Removed", "done", "good"),
-    Status.NO_DATA: StatusInfo("Held nothing", "done", "good"),
+    Status.REMOVED: StatusInfo("Deleted", "done", "good"),
+    Status.NO_DATA: StatusInfo("Held nothing", "done", "held"),
     Status.REFUSED: StatusInfo("Refused", "you", "problem"),
     Status.BOUNCED: StatusInfo("Email didn't arrive", "problem", "problem"),
     Status.COMPLAINT_SENT: StatusInfo("Complaint sent", "progress", "waiting"),
@@ -67,12 +70,12 @@ STATUS: dict[Status, StatusInfo] = {
 GROUPS: dict[str, tuple[str, str]] = {
     "approve": (
         "Waiting for your OK",
-        "Letters Stealth has written. Nothing is sent until you approve.",
+        "Letters Stealth has written. They wait until you approve them.",
     ),
     "you": ("Needs you", "Things only you can do, like reading a reply or filling in a web form."),
     "progress": ("In progress", "Letters sent and waiting for an answer. Stealth keeps track."),
     "problem": ("Problems", "Letters that didn't arrive."),
-    "done": ("Done", "Companies that removed you or held nothing. Stealth will check again."),
+    "done": ("Done", "Companies that deleted your data or held nothing. Stealth will check again."),
 }
 
 
@@ -95,7 +98,9 @@ EXPLAIN: dict[Status, str] = {
         "They asked you to prove who you are. Their time limit is paused until you send what "
         "they reasonably need."
     ),
-    Status.REMOVED: "They removed you. Companies re-list people, so Stealth asks again on {next}.",
+    Status.REMOVED: (
+        "They deleted your data. Companies re-list people, so Stealth asks again on {next}."
+    ),
     Status.NO_DATA: "They said they hold nothing about you. Stealth checks again on {next}.",
     Status.REFUSED: "They refused. You can send them a formal complaint, which they must answer.",
     Status.BOUNCED: (
@@ -109,7 +114,7 @@ EXPLAIN: dict[Status, str] = {
         "They had their chance. You can now complain to the ICO, the UK's data protection "
         "regulator."
     ),
-    Status.ESCALATED: "You've reported them to the ICO. Tell Stealth if they remove you.",
+    Status.ESCALATED: "You've reported them to the ICO. Tell Stealth if they delete your data.",
     Status.NEEDS_YOU: "Their time limit has passed and there's a reply nobody has read yet.",
     Status.SKIPPED: "You chose to skip this company.",
 }
@@ -232,12 +237,16 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
     active = sum(len(rows) for rows in groups.values()) - skipped
     percent = round(100 * removed / active) if active else 0
     attention = needs + problems
-    gone = f"{_companies(removed)} {'has' if removed == 1 else 'have'} removed your data"
+    deleted = sum(1 for r in groups["done"] if r.case.status == Status.REMOVED)
+    held = removed - deleted
+    gone = f"{_companies(deleted)} {'has' if deleted == 1 else 'have'} deleted your data"
+    if held:
+        gone += f" and {held} held nothing"
     if not active:
         headline, text = "Nothing to track yet", "Stealth hasn't written to any companies."
     elif attention:
         headline = f"{attention} things need you" if attention > 1 else "1 thing needs you"
-        text = f"{gone} so far. Everything else is in hand."
+        text = f"{gone} so far."
     elif progress:
         headline = "You're protected"
         text = f"{gone}. Stealth is waiting on {progress} more and keeps checking."
@@ -278,6 +287,11 @@ def last_run(settings: Any) -> LastRun:
     return LastRun(f"{day} at {when:%H:%M}", settings.last_auto_result)
 
 
+def score_words(result: score.Score) -> str:
+    """The score in words. Without a check of listings it's only part of the picture, so say so."""
+    return result.words if result.listings_checked else "Not complete: listings aren't checked yet"
+
+
 def nav_counts(groups: dict[str, list[Row]]) -> dict[str, int]:
     """The number beside "Needs you" in the sidebar: everything waiting on the person."""
     return {"/needs": sum(len(groups[key]) for key in ("approve", "you", "problem"))}
@@ -299,7 +313,7 @@ def today_for(profile: Profile) -> date:
 
 # Reply outcomes, in the words a person would use.
 OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
-    ("removed", Status.REMOVED, "They've removed my data"),
+    ("removed", Status.REMOVED, "They've deleted my data"),
     ("no_data", Status.NO_DATA, "They hold no data about me"),
     ("refused", Status.REFUSED, "They refused"),
     ("id_requested", Status.ID_REQUESTED, "They asked for ID or more details"),
@@ -721,3 +735,295 @@ def regulator_wording(text: str, jurisdiction: Jurisdiction) -> str:
     )
     text = text.replace("the ICO", jurisdiction.regulator_short)
     return _ICO_WORD.sub(jurisdiction.regulator_abbr, text)
+
+
+# A company's page: its story, where it is in the journey, and what kind of company it is --------
+
+_ISO_DAY = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
+# Notes the engine keeps for itself. They say nothing the line above them doesn't.
+_QUIET_REASONS = {"new broker", "reply received", "email bounced", "formal complaint sent"}
+
+
+def plain_reason(reason: str) -> str:
+    """An audit-log note in the app's own words: real dates, a capital letter, no shorthand."""
+    if not reason or reason in _QUIET_REASONS:
+        return ""
+
+    def day(match: re.Match[str]) -> str:
+        try:
+            return format_date(date(*(int(g) for g in match.groups())))
+        except ValueError:  # "2026-02-30": not a day, so leave it as it was written
+            return match.group(0)
+
+    text = _ISO_DAY.sub(day, reason)
+    return text[:1].upper() + text[1:] + ("" if text.endswith((".", "?", "!")) else ".")
+
+
+@dataclass(frozen=True)
+class Step:
+    at: datetime
+    day: str  # "22 December 2026"
+    time: str  # "09:00", in the person's own time zone
+    text: str
+    detail: str
+    who: str
+    tone: str  # "good", "waiting", "action", "problem", "accent" or ""
+    glyph: str
+    message_id: int | None = None
+
+
+def _look(entry: Entry) -> tuple[str, str]:
+    if entry.message_id and entry.who == "Stealth":
+        return "send", "accent"
+    if entry.message_id:
+        return ("circle-alert", "problem") if "bounced" in entry.text else ("mail-open", "waiting")
+    if entry.who == "You":
+        return "user", ""
+    if "Deleted" in entry.text:
+        return "circle-check", "good"
+    if "Held nothing" in entry.text:
+        return "circle-check", ""
+    if "failed" in entry.text or "Refused" in entry.text or "didn't arrive" in entry.text:
+        return "circle-alert", "problem"
+    return "clock", ""
+
+
+def story(profile: Profile, case: Case) -> list[Step]:
+    """A case's history for reading, newest first.
+
+    The audit log records a status change beside the letter or reply that caused it. Shown
+    together they say the same thing twice, so a change is left out when something else happened
+    in the same minute; a change on its own stays, in plain words.
+    """
+    from zoneinfo import ZoneInfo
+
+    from stealth.cases.engine import jurisdiction_of
+
+    zone = ZoneInfo(jurisdiction_of(profile).tz)
+    entries = timeline(profile, case)
+    minutes: dict[datetime, int] = {}
+    for entry in entries:
+        if not entry.text.startswith("Now: "):
+            minute = entry.at.replace(second=0, microsecond=0)
+            minutes[minute] = minutes.get(minute, 0) + 1
+    # "Stealth found their reply" and the reply itself are one step: the reply, with the reading.
+    readings = {
+        e.at.replace(second=0, microsecond=0): e.detail
+        for e in entries
+        if e.text == EVENT_TEXT["reply_received"]
+    }
+    replies = {
+        e.at.replace(second=0, microsecond=0)
+        for e in entries
+        if e.message_id and e.who != "Stealth"
+    }
+    steps = []
+    for entry in entries:
+        change = entry.text.startswith("Now: ")
+        minute = entry.at.replace(second=0, microsecond=0)
+        if change and minutes.get(minute):
+            continue
+        if entry.text == EVENT_TEXT["reply_received"] and minute in replies:
+            continue
+        if entry.message_id and entry.who != "Stealth" and readings.get(minute):
+            entry = Entry(entry.at, entry.text, readings[minute], entry.who, entry.message_id)
+        glyph, tone = _look(entry)
+        moment = entry.at if entry.at.tzinfo else entry.at.replace(tzinfo=UTC)
+        local = moment.astimezone(zone)
+        steps.append(
+            Step(
+                at=entry.at,
+                day=format_date(local.date()),
+                time=f"{local:%H:%M}",
+                text=entry.text.removeprefix("Now: ") if change else entry.text,
+                detail=plain_reason(entry.detail)
+                if not entry.message_id or entry.detail.startswith("Stealth's reading")
+                else "",
+                who=entry.who,
+                tone=tone,
+                glyph=glyph,
+                message_id=entry.message_id,
+            )
+        )
+    steps.reverse()
+    return steps
+
+
+JOURNEY = ("Written", "Sent", "Answered", "Settled")
+_STAGE = {
+    Status.DRAFT: 1,
+    Status.QUEUED: 1,
+    Status.AWAITING_FORM: 1,
+    Status.SENT: 2,
+    Status.EXTENDED: 2,
+    Status.BOUNCED: 2,
+    Status.COMPLAINT_SENT: 2,
+    Status.ESCALATED: 2,
+    Status.REPLIED: 3,
+    Status.ID_REQUESTED: 3,
+    Status.NEEDS_YOU: 3,
+    Status.REFUSED: 3,
+    Status.ICO_READY: 3,
+    Status.REMOVED: 4,
+    Status.NO_DATA: 4,
+}
+
+
+def stage(case: Case) -> int:
+    """How far along JOURNEY this company is: 1 to 4, or 0 for one that was skipped."""
+    return _STAGE.get(case.status, 0)
+
+
+# What each kind of company in the broker list does, in a sentence.
+KINDS: dict[str, tuple[str, str]] = {
+    "people-search": (
+        "People-search site",
+        "Lets anyone look a person up by name and shows addresses, phone numbers and relatives.",
+    ),
+    "public-records": (
+        "Public-records company",
+        "Collects records such as the electoral roll, court and company filings, and sells "
+        "access to them.",
+    ),
+    "marketing-list": (
+        "Marketing-list seller",
+        "Sells lists of names and addresses to companies that send post, email and calls.",
+    ),
+    "social-scraper": (
+        "Contact and profile collector",
+        "Gathers work and social profiles, emails and phone numbers, and sells them to sales "
+        "teams.",
+    ),
+    "location-tracking": (
+        "Location-data company",
+        "Collects where phones go, from apps, and sells that movement data.",
+    ),
+    "data-aggregator": (
+        "Advertising-data company",
+        "Builds profiles of interests and behaviour and sells them to advertisers.",
+    ),
+    "other": ("Data company", "Collects and trades personal data."),
+}
+
+
+FILTERS = {
+    "progress": ("In progress", "Letters are waiting to go out or awaiting a reply."),
+    "needs": (
+        "Needs you",
+        "Everything on the Needs you page: letters to approve, replies to read, refusals, "
+        "missed deadlines and letters that didn't arrive.",
+    ),
+    "deleted": ("Deleted", "The company says it deleted your data."),
+    "held": ("Held nothing", "The company says it held no data about you."),
+    "escalated": ("Escalated", "A complaint has been sent or the case is ready to report."),
+    "failed": ("Failed", "The letter bounced or the company refused your request."),
+}
+
+
+def request_filter(row: Row) -> str:
+    status = row.case.status
+    if status == Status.REMOVED:
+        return "deleted"
+    if status == Status.NO_DATA:
+        return "held"
+    if status in (Status.COMPLAINT_SENT, Status.ICO_READY, Status.ESCALATED):
+        return "escalated"
+    if status in (Status.BOUNCED, Status.REFUSED):
+        return "failed"
+    if row.info.group in ("approve", "you"):
+        return "needs"
+    return "" if status == Status.SKIPPED else "progress"
+
+
+def needs_you(row: Row) -> bool:
+    """On the Needs you page, so the filter's count matches the sidebar's.
+
+    A refusal or a bounced letter is under Failed as well: both are true of it.
+    """
+    return row.info.group in ("approve", "you", "problem")
+
+
+@dataclass(frozen=True)
+class RequestRow:
+    row: Row
+    filter: str
+    updated: datetime | None
+    updated_day: str
+    last: str
+
+
+def _matches(case: Case, query: str) -> bool:
+    return query in case.broker_name.casefold() or query in case.broker_domain.casefold()
+
+
+def requests(
+    profile: Profile, *, show: str = "", group: str = "", q: str = "", sort: str = "updated"
+) -> list[RequestRow]:
+    query = q.strip().casefold()
+    result = []
+    for row in rows(profile):
+        key = request_filter(row)
+        if show == "needs":
+            if not needs_you(row):
+                continue
+        elif show in FILTERS:
+            if key != show:
+                continue
+        elif group in GROUPS and row.info.group != group:
+            continue
+        if query and not _matches(row.case, query) and query not in row.case.ref.casefold():
+            continue
+        history = story(profile, row.case)
+        if history:
+            step = history[0]
+            result.append(RequestRow(row, key, step.at, step.day, step.text))
+        else:
+            result.append(RequestRow(row, key, None, "", ""))
+
+    if sort == "company":
+        result.sort(key=lambda r: r.row.case.broker_name.casefold())
+    elif sort == "status":
+        result.sort(key=lambda r: (r.row.info.label.casefold(), r.row.case.broker_name.casefold()))
+    elif sort == "due":
+        result.sort(
+            key=lambda r: (r.row.case.deadline_on is None, r.row.case.deadline_on or date.max)
+        )
+    else:
+        result.sort(key=lambda r: (r.updated is not None, r.updated), reverse=True)
+    return result
+
+
+def request_counts(profile: Profile) -> dict[str, int]:
+    counts = dict.fromkeys(FILTERS, 0)
+    counts[""] = 0
+    for row in rows(profile):
+        counts[""] += 1
+        if (key := request_filter(row)) and key != "needs":
+            counts[key] += 1
+        counts["needs"] += needs_you(row)
+    return counts
+
+
+@dataclass(frozen=True)
+class BrokerRow:
+    row: Row
+    kind: str
+    risk: insights.Risk
+    record: insights.Record
+
+
+def brokers(profile: Profile, *, risk: str = "", q: str = "") -> list[BrokerRow]:
+    from stealth_app import insights
+
+    query = q.strip().casefold()
+    result = []
+    for row in rows(profile):
+        case = row.case
+        rating = insights.risk(case.category)
+        if risk and rating.level.lower() != risk:
+            continue
+        if query and not _matches(case, query):
+            continue
+        kind = KINDS.get(case.category, KINDS["other"])[0]
+        result.append(BrokerRow(row, kind, rating, insights.record(profile, case)))
+    return sorted(result, key=lambda b: b.row.case.broker_name.casefold())

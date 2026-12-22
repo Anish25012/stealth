@@ -32,7 +32,7 @@ from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, autostart, monthly, updates, views
+from stealth_app import app_update, appearance, autostart, insights, monthly, updates, views
 from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
 
 CSRF_FIELD = "csrf"
@@ -44,6 +44,7 @@ TEMPLATES = Environment(
     lstrip_blocks=True,
 )
 TEMPLATES.filters["day"] = lambda d: format_date(d) if d else ""
+TEMPLATES.filters["score_words"] = views.score_words
 TEMPLATES.filters["when"] = lambda dt: f"{format_date(dt.date())}, {dt:%H:%M} UTC"
 
 
@@ -103,6 +104,7 @@ def render(
         # Only then does the page's script ask for the "Install now?" sheet.
         ask_for_update=state.updates_pending() or offered_update(state) is not None,
         version=__version__,
+        theme=appearance.theme(),
         path=request.url.path,
         jurisdiction=jurisdiction,
         **context,
@@ -113,12 +115,21 @@ def render(
 # The sidebar's pages, for before there's a profile: say why they're empty instead of bouncing
 # back to the start, which looked like the click did nothing.
 EMPTY_PAGES: dict[str, tuple[str, str, str]] = {
-    "/cases": (
-        "Companies",
-        "Every company Stealth writes to, and where each one stands.",
+    "/brokers": (
+        "Data brokers",
+        "Every company on your list, what it does and how it has treated your requests.",
         "building-2",
     ),
-    "/scan": ("Scan", "See what people-search sites show about you.", "search"),
+    "/cases": (
+        "Requests",
+        "Every request Stealth has sent or will send, and where each one stands.",
+        "send",
+    ),
+    "/scan": (
+        "Exposure",
+        "Your exposure score, and what people-search sites show about you.",
+        "search",
+    ),
     "/protect": (
         "Protect yourself",
         "A UK checklist of steps you can take yourself, with reminders.",
@@ -257,9 +268,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             raise_due_alerts(state, profile)
             rows = views.rows(profile)
             groups = views.grouped(rows)
+            today = views.today_for(profile)
+            points = insights.progress(profile, today)
             return render(
                 request,
                 "overview.html",
+                totals=(totals := insights.totals(profile, today)),
+                progress_head=insights.headline(totals),
+                points=points,
+                chart=insights.chart(points),
+                activity=insights.recent(profile, 6),
                 profile=profile,
                 title="Stealth",
                 person=profile.person(),
@@ -277,21 +295,47 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             )
 
     @app.get("/cases", response_class=HTMLResponse)
-    def case_list(request: Request, group: str = "") -> Response:
+    def case_list(
+        request: Request, group: str = "", show: str = "", q: str = "", sort: str = "updated"
+    ) -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
-            rows = views.rows(profile)
-            if group in views.GROUPS:
-                rows = [r for r in rows if r.info.group == group]
+            show = show if show in views.FILTERS else ""
+            group = group if not show and group in views.GROUPS else ""
+            q = q.strip()[:80]
+            sort = sort if sort in ("company", "status", "due") else "updated"
             return render(
                 request,
                 "cases.html",
                 profile=profile,
-                title="Companies",
-                rows=rows,
-                group=group if group in views.GROUPS else "",
+                title="Requests",
+                requests=views.requests(profile, show=show, group=group, q=q, sort=sort),
+                counts=views.request_counts(profile),
+                filters=views.FILTERS,
+                show=show,
+                group=group,
+                q=q,
+                sort=sort,
                 group_text=views.GROUPS,
+            )
+
+    @app.get("/brokers", response_class=HTMLResponse)
+    def broker_list(request: Request, risk: str = "", q: str = "") -> Response:
+        with opened(state) as profile:
+            if profile is None:
+                return not_set_up(request)
+            risk = risk if risk in ("higher", "medium", "lower") else ""
+            q = q.strip()[:80]
+            return render(
+                request,
+                "brokers.html",
+                profile=profile,
+                title="Data brokers",
+                brokers=views.brokers(profile, risk=risk, q=q),
+                total=len(views.rows(profile)),
+                risk=risk,
+                q=q,
             )
 
     @app.get("/cases/{broker_id}", response_class=HTMLResponse)
@@ -313,7 +357,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 case=case,
                 info=views.status_info(case, today, settings),
                 explanation=views.explain(case, today, settings),
-                timeline=views.timeline(profile, case),
+                story=views.story(profile, case),
+                journey=views.JOURNEY,
+                stage=views.stage(case),
+                record=insights.record(profile, case),
+                risk=insights.risk(broker.category if broker else None),
+                kind=views.KINDS.get(broker.category) if broker else None,
                 outcomes=views.outcomes_for(case),
                 reply=views.latest_reply(profile, case),
                 suggestion=views.suggestion(
@@ -356,8 +405,21 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 headers={"Content-Disposition": attachment(f"stealth-{case.broker_id}.zip")},
             )
 
+    @app.get("/activity", response_class=HTMLResponse)
+    def activity_log(request: Request) -> Response:
+        with opened(state) as profile:
+            if profile is None:
+                return not_set_up(request)
+            return render(
+                request,
+                "activity.html",
+                profile=profile,
+                title="Activity",
+                activity=insights.recent(profile, 200),
+            )
+
     @app.get("/approve", response_class=HTMLResponse)
-    def approve_page(request: Request) -> Response:
+    def approve_page(request: Request, start: str = "") -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
@@ -374,8 +436,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Waiting for your OK",
                 letters=letters,
+                started=bool(start),
                 account=profile.mail_account(),
                 daily_limit=settings.daily_send_limit,
+                settings=settings,
             )
 
     @app.get("/jobs/{job_id}", response_class=HTMLResponse)
@@ -409,6 +473,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 return not_set_up(request)
             rows = views.rows(profile)
             groups = views.grouped(rows)
+            by_month = insights.by_month(profile)
             return render(
                 request,
                 "reports.html",
@@ -421,6 +486,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 sent=[r for r in rows if r.case.last_request_on],
                 score=views.exposure(profile),
                 months=monthly.available(profile),
+                figures={m.key: m for m in by_month},
+                bars=insights.bars(by_month),
+                totals=insights.totals(profile, views.today_for(profile)),
                 nav_counts=views.nav_counts(groups),
             )
 
@@ -452,6 +520,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 "monthly.html",
                 title=f"{report.month.label} report",
                 report=report,
+                outcomes=insights.outcomes(profile, report.month),
                 older=report.month.previous() if report.month.previous() in months else None,
                 newer=newer if newer in months else None,
                 nav_counts=views.nav_counts(views.grouped(views.rows(profile))),
@@ -487,6 +556,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 google_available=google_oauth.client() is not None,
                 **update_context(),
             )
+
+    @app.post("/settings/theme")
+    async def choose_theme(request: Request) -> Response:
+        form = await read_form(request)
+        appearance.set_theme(first(form, "theme"))
+        # The page's script changes the colours itself and wants no page back.
+        if request.headers.get("x-requested-with") == "stealth":
+            return Response(status_code=204)
+        back = first(form, "back")
+        return redirect(back if back.startswith("/") and not back.startswith("//") else "/settings")
 
     @app.post("/settings/updates")
     async def update_setting(request: Request) -> Response:

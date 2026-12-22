@@ -9,10 +9,19 @@
     <p>Stealth has written {{ letters|length }} letter{{ "" if letters|length == 1 else "s" }}.
     Read them, untick any you don't want to send, then approve.</p>
     {% else %}
-    <p>Nothing is ever sent without your OK.</p>
+    <p>{% if settings and settings.autopilot %}No letters are waiting. Autopilot sends first letters to the companies on your main list by itself; any other letter waits here for your OK.{% else %}Nothing is ever sent without your OK.{% endif %}</p>
     {% endif %}
   </div>
 </div>
+{% if started %}
+<section class="card started" role="status" aria-labelledby="started-h">
+  <span class="glyph l tone-good">{{ icon("circle-check", "l") }}</span>
+  <div>
+    <h2 id="started-h">Stealth is set up</h2>
+    <p class="muted">{% if letters %}Your first {{ "letter is" if letters|length == 1 else letters|length ~ " letters are" }} written and waiting below. Approve them and your requests are on their way.{% else %}Stealth will write your first letters at its next daily check.{% endif %}</p>
+  </div>
+</section>
+{% endif %}
 {% if letters %}
 <form method="post" action="/approve">
   {{ csrf_field(csrf) }}
@@ -52,7 +61,7 @@
     <span class="glyph l tone-good">{{ icon("mail-open", "xl") }}</span>
     <h2>Nothing to approve</h2>
     <p>When Stealth has new letters ready, they'll appear here first.</p>
-    <p><a class="button secondary" href="/">Back to the overview</a></p>
+    <p><a class="button secondary" href="/">Back to the dashboard</a></p>
   </div>
 </section>
 {% endif %}

@@ -1,0 +1,167 @@
+{% from "_macros.html" import badge, csrf_field, icon, avatar %}
+
+{# Progress over time, drawn by the server from the stored history: no script, no library. #}
+{% macro progress_chart(chart, points, size="") %}
+{% if chart.written_line %}
+<figure class="chart{{ " " ~ size if size }}">
+  <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="Since {{ points[0].day|day }}: {{ chart.last.written }} companies written to, {{ chart.last.deleted }} deleted your data, {{ chart.last.held_nothing }} held nothing." preserveAspectRatio="none">
+    {% for value, y in chart.y_ticks %}
+    <line class="chart-grid" x1="0" x2="{{ chart.width }}" y1="{{ y }}" y2="{{ y }}"></line>
+    {% endfor %}
+    <path class="chart-held" d="{{ chart.held_area }}"></path>
+    <path class="chart-deleted" d="{{ chart.deleted_area }}"></path>
+    <path class="chart-written" d="{{ chart.written_line }}"></path>
+  </svg>
+  <div class="chart-y" aria-hidden="true">{% for value, y in chart.y_ticks|reverse %}<span>{{ value }}</span>{% endfor %}</div>
+  <div class="chart-x" aria-hidden="true">{% for label, x in chart.x_labels %}<span>{{ label }}</span>{% endfor %}</div>
+</figure>
+{% else %}
+<div class="empty chart-empty">
+  <span class="glyph l tone-accent">{{ icon("trending-up", "xl") }}</span>
+  <h3>Your progress will show here</h3>
+  <p>Once Stealth has been running for a couple of days, this chart shows the companies it has
+  written to and what they did.</p>
+</div>
+{% endif %}
+{% endmacro %}
+
+{% macro chart_legend(totals) %}
+<ul class="legend" aria-label="What the chart shows">
+  <li><span class="key key-written"></span>Written to <strong>{{ totals.written }}</strong></li>
+  <li><span class="key key-deleted"></span>Deleted your data <strong>{{ totals.deleted }}</strong></li>
+  <li><span class="key key-held"></span>Held nothing <strong>{{ totals.held_nothing }}</strong></li>
+</ul>
+{% endmacro %}
+
+{% macro needs_rows(groups, limit=5) %}
+<ul class="rows">
+  {% if groups.approve %}
+  <li><a class="row" href="/approve">
+    <span class="glyph tone-action">{{ icon("mail") }}</span>
+    <span class="row-main">
+      <span class="row-title">{{ groups.approve|length }} letter{{ "" if groups.approve|length == 1 else "s" }} waiting for your OK</span>
+      <span class="row-text">{% if settings and settings.autopilot %}Autopilot doesn't send these. They wait until you approve them.{% else %}Stealth never sends a letter you haven't approved.{% endif %}</span>
+    </span>
+    <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
+  </a></li>
+  {% endif %}
+  {% for row in (groups.you + groups.problem)[:(limit - 1 if groups.approve else limit)] %}
+  <li><a class="row" href="/cases/{{ row.case.broker_id|urlencode }}">
+    {{ avatar(row.case.broker_name) }}
+    <span class="row-main">
+      <span class="row-title">{{ row.case.broker_name }}</span>
+      <span class="row-text">{{ row.explanation }}</span>
+    </span>
+    <span class="row-end">{{ badge(row.info) }}{{ icon("chevron-right", "s chevron") }}</span>
+  </a></li>
+  {% endfor %}
+</ul>
+{% endmacro %}
+
+{% macro all_clear() %}
+<div class="empty">
+  <span class="glyph l tone-good">{{ icon("circle-check", "xl") }}</span>
+  <h3>Nothing needs you right now</h3>
+  <p>Stealth is waiting for companies to answer, and checks for replies every day.</p>
+</div>
+{% endmacro %}
+
+{% macro activity_list(activity) %}
+{% if activity %}
+<ol class="feed">
+  {% for item in activity %}
+  <li>
+    <span class="glyph{{ " tone-" ~ item.tone if item.tone }}">{{ icon(item.glyph) }}</span>
+    <div class="feed-body">
+      <p class="what">{{ item.text }}</p>
+      <p class="when"><a href="/cases/{{ item.broker_id|urlencode }}">{{ item.company }}</a> · {{ item.day }}</p>
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<div class="empty">
+  <span class="glyph l">{{ icon("history", "xl") }}</span>
+  <h3>Nothing has happened yet</h3>
+  <p>Letters, replies and outcomes appear here as they happen.</p>
+</div>
+{% endif %}
+{% endmacro %}
+
+{# The five figures. "Deleted" and "Held nothing" are never added together. #}
+{% macro totals_strip(totals) %}
+<div class="strip" role="group" aria-label="Totals">
+  {% for key, href, glyph, tone, number, label, note in [
+    ("written", "/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
+    ("progress", "/cases?show=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
+    ("deleted", "/cases?show=deleted", "circle-check", "good", totals.deleted, "Deleted", "confirmed they deleted your data"),
+    ("held", "/cases?show=held", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
+    ("scheduled", "/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
+  ] %}
+  <a class="strip-cell" href="{{ href }}" data-stat="{{ key }}">
+    <span class="strip-label"><span class="strip-icon{{ " tone-" ~ tone if tone }}">{{ icon(glyph, "s") }}</span>{{ label }}</span>
+    <span class="strip-number">{{ number }}</span><span class="strip-note">{{ note }}</span>
+  </a>
+  {% endfor %}
+</div>
+{% endmacro %}
+
+{% macro autopilot_intro(settings, csrf, autopilot_suggest) %}
+<form method="post" action="/autopilot/choose" class="card banner" aria-labelledby="autopilot-intro-h" data-autopilot-intro>
+  {{ csrf_field(csrf) }}
+  <span class="glyph tone-accent">{{ icon("send") }}</span>
+  <div class="banner-text">
+    <h2 id="autopilot-intro-h">{% if settings.autopilot %}Autopilot is on{% else %}Let Stealth run itself?{% endif %}</h2>
+    <p class="muted">{% if settings.autopilot %}Stealth looks after your requests by itself, once a day.{% else %}With Autopilot, Stealth looks after your requests by itself, once a day. It's off at the moment, so nothing goes without your OK.{% endif %}</p>
+    <details class="banner-more">
+      <summary>What Autopilot does{% if not settings.autopilot %}, and when it starts{% endif %}</summary>
+      {% include "_autopilot_text.html" %}
+      {% if not settings.autopilot %}
+      <div class="field">
+        <label for="f-intro-from">Start first letters on <span class="muted">(optional)</span></label>
+        <input id="f-intro-from" name="autopilot_from" type="date" value="{{ autopilot_suggest }}">
+        <p class="muted small">{% if autopilot_suggest %}You have letters waiting for your OK, so
+        Autopilot holds them until this date, then sends them in daily batches. Clear it to start
+        straight away.{% else %}Leave it empty to start straight away.{% endif %}</p>
+      </div>
+      {% endif %}
+    </details>
+  </div>
+  <div class="button-row banner-actions">
+    {% if settings.autopilot %}
+    <button class="button" type="submit" name="autopilot" value="yes">Got it</button>
+    <button class="button secondary" type="submit" name="autopilot" value="no">Turn Autopilot off</button>
+    {% else %}
+    <button class="button" type="submit" name="autopilot" value="yes">Turn on Autopilot</button>
+    <button class="button secondary" type="submit" name="autopilot" value="no">Not now</button>
+    {% endif %}
+  </div>
+</form>
+{% endmacro %}
+
+{# Three bars a month: letters sent, replies, and deleted with held nothing stacked on it. Drawn by the server; see insights.bars. #}
+{% macro month_bars(chart) %}
+{% if chart.bars %}
+<figure class="bars">
+  <svg viewBox="0 0 {{ chart.width }} {{ chart.height }}" role="img" aria-label="{{ chart.summary }}">
+    {% for value, y in chart.grid %}
+    <line class="chart-grid" x1="34" x2="{{ chart.width }}" y1="{{ y }}" y2="{{ y }}"></line>
+    <text class="bars-axis" x="26" y="{{ y + 4 }}" text-anchor="end">{{ value }}</text>
+    {% endfor %}
+    {% for bar in chart.bars %}
+    <rect class="bar bar-{{ bar.series }}" x="{{ bar.x }}" y="{{ bar.y }}" width="{{ bar.width }}" height="{{ bar.height }}" rx="3"></rect>
+    {% if bar.label %}<text class="bars-value" x="{{ bar.middle }}" y="{{ bar.above }}" text-anchor="middle">{{ bar.label }}</text>{% endif %}
+    {% endfor %}
+    {% for label, x in chart.labels %}
+    <text class="bars-axis" x="{{ x }}" y="{{ chart.height - 8 }}" text-anchor="middle">{{ label }}</text>
+    {% endfor %}
+  </svg>
+</figure>
+{% else %}
+<div class="empty chart-empty">
+  <span class="glyph l tone-accent">{{ icon("activity", "xl") }}</span>
+  <h3>Nothing to chart yet</h3>
+  <p>Once Stealth has sent its first letters, this shows what happened each month.</p>
+</div>
+{% endif %}
+{% endmacro %}
