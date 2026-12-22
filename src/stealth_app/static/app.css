@@ -1106,14 +1106,17 @@
   .banner-more { margin-top: var(--space-3); }
   .banner-more summary { cursor: pointer; color: var(--accent-text); font-weight: 600; font-size: var(--text-callout); }
   .banner-more[open] summary { margin-bottom: var(--space-3); }
-  .banner-actions { margin: 0; max-width: 20rem; }
-  .banner-actions .field { margin-bottom: var(--space-3); }
-  .banner-actions .button-row { margin: 0; }
+  .banner-actions { margin: 0; align-self: center; flex-wrap: nowrap; }
+  .banner-more .field { margin: var(--space-4) 0 0; max-width: 22rem; }
+  .panel-side { display: grid; gap: var(--space-3); justify-items: end; }
+  .score-chip { display: inline-flex; align-items: center; gap: var(--space-2); padding: .375rem .75rem; border-radius: var(--radius-pill); background: var(--fill); color: var(--text); text-decoration: none; font-size: var(--text-footnote); font-weight: 600; }
+  .score-chip:hover { background: var(--fill-hover); }
+  .score-chip strong { font-size: var(--text-callout); font-variant-numeric: tabular-nums; }
+  .score-chip .muted { font-weight: 400; }
 
   /* The chart. The server draws the shapes; these rules only colour them. */
   .chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-3); margin: 0; }
-  .chart svg { grid-column: 2; grid-row: 1; width: 100%; height: 13.75rem; display: block; overflow: visible; }
-  .chart.short svg { height: 9.5rem; }
+  .chart svg { grid-column: 2; grid-row: 1; width: 100%; height: 11.5rem; display: block; overflow: visible; }
   .chart-grid { stroke: var(--separator); stroke-width: 1; vector-effect: non-scaling-stroke; }
   .chart-written { fill: none; stroke: var(--accent-vivid); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .chart-deleted { fill: var(--good-dot); opacity: .9; }
@@ -1134,7 +1137,7 @@
   .key-needs, .stack-needs { background: var(--action-dot); fill: var(--action-dot); }
   .key-problems, .stack-problems { background: var(--problem-dot); fill: var(--problem-dot); }
 
-  /* Direction A: one panel, chart on top, the totals as its footer. */
+  /* One panel: chart on top, the totals as its footer. */
   .panel { padding: 0; overflow: hidden; }
   .panel-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-4); padding: var(--space-5) var(--space-5) var(--space-4); }
   .panel-head p { margin: 0; max-width: 40rem; }
@@ -1170,23 +1173,7 @@
   .feed .when a { color: inherit; text-decoration: none; }
   .feed .when a:hover { color: var(--accent-text); text-decoration: underline; }
 
-  /* Direction B: what needs you leads, the figures sit beside it. */
-  .lead-grid { display: grid; grid-template-columns: minmax(0, 3fr) minmax(17rem, 2fr); gap: var(--space-5); align-items: stretch; margin-bottom: var(--space-5); }
-  .lead-grid > .card { margin: 0; }
-  .focus { box-shadow: var(--shadow-2), inset 0 0 0 1px var(--separator), inset 0 3px 0 var(--action-dot); }
-  .focus.calm { box-shadow: var(--shadow-2), inset 0 0 0 1px var(--separator), inset 0 3px 0 var(--good-dot); }
-  .focus .rows { margin-top: var(--space-4); border-top: 1px solid var(--separator); }
-  .focus-foot { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: var(--space-4) 0 0; }
-  .stack { display: block; width: 100%; height: .75rem; margin: var(--space-4) 0; border-radius: var(--radius-pill); }
-  .tally { margin: 0 0 var(--space-4); display: grid; }
-  .tally > div { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: .5rem 0; border-top: 1px solid var(--separator); }
-  .tally > div:first-child { border-top: 0; }
-  .tally dt { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--text-2); }
-  .tally dd { margin: 0; font: 700 1.125rem/1 var(--font-display); font-variant-numeric: tabular-nums; }
-  .tally-extra dt .icon { color: var(--text-2); }
-
   /* The company page ----------------------------------------------------------------------- */
-  .card.now .lead { font: 600 var(--text-title-3)/1.4 var(--font-display); letter-spacing: -.01em; margin: 0 0 var(--space-4); max-width: 44rem; }
   .band .lead { font-size: 1.0625rem; margin: var(--space-4) 0; max-width: 48rem; }
   .band { padding: 0; overflow: hidden; }
   .band > :not(.strip) { margin-inline: var(--space-5); }
@@ -1227,14 +1214,12 @@
 }
 
 @layer layout {
-  .two-col.flip { grid-template-columns: minmax(16rem, 2fr) minmax(0, 3fr); }
-  .dash-grid .row-text, .focus .row-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
-  .sub-head { margin: var(--space-5) 0 var(--space-3); padding-top: var(--space-4); border-top: 1px solid var(--separator); }
-  .sub-head h3 { margin: 0; font-size: var(--text-callout); }
+  .dash-grid .row-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; }
   @media (max-width: 62rem) {
-    .dash-grid, .lead-grid, .two-col.flip { grid-template-columns: minmax(0, 1fr); }
+    .dash-grid { grid-template-columns: minmax(0, 1fr); }
     .banner { grid-template-columns: auto minmax(0, 1fr); }
-    .banner-actions { grid-column: 1 / -1; max-width: none; }
+    .banner-actions { grid-column: 1 / -1; flex-wrap: wrap; }
+    .panel-side { justify-items: start; }
   }
   @media (max-width: 48rem) {
     .strip, .strip.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }

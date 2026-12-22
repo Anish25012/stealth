@@ -7,7 +7,6 @@ a batch of sends) runs as a background job with a progress page that refreshes i
 
 from __future__ import annotations
 
-import os
 import secrets
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -105,7 +104,6 @@ def render(
         ask_for_update=state.updates_pending() or offered_update(state) is not None,
         version=__version__,
         theme=appearance.theme(),
-        design=os.environ.get("STEALTH_DESIGN", "a"),
         path=request.url.path,
         jurisdiction=jurisdiction,
         **context,

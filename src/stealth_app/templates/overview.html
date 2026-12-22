@@ -30,60 +30,7 @@
 {% else %}Daily checks are off. <a href="/settings">Turn them on</a>{% endif %}
 {% endset %}
 
-{% if design == "b" %}
-{# Direction B: what needs you leads; the figures sit beside it. #}
-<div class="lead-grid">
-  <section class="card focus{{ " calm" if summary.tone == "good" }}" aria-labelledby="status-h">
-    <p class="eyebrow{{ " tone-action" if summary.tone != "good" }}">{{ icon("shield-check" if summary.tone == "good" else "inbox", "s") }} {{ "Protection" if summary.tone == "good" else "Needs you" }}</p>
-    <h2 id="status-h" class="hero-title">{{ summary.headline }}</h2>
-    <p class="muted">{{ summary.text }}</p>
-    {% if summary.needs or summary.problems %}
-    {{ needs_rows(groups, 4) }}
-    <p class="focus-foot">{% if groups.approve %}<a class="button" href="/approve">Read and approve</a> {% endif %}<a class="button secondary" href="/needs">See all {{ summary.needs + summary.problems }}</a></p>
-    {% else %}{{ all_clear() }}{% endif %}
-  </section>
-
-  <section class="card outcome" aria-labelledby="stand-h">
-    <h2 id="stand-h">Where your requests stand</h2>
-    {% set parts = [("deleted", "Deleted", totals.deleted), ("held", "Held nothing", totals.held_nothing), ("progress", "In progress", totals.in_progress), ("needs", "Need you", totals.needs_you), ("problems", "Problems", totals.problems)] %}
-    {% set sum = totals.deleted + totals.held_nothing + totals.in_progress + totals.needs_you + totals.problems %}
-    {% if sum %}
-    <svg class="stack" viewBox="0 0 100 4" preserveAspectRatio="none" role="img" aria-label="{% for key, label, n in parts %}{{ label }}: {{ n }}{{ ", " if not loop.last }}{% endfor %}">
-      {% set ns = namespace(x=0) %}
-      {% for key, label, n in parts if n %}
-      <rect class="stack-{{ key }}" x="{{ ns.x }}" y="0" width="{{ [100 * n / sum - 0.6, 0.4]|max }}" height="4" rx="1"></rect>
-      {% set ns.x = ns.x + 100 * n / sum %}
-      {% endfor %}
-    </svg>
-    {% endif %}
-    <dl class="tally">
-      {% for key, label, n in parts %}
-      <div><dt><span class="key key-{{ key }}"></span>{{ label }}</dt><dd>{{ n }}</dd></div>
-      {% endfor %}
-      <div class="tally-extra"><dt>{{ icon("calendar", "s") }} Scheduled</dt><dd>{{ totals.scheduled }}</dd></div>
-      <div class="tally-extra"><dt>{{ icon("shield", "s") }} <a href="/scan">Exposure score</a></dt><dd>{{ score.value }}</dd></div>
-    </dl>
-    <p class="small muted">{{ checks }}</p>
-    <div class="card-head sub-head">
-      <h3 id="activity-h">Recent activity</h3>
-      <a class="more" href="/activity">Full log</a>
-    </div>
-    {{ activity_list(activity[:3]) }}
-  </section>
-</div>
-
-<section class="card" aria-labelledby="progress-h">
-  <div class="card-head">
-    <h2 id="progress-h">Progress over time</h2>
-    {{ chart_legend(totals) }}
-  </div>
-  {{ progress_chart(chart, points, "short") }}
-</section>
-
-{% include "_alerts.html" %}
-
-{% else %}
-{# Direction A: the chart leads, with the totals as its footer. #}
+{# The chart leads, with the totals as its footer. #}
 <section class="card panel" aria-labelledby="status-h">
   <div class="panel-head">
     <div>
@@ -91,7 +38,10 @@
       <h2 id="status-h" class="hero-title">{{ summary.headline }}</h2>
       <p class="muted">{{ summary.text }} <span class="small">{{ checks }}</span></p>
     </div>
-    {{ chart_legend(totals) }}
+    <div class="panel-side">
+      <a class="score-chip" href="/scan">{{ icon("shield", "s") }} Exposure score <strong>{{ score.value }}</strong><span class="muted">/ 100</span></a>
+      {{ chart_legend(totals) }}
+    </div>
   </div>
   {{ progress_chart(chart, points) }}
   {{ totals_strip(totals) }}
@@ -117,7 +67,6 @@
     {{ activity_list(activity) }}
   </section>
 </div>
-{% endif %}
 
 {% call help() %}
 <p><strong>The chart</strong> is drawn from Stealth's own record of what happened. The blue line is

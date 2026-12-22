@@ -106,7 +106,7 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
   if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
   if (document.body.classList.contains("refreshing")) return;
   const ease = (t) => 1 - Math.pow(1 - t, 4);
-  document.querySelectorAll(".ring-number, .stat-number").forEach((el, i) => {
+  document.querySelectorAll(".ring-number, .stat-number, .strip-number").forEach((el, i) => {
     const match = el.textContent.trim().match(/^(\d+)(.*)$/);
     if (!match) return;
     const target = Number(match[1]);

@@ -91,14 +91,14 @@
 {# The five figures. "Deleted" and "Held nothing" are never added together. #}
 {% macro totals_strip(totals) %}
 <dl class="strip" aria-label="Totals">
-  {% for href, glyph, tone, number, label, note in [
-    ("/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
-    ("/cases?group=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
-    ("/cases?group=done", "circle-check", "good", totals.deleted, "Deleted", "confirmed they removed you"),
-    ("/cases?group=done", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
-    ("/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
+  {% for key, href, glyph, tone, number, label, note in [
+    ("written", "/cases", "send", "accent", totals.written, "Requests sent", "companies written to"),
+    ("progress", "/cases?group=progress", "hourglass", "waiting", totals.in_progress, "In progress", "waiting for an answer"),
+    ("deleted", "/cases?group=done", "circle-check", "good", totals.deleted, "Deleted", "confirmed they removed you"),
+    ("held", "/cases?group=done", "circle-x", "", totals.held_nothing, "Held nothing", "said they had no data"),
+    ("scheduled", "/cases", "calendar", "", totals.scheduled, "Scheduled", "letters and repeat checks booked"),
   ] %}
-  <a class="strip-cell" href="{{ href }}">
+  <a class="strip-cell" href="{{ href }}" data-stat="{{ key }}">
     <dt><span class="strip-icon{{ " tone-" ~ tone if tone }}">{{ icon(glyph, "s") }}</span>{{ label }}</dt>
     <dd><span class="strip-number">{{ number }}</span><span class="strip-note">{{ note }}</span></dd>
   </a>
@@ -107,28 +107,27 @@
 {% endmacro %}
 
 {% macro autopilot_intro(settings, csrf, autopilot_suggest) %}
-<section class="card banner" aria-labelledby="autopilot-intro-h" data-autopilot-intro>
+<form method="post" action="/autopilot/choose" class="card banner" aria-labelledby="autopilot-intro-h" data-autopilot-intro>
+  {{ csrf_field(csrf) }}
   <span class="glyph tone-accent">{{ icon("send") }}</span>
   <div class="banner-text">
     <h2 id="autopilot-intro-h">{% if settings.autopilot %}Autopilot is on{% else %}Let Stealth run itself?{% endif %}</h2>
-    <p class="muted">{% if settings.autopilot %}Stealth looks after your requests by itself, once a day.{% else %}With Autopilot, Stealth looks after your requests by itself, once a day. It's off for you at the moment, so nothing goes without your OK.{% endif %}</p>
+    <p class="muted">{% if settings.autopilot %}Stealth looks after your requests by itself, once a day.{% else %}With Autopilot, Stealth looks after your requests by itself, once a day. It's off at the moment, so nothing goes without your OK.{% endif %}</p>
     <details class="banner-more">
-      <summary>What Autopilot does, and what it never does</summary>
+      <summary>What Autopilot does{% if not settings.autopilot %}, and when it starts{% endif %}</summary>
       {% include "_autopilot_text.html" %}
+      {% if not settings.autopilot %}
+      <div class="field">
+        <label for="f-intro-from">Start first letters on <span class="muted">(optional)</span></label>
+        <input id="f-intro-from" name="autopilot_from" type="date" value="{{ autopilot_suggest }}">
+        <p class="muted small">{% if autopilot_suggest %}You have letters waiting for your OK, so
+        Autopilot holds them until this date, then sends them in daily batches. Clear it to start
+        straight away.{% else %}Leave it empty to start straight away.{% endif %}</p>
+      </div>
+      {% endif %}
     </details>
   </div>
-  <form method="post" action="/autopilot/choose" class="banner-actions">
-    {{ csrf_field(csrf) }}
-    {% if not settings.autopilot %}
-    <div class="field">
-      <label for="f-intro-from">Start first letters on <span class="muted">(optional)</span></label>
-      <input id="f-intro-from" name="autopilot_from" type="date" value="{{ autopilot_suggest }}">
-      <p class="muted small">{% if autopilot_suggest %}You have letters waiting for your OK, so
-      Autopilot holds them until this date, then sends them in daily batches. Clear it to start
-      straight away.{% else %}Leave it empty to start straight away.{% endif %}</p>
-    </div>
-    {% endif %}
-    <div class="button-row">
+  <div class="button-row banner-actions">
     {% if settings.autopilot %}
     <button class="button" type="submit" name="autopilot" value="yes">Got it</button>
     <button class="button secondary" type="submit" name="autopilot" value="no">Turn Autopilot off</button>
@@ -136,7 +135,6 @@
     <button class="button" type="submit" name="autopilot" value="yes">Turn on Autopilot</button>
     <button class="button secondary" type="submit" name="autopilot" value="no">Not now</button>
     {% endif %}
-    </div>
-  </form>
-</section>
+  </div>
+</form>
 {% endmacro %}

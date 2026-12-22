@@ -79,17 +79,6 @@
 
 {% endset %}
 
-{% set facts %}
-<dl class="facts-list">
-  {% if case.last_request_on %}<div><dt>Last letter sent</dt><dd>{{ case.last_request_on|day }}</dd></div>{% endif %}
-  {% if case.deadline_on %}<div><dt>Reply due by</dt><dd>{{ case.deadline_on|day }}</dd></div>{% endif %}
-  {% if case.complaint_on %}<div><dt>Complaint sent</dt><dd>{{ case.complaint_on|day }}</dd></div>{% endif %}
-  {% if case.next_action_on and case.next_action_on != case.deadline_on %}<div><dt>Next check</dt><dd>{{ case.next_action_on|day }}</dd></div>{% endif %}
-  <div><dt>Contact</dt><dd>{{ case.contact or "Web form only" }}</dd></div>
-  <div><dt>Reference</dt><dd class="mono">{{ case.ref }}</dd></div>
-</dl>
-{% endset %}
-
 {% set about %}
 {% if kind %}<p class="kind"><strong>{{ kind[0] }}.</strong> {{ kind[1] }}</p>{% endif %}
 <dl class="ratings">
@@ -181,7 +170,7 @@
 {% endset %}
 
 {% set evidence %}
-  <section class="card{{ " quiet" if design == "b" }}" aria-labelledby="evidence-h">
+  <section class="card" aria-labelledby="evidence-h">
     <h2 id="evidence-h">Evidence</h2>
     <p class="muted">A zip with every email exactly as sent or received, and a tamper-evident log.
     It's what you'd attach to a complaint to the ICO.</p>
@@ -202,8 +191,6 @@
   {% endif %}
 {% endset %}
 
-{% if design == "b" %}
-{# Direction B: one summary band across the top, the story down the side. #}
 <section class="card band" aria-labelledby="now-h">
   <div class="band-head">
     <div class="title">
@@ -222,53 +209,13 @@
   <dl class="strip four">
     <div class="strip-cell"><dt>Last letter sent</dt><dd><span class="strip-value">{{ case.last_request_on|day if case.last_request_on else "Not sent yet" }}</span></dd></div>
     <div class="strip-cell"><dt>Reply due by</dt><dd><span class="strip-value">{{ case.deadline_on|day if case.deadline_on else "No deadline running" }}</span></dd></div>
-    <div class="strip-cell"><dt>Risk to you</dt><dd><span class="strip-value">{{ risk.level }}</span></dd></div>
-    <div class="strip-cell"><dt>Their record with you</dt><dd><span class="strip-value">{{ record.label }}</span></dd></div>
+    <div class="strip-cell"><dt>{{ "Complaint sent" if case.complaint_on else "Next check" }}</dt><dd><span class="strip-value">{% if case.complaint_on %}{{ case.complaint_on|day }}{% elif case.next_action_on %}{{ case.next_action_on|day }}{% else %}Nothing booked{% endif %}</span></dd></div>
+    <div class="strip-cell"><dt>Reference</dt><dd><span class="strip-value mono">{{ case.ref }}</span></dd></div>
   </dl>
 </section>
 
-<div class="two-col flip">
-  <section class="card" aria-labelledby="history-h">
-    <h2 id="history-h">History</h2>
-    {{ history }}
-  </section>
-  <div>
-    {{ actions }}
-    {{ escalate }}
-    <section class="card" aria-labelledby="about-h">
-      <h2 id="about-h">About this company</h2>
-      {{ about }}
-      <dl class="facts-list inline">
-        <div><dt>Contact</dt><dd>{{ case.contact or "Web form only" }}</dd></div>
-        <div><dt>Reference</dt><dd class="mono">{{ case.ref }}</dd></div>
-      </dl>
-    </section>
-    {{ evidence }}
-    {{ skip }}
-  </div>
-</div>
-
-{% else %}
-{# Direction A: the request and its story on the left, the company on the right. #}
-<div class="page-head">
-  <div class="title">
-    {{ avatar(case.broker_name, "l") }}
-    <div>
-      <h1>{{ case.broker_name }}</h1>
-      <p>{{ case.broker_domain }}{% if kind %} · {{ kind[0] }}{% endif %}</p>
-    </div>
-  </div>
-  <div>{{ badge(info) }}</div>
-</div>
-
 <div class="two-col">
 <div>
-  <section class="card now" aria-labelledby="now-h">
-    <p class="eyebrow">{{ icon("activity", "s") }} Where this stands</p>
-    <h2 id="now-h" class="lead">{{ explanation }}</h2>
-    {{ journey_bar }}
-    {{ notice }}
-  </section>
   {{ actions }}
   <section class="card" aria-labelledby="history-h">
     <div class="card-head"><h2 id="history-h">History</h2><span class="muted small">Newest first</span></div>
@@ -277,20 +224,18 @@
 </div>
 
 <div class="rail">
-  <section class="card" aria-labelledby="glance-h">
-    <h2 id="glance-h">At a glance</h2>
-    {{ facts }}
-  </section>
   <section class="card" aria-labelledby="about-h">
     <h2 id="about-h">About this company</h2>
     {{ about }}
+    <dl class="facts-list inline">
+      <div><dt>Contact</dt><dd>{{ case.contact or "Web form only" }}</dd></div>
+    </dl>
   </section>
   {{ escalate }}
   {{ evidence }}
   {{ skip }}
 </div>
 </div>
-{% endif %}
 
 {% call help() %}
 <p><strong>Where this stands</strong> says what's happening now and what Stealth will do next.</p>

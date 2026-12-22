@@ -154,12 +154,22 @@ def test_with_no_profile_every_tab_opens_and_says_why_its_empty(client, url, tit
 
 def test_overview_counts_every_group(client, demo):
     page = client.get("/").text
-    stat = r'data-stat="(\w+)".*?<span class="stat-number">(\d+)</span>'
+    stat = r'data-stat="(\w+)".*?<span class="strip-number">(\d+)</span>'
     counts = dict(re.findall(stat, page, re.S))
-    # Needs you is the letters to approve (2) plus the things only the person can do (3): a reply
-    # to read, a web form, and a late company whose complaint waits for an OK.
-    assert counts.pop("score").isdigit()  # the exposure score, as its own tile
-    assert counts == {"removed": "2", "progress": "1", "needs": "5", "problems": "1"}
+    # Six of the nine companies have been written to; two letters wait for an OK and one company
+    # only takes a web form. "Deleted" and "Held nothing" are counted apart, never added up.
+    # Scheduled: the repeat checks booked with the two companies that answered.
+    assert counts == {
+        "written": "6",
+        "progress": "1",
+        "deleted": "1",
+        "held": "1",
+        "scheduled": "2",
+    }
+    assert re.search(r'class="score-chip".*?<strong>\d+</strong>', page, re.S)
+    # Needs you is the letters to approve (2) plus the things only the person can do (3), and the
+    # one problem: six in all, as the sidebar says.
+    assert re.search(r'id="needs-h">Needs you</h2>\s*<span class="count">6</span>', page)
 
 
 def test_filtering_the_list_by_group(client, demo):
