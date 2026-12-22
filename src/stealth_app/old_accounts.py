@@ -16,6 +16,7 @@ from stealth.oldaccounts import store as old
 from stealth.oldaccounts.deletion import find_deletion_page
 from stealth.profiles.models import GOOGLE_PROVIDER
 from stealth.profiles.store import Profile
+from stealth_app import views
 from stealth_app.dashboard import (
     State,
     changing,
@@ -86,7 +87,7 @@ def install(app: FastAPI, state: State) -> None:
                 "Nothing else is read, and nothing is sent anywhere."
             )
             summary = old.run_scan(profile, source, further_back=further)
-            job.lines.append(f"Read {summary.read} email(s).")
+            job.lines.append(f"Read {views.plural(summary.read, 'email')}.")
             job.lines.append(
                 f"Found {summary.signups} compan{'y' if summary.signups == 1 else 'ies'} you "
                 f"signed up with, {summary.new} of them new."

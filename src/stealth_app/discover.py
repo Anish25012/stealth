@@ -58,10 +58,11 @@ def start_lookup(state: State, domain: str, *, listing: str | None, category: st
         found = look_up(domain, fetch=state.workspace.fetch)
         company = custom.save_lookup(profile, found, listing_url=listing, category=category)
         job.next_url = f"/companies/add/{quote(company.id)}"
-        job.lines.append(f"Checked {len(found.pages_checked)} page(s) on {domain}.")
+        job.lines.append(f"Checked {views.plural(len(found.pages_checked), 'page')} on {domain}.")
         if found.blocked:
             job.lines.append(
-                f"{len(found.blocked)} page(s) skipped: the site asks programs not to read them."
+                views.plural(len(found.blocked), "page")
+                + " skipped: the site asks programs not to read them."
             )
         if found.best:
             job.lines.append(f"The likeliest privacy address is {found.best.address}.")
@@ -219,7 +220,7 @@ def install(app: FastAPI, state: State) -> None:
                 request,
                 "scan.html",
                 profile=profile,
-                title="Scan",
+                title="Exposure",
                 sites=[(site, scans.status_of(profile, site.broker_id)) for site in sites],
                 pending=[r for r in all_results if r.outcome == scans.PENDING],
                 decided=[r for r in all_results if r.outcome != scans.PENDING][:20],

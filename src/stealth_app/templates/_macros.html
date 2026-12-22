@@ -1,5 +1,5 @@
 {# An outline icon from static/icons.svg. Decorative: the words beside it carry the meaning. #}
-{% macro icon(name, size="") %}<svg class="icon{{ " " ~ size if size }}" aria-hidden="true" focusable="false"><use href="/static/icons.svg#{{ name }}"></use></svg>{% endmacro %}
+{% macro icon(name, size="") %}<svg class="icon{{ " " ~ size if size }}" aria-hidden="true" focusable="false"><use href="/static/icons.svg?v={{ static_v }}#{{ name }}"></use></svg>{% endmacro %}
 
 {% macro badge(info) %}<span class="badge tone-{{ info.tone }}">{{ info.label }}</span>{% endmacro %}
 

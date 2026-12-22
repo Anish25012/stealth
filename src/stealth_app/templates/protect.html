@@ -21,7 +21,7 @@
       {% if score.counted and score.done == score.counted %}Every step done
       {% else %}{{ score.done }} of {{ score.counted }} step{{ "" if score.counted == 1 else "s" }} done{% endif %}
     </h2>
-    <p>Separate from your privacy score: this is what you've done to protect yourself, not what
+    <p>Separate from your exposure score: this is what you've done to protect yourself, not what
     companies hold about you. Steps marked "not for me" don't count.</p>
   </div>
 </section>
@@ -45,7 +45,7 @@
   </div>
   <p class="muted">Find out when one of your email addresses turns up in a data breach, so you can
   change that password before anyone uses it. Each breach you haven't dealt with counts against
-  your privacy score.</p>
+  your exposure score.</p>
 
   {% if breach_list %}
   <ul class="credit-list breach-list">

@@ -81,9 +81,9 @@
           </form>
           {% endif %}
           {% if not is_mailbox %}
-          <button class="button plain small" type="button" data-open="edit-{{ id }}">Edit</button>
+          <button class="button plain small" type="button" data-open="edit-{{ id }}">Edit<span class="visually-hidden"> {{ value }}</span></button>
           {% if not (key == "email" and lists[key]|length == 1) %}
-          <button class="button plain small" type="button" data-open="remove-{{ id }}">Remove</button>
+          <button class="button plain small" type="button" data-open="remove-{{ id }}">Remove<span class="visually-hidden"> {{ value }}</span></button>
           {% endif %}
           {% endif %}
         </span>
@@ -131,7 +131,7 @@
       <label for="add-{{ key }}">{{ kind.label }}</label>
       <input id="add-{{ key }}" name="value" type="{{ kind.input_type }}" autocomplete="{{ kind.autocomplete }}" required>
     </div>
-    <button class="button secondary" type="submit">Add</button>
+    <button class="button secondary" type="submit">Add<span class="visually-hidden"> {{ kind.one }}</span></button>
   </form>
 </section>
 {% endfor %}

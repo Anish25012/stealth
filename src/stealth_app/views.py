@@ -54,7 +54,7 @@ STATUS: dict[Status, StatusInfo] = {
     Status.AWAITING_FORM: StatusInfo("Web form to fill in", "you", "action"),
     Status.SENT: StatusInfo("Letter sent", "progress", "waiting"),
     Status.REPLIED: StatusInfo("Reply to read", "you", "action"),
-    Status.ID_REQUESTED: StatusInfo("They asked for ID", "you", "action"),
+    Status.ID_REQUESTED: StatusInfo("They asked for ID or details", "you", "action"),
     Status.EXTENDED: StatusInfo("They took extra time", "progress", "waiting"),
     Status.REMOVED: StatusInfo("Deleted", "done", "good"),
     Status.NO_DATA: StatusInfo("Held nothing", "done", "held"),
@@ -95,7 +95,7 @@ EXPLAIN: dict[Status, str] = {
     Status.EXTENDED: "They took the extra time the law allows. They must reply by {deadline}.",
     Status.REPLIED: "They replied, and Stealth wasn't sure what it means. Read it and confirm.",
     Status.ID_REQUESTED: (
-        "They asked you to prove who you are. Their time limit is paused until you send what "
+        "They asked for ID or more details. Their time limit is paused until you send what "
         "they reasonably need."
     ),
     Status.REMOVED: (
@@ -438,12 +438,26 @@ def can_complain(case: Case, today: date) -> bool:
     return bool(case.contact) and (case.status is Status.REFUSED or overdue(case, today))
 
 
+def plural(count: int, one: str, many: str | None = None) -> str:
+    """ "1 letter", "2 letters": never "letter(s)"."""
+    return f"{count} {one if count == 1 else many or one + 's'}"
+
+
 # Timeline and evidence -----------------------------------------------------------------------
 
 
 EVENT_TEXT = {
     "case_created": "Stealth added this company",
     "reply_received": "Stealth found their reply",
+    "auto_settled": "Stealth read their reply and recorded the answer",
+    "email_first": "Stealth found an email address, so no web form is needed",
+    "form_filled": "Stealth filled in their web form",
+    "form_attempt": "Their web form was sent",
+    "form_ready": "Their web form is filled in and waiting for you",
+    "form_blocked": "Their web form needs you",
+    "sender_request_queued": "A request from your other address is waiting to go",
+    "sender_request_sent": "Stealth wrote again from your other address",
+    "sender_request_skipped": "You chose not to write from your other address",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",

@@ -67,7 +67,7 @@ def install(app: FastAPI, state: State) -> None:
             if mode != s.forms:
                 forget(state.workspace)
                 profile.save_settings(forms=mode)
-        return redirect("/settings#forms-h")
+        return redirect("/settings?saved=forms#forms-h")
 
     @app.post("/cases/{broker_id}/forms")
     async def toggle(request: Request, broker_id: str) -> Response:

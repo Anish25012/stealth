@@ -6,9 +6,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ title if title == "Stealth" else title ~ " · Stealth" }}</title>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/first.js"></script>
-<script src="/static/app.js" defer></script>
+<link rel="stylesheet" href="/static/app.css?v={{ static_v }}">
+<script src="/static/first.js?v={{ static_v }}"></script>
+<script src="/static/app.js?v={{ static_v }}" defer></script>
 {% block head %}{% endblock %}
 </head>
 <body{% block body_attrs %}{% endblock %}>

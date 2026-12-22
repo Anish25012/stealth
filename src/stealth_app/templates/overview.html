@@ -47,7 +47,7 @@
   <section class="card" aria-labelledby="needs-h">
     <div class="card-head">
       <h2 id="needs-h">Needs you</h2>
-      {% if summary.needs + summary.problems %}<span class="count">{{ summary.needs + summary.problems }}</span>{% endif %}
+      {% if nav_counts and nav_counts.get("/needs") %}<span class="count">{{ nav_counts["/needs"] }}</span>{% endif %}
       {% if summary.needs + summary.problems > 5 %}<a class="more" href="/needs">See all</a>{% endif %}
     </div>
     {% if summary.needs or summary.problems %}{{ needs_rows(groups) }}{% else %}{{ all_clear() }}{% endif %}

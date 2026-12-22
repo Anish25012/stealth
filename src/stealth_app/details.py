@@ -142,6 +142,20 @@ def _kind(form: dict[str, list[str]]) -> Kind:
         raise ProfileError("Stealth doesn't keep that kind of detail.") from None
 
 
+def _sensible(kind: str, value: str) -> None:
+    """Catch a slip of the keyboard before it reaches a letter. Not a check that it's real."""
+    if kind == "phone" and not 7 <= sum(c.isdigit() for c in value) <= 15:
+        raise ProfileError(
+            "That doesn't look like a phone number.",
+            hint="Enter the whole number, for example 07700 900123.",
+        )
+    if kind == "address" and (len(value) < 8 or " " not in value):
+        raise ProfileError(
+            "That doesn't look like a whole address.",
+            hint="Enter the house number, street, town and postcode on one line.",
+        )
+
+
 def _save(profile: Profile, person: Person) -> None:
     profile.save_person(person)
     emails.sync(profile)
@@ -290,6 +304,7 @@ def install(app: FastAPI, state: State) -> None:
         value = " ".join(first(form, "value").split())
         if not value:
             raise ProfileError(f"Enter {kind.one} first.")
+        _sensible(kind.key, value)
         with changing(state) as profile:
             person = profile.person()
             current = _values(person, kind.key)
@@ -308,6 +323,7 @@ def install(app: FastAPI, state: State) -> None:
         value = " ".join(first(form, "value").split())
         if not value:
             raise ProfileError(f"Enter {kind.one}, or remove this one.")
+        _sensible(kind.key, value)
         with changing(state) as profile:
             person = profile.person()
             current = _values(person, kind.key)

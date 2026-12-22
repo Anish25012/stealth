@@ -17,11 +17,11 @@
     {% elif task.external %}
     <a class="{{ style }}" href="{{ task.href }}" target="_blank" rel="noopener noreferrer">{{ task.button }}<span class="visually-hidden"> (opens in your web browser)</span></a>
     {% else %}
-    <a class="{{ style }}" href="{{ task.href }}">{{ task.button }}</a>
+    <a class="{{ style }}" href="{{ task.href }}{{ "?from=needs" if task.href.startswith("/cases/") }}">{{ task.button }}</a>
     {% endif %}
   </div>
   <details class="task-why">
-    <summary>Why am I seeing this?</summary>
+    <summary>Why am I seeing this?<span class="visually-hidden"> ({{ task.company }})</span></summary>
     {% for line in task.why %}<p>{{ line }}</p>{% endfor %}
     {% if task.more %}<p><a href="{{ task.more }}">Open {{ task.company }}'s page</a></p>{% endif %}
   </details>

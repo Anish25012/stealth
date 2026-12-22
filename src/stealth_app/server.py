@@ -95,6 +95,14 @@ class GuardMiddleware(BaseHTTPMiddleware):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cache-Control"] = "no-store"
+        if (
+            request.url.path.startswith("/static/")
+            and response.status_code == 200
+            and request.query_params.get("v") == dashboard.STATIC_VERSION
+        ):
+            # Asked for by its version: the same bytes every time, so the window keeps them and
+            # the icons and styles are there at once on every page.
+            response.headers["Cache-Control"] = "private, max-age=31536000, immutable"
         return response
 
 

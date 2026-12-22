@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
+from functools import lru_cache
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -80,12 +81,19 @@ def packaged_document() -> dict[str, Any]:
     return data
 
 
+@lru_cache(maxsize=1)
+def _validate_packaged(_version: int) -> None:
+    """Check the list that came with the app, once: it can't change while Stealth runs, and
+    checking it takes about a second, which every page that asked would otherwise pay."""
+    validate(packaged_document(), "the app")
+
+
 def current_document(home: Path | None = None) -> dict[str, Any]:
     """The newest genuine list: a signed download if it's newer, else the one in the app."""
     from stealth.registry import updater
 
     packaged = packaged_document()
-    validate(packaged, "the app")
+    _validate_packaged(packaged["version"])
     downloaded = updater.cached_document(home)
     if downloaded is not None and downloaded["version"] > packaged["version"]:
         return downloaded

@@ -27,7 +27,7 @@ from stealth.db import events
 from stealth.forms import flow
 from stealth.inbox import classifier, responses, verify
 from stealth.profiles.store import Profile
-from stealth.registry.loader import load_registry
+from stealth.registry.loader import Broker, load_registry
 from stealth_app import views
 
 QUICK, DECISION, OPTIONAL = "quick", "decision", "optional"
@@ -182,6 +182,19 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             f"{name} has refused. Decide whether to complain.",
             3,
             "Read their reply",
+            _case_url(case),
+            why=why,
+        )
+    if reading is None and views.latest_reply(profile, case) is None:
+        # Nothing arrived: it is here for another reason (a missed deadline with no address
+        # to chase, say), so don't send the person looking for a reply.
+        return Task(
+            f"stuck-{case.id}",
+            name,
+            DECISION,
+            f"{name} needs you: {row.explanation[0].lower()}{row.explanation[1:]}",
+            3,
+            "See what to do",
             _case_url(case),
             why=why,
         )
@@ -408,9 +421,17 @@ def build(
     return sorted(found, key=lambda t: (order.index(t.group), t.minutes, t.company.lower()))
 
 
-def for_profile(profile: Profile, groups: dict[str, list[views.Row]] | None = None) -> list[Task]:
-    """The list as the app shows it, with every rule that moves something to Optional."""
-    brokers = custom.with_custom(profile, load_registry())
+def for_profile(
+    profile: Profile,
+    groups: dict[str, list[views.Row]] | None = None,
+    *,
+    brokers: dict[str, Broker] | None = None,
+) -> list[Task]:
+    """The list as the app shows it, with every rule that moves something to Optional.
+
+    Pass the workspace's broker list: reading and checking it afresh takes about a second.
+    """
+    brokers = custom.with_custom(profile, brokers if brokers is not None else load_registry())
 
     def unlikely(case: Case) -> str | None:
         broker = brokers.get(case.broker_id)

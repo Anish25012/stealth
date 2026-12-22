@@ -40,7 +40,7 @@
         </label>
       </div>
       <details>
-        <summary>Read the letter</summary>
+        <summary>Read the letter<span class="visually-hidden"> to {{ case.broker_name }}</span></summary>
         <p class="muted small mail-head">From {{ account.address }} · Subject: {{ letter["Subject"] }}</p>
         <pre class="mail">{{ letter.get_content() }}</pre>
       </details>

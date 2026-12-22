@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
-{% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endblock %}
+{% block toolbar_start %}{% if from_needs %}<a class="back" href="/needs">{{ icon("arrow-left", "s") }} Needs you</a>{% else %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endif %}{% endblock %}
 {% block main %}
 {% if confirmed %}
 <p class="notice good" role="status">Sent. {{ case.broker_name }} confirmed it. A picture of the page is in this company's evidence.</p>
@@ -21,7 +21,7 @@
     <p>This company only accepts removal requests through its own website.
     {% if form_url %}Open <a href="{{ form_url }}" target="_blank" rel="noopener noreferrer">their removal form</a> (it opens in your web browser), fill it in, then come back here.{% endif %}</p>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/form-done">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <button class="button" type="submit">{{ icon("check") }} I've filled in their form</button>
     </form>
     <p class="muted small">This starts the company's one-month time limit from today.</p>
@@ -49,7 +49,7 @@
     {% endif %}
     <p>{% if reply %}Choose what it meant.{% else %}Choose what the company told you.{% endif %} Stealth uses your answer to decide what to do next.</p>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/outcome">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <fieldset class="choices tiles">
         <legend class="visually-hidden">Their answer</legend>
         {% for value, label in outcomes %}
@@ -74,7 +74,7 @@
       <pre class="mail">{{ draft.get_content() }}</pre>
     </details>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/respond">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <button class="button" type="submit">{{ icon("send") }} Send this reply</button>
     </form>
     {% if asked == "id" %}<p class="muted small">If you'd rather send them a document yourself, do that from your email, then choose "I've sent them the ID or details they asked for" above.</p>{% endif %}
@@ -155,8 +155,15 @@
     <p class="muted">Send {{ case.broker_name }} a formal complaint. The law requires them to have a
     complaints process, and to answer you. If they don't put it right, you can go to the ICO.</p>
     {% endif %}
+    {% if complaint %}
+    <details class="draft">
+      <summary>Read the complaint: {{ complaint["Subject"] }}</summary>
+      <p class="muted small mail-head">To {{ complaint["To"] }}</p>
+      <pre class="mail">{{ complaint.get_content() }}</pre>
+    </details>
+    {% endif %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/complain">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <button class="button" type="submit">{{ icon("flag") }} Send formal complaint</button>
     </form>
     {% endif %}
@@ -164,7 +171,7 @@
     <p class="muted">Download a complaint to the ICO, written from this company's history. You send
     it yourself using the ICO's online form.</p>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/ico">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <button class="button" type="submit">{{ icon("scale") }} Download ICO complaint</button>
     </form>
     {% endif %}
@@ -188,7 +195,7 @@
     <h2 id="skip-h">Don't contact this company</h2>
     <p class="muted small">You can change your mind later.</p>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/skip">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <button class="button secondary" type="submit">Skip {{ case.broker_name }}</button>
     </form>
   </section>
@@ -223,7 +230,7 @@
   {{ actions }}
     {% if settings.forms != "off" and case.method == "form" %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/forms">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if from_needs %}<input type="hidden" name="from" value="needs">{% endif %}
       <button class="button secondary" type="submit">{% if case.broker_id in settings.forms_off %}Fill in this company's form for me{% else %}Don't fill in this company's form for me{% endif %}</button>
     </form>
     {% endif %}

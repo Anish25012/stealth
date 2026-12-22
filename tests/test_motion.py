@@ -18,7 +18,7 @@ LIVE = """<!doctype html><html lang="en-GB"><head><title>{title}</title>
 <script src="/static/first.js"></script><script src="/static/app.js" defer></script>{meta}</head>
 <body class="{body}"><div class="sidebar"><nav class="nav"><a href="/needs">Needs you
 <span class="count">{count}</span></a></nav></div>
-<main id="main"><h1>Working</h1>
+<main id="main"><h1>Working</h1>{notice}
 <details id="more"><summary>More</summary><p>Detail</p></details>
 <input id="box" value="typed">
 <ul class="timeline">{lines}</ul>
@@ -32,6 +32,9 @@ def live(step: int) -> str:
         meta='<meta name="stealth-live" content="1">' if step < 3 else "",
         body="refreshing" if step < 3 else "",
         count=step,
+        # A block above everything else that goes when the work ends: nothing below it may be
+        # rebuilt because of that.
+        notice='<div class="notice"><p>Stealth is working</p></div>' if step < 3 else "",
         lines="".join(f"<li>line {n}</li>" for n in range(step)),
         filler="<p>.</p>" * 200,
         number=step * 10,
@@ -155,11 +158,14 @@ def test_a_page_following_work_changes_in_place(page):
     page.focus("#box")
     page.fill("#box", "my words")
     page.evaluate("window.scrollTo(0, 900); window.stamp = 1")
+    page.evaluate("document.getElementById('more').mine = 1")
     place = "document.querySelector('.tall p:nth-child(40)').getBoundingClientRect().top"
     before = page.evaluate(place)
     page.wait_for_function("() => document.title === 'Step 3'")
     assert page.evaluate("window.stamp") == 1  # never reloaded
     assert page.evaluate("document.getElementById('more').open") is True
+    assert page.evaluate("document.getElementById('more').mine") == 1  # the same block, kept
+    assert page.evaluate("document.querySelector('main .notice')") is None
     assert page.evaluate("document.activeElement.id") == "box"
     assert page.input_value("#box") == "my words"
     # What the reader was looking at hasn't moved, though lines were added above it.

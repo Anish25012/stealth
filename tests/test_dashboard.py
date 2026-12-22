@@ -169,7 +169,9 @@ def test_overview_counts_every_group(client, demo):
     assert re.search(r'class="score-chip".*?<strong>\d+</strong>', page, re.S)
     # Needs you is the letters to approve (2) plus the things only the person can do (4), and the
     # one problem: seven in all, as the sidebar says.
-    assert re.search(r'id="needs-h">Needs you</h2>\s*<span class="count">7</span>', page)
+    card = re.search(r'id="needs-h">Needs you</h2>\s*<span class="count">(\d+)</span>', page)
+    side = re.search(r'aria-label="(\d+) waiting"', page)
+    assert card and side and card.group(1) == side.group(1)  # one number, wherever it shows
 
 
 def test_filtering_the_list_by_group(client, demo):
@@ -239,12 +241,12 @@ def test_run_cycle_holds_complaints_and_new_letters_for_your_ok(client, demo):
     assert "Deadline passed, complaint waiting for your OK: Silent Lists Ltd." in page.text
     assert "Formal complaints sent to" not in page.text
     assert "Need you: Form Only Ltd." in page.text
-    assert "2 letter(s) are waiting for your OK" in page.text
+    assert "2 letters are waiting for your OK" in page.text
     assert demo.smtp.delivered[before:] == []  # nothing went without approval
     assert statuses(demo)["silent-lists"] is Status.SENT
     assert statuses(demo)["new-lists"] is Status.DRAFT
     needs = client.get("/needs").text
-    assert 'href="/cases/silent-lists"' in needs and "Deadline passed" in needs
+    assert 'href="/cases/silent-lists?from=needs"' in needs and "Deadline passed" in needs
     case_page = client.get("/cases/silent-lists").text
     assert "didn't answer by the deadline" in case_page and "Send formal complaint" in case_page
     # Pressing the button is the OK, and the letter says they didn't reply (not that they refused).

@@ -318,7 +318,7 @@ class Scheduler:
                     result = f"Couldn't finish today's check: {exc.message}"
                     profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
                     return Outcome(profile_id, person.display_name, True, result, notify=True)
-                needs = tasks.count(tasks.for_profile(profile))
+                needs = tasks.count(tasks.for_profile(profile, brokers=self.workspace.brokers()))
                 result = summary_line(report, needs)
                 profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
                 self._retry_at.pop(profile_id, None)
@@ -336,27 +336,30 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         settled = [name for name, _meaning in report.inbox.resolved]
         parts.append(f"{len(settled)} repl{'y' if len(settled) == 1 else 'ies'} read and recorded")
     if report.inbox.verified:
-        parts.append(f"{len(report.inbox.verified)} confirmation link(s) opened")
+        parts.append(views.plural(len(report.inbox.verified), "confirmation link") + " opened")
     if report.inbox.replies:
         n = len(report.inbox.replies)
         parts.append(f"{n} new repl{'y' if n == 1 else 'ies'} to read")
     if report.inbox.bounces:
-        parts.append(f"{len(report.inbox.bounces)} email(s) didn't arrive")
+        parts.append(views.plural(len(report.inbox.bounces), "email") + " didn't arrive")
     if report.autopilot_sent:
         parts.append(f"{len(report.autopilot_sent)} sent by Autopilot")
     if report.followups:
-        parts.append(f"{len(report.followups)} follow-up(s) sent by Autopilot")
+        parts.append(views.plural(len(report.followups), "follow-up") + " sent by Autopilot")
     found = len(report.addresses.readdressed) + len(report.addresses.redirected)
     if found:
         parts.append(f"{found} new address(es) found by Autopilot")
     if len(report.send.sent) > len(report.autopilot_sent):
         parts.append(
-            f"{len(report.send.sent) - len(report.autopilot_sent)} approved letter(s) sent"
+            views.plural(len(report.send.sent) - len(report.autopilot_sent), "approved letter")
+            + " sent"
         )
     if report.complaints:
-        parts.append(f"{len(report.complaints)} formal complaint(s) sent")
+        parts.append(views.plural(len(report.complaints), "formal complaint") + " sent")
     if report.complaints_waiting:
-        parts.append(f"{len(report.complaints_waiting)} complaint(s) waiting for your OK")
+        parts.append(
+            views.plural(len(report.complaints_waiting), "complaint") + " waiting for your OK"
+        )
     if report.ico_ready:
         parts.append(f"{len(report.ico_ready)} ready for the ICO")
     parts.extend(line.rstrip(".") for line in report.form_lines)

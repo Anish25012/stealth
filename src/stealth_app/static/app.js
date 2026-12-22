@@ -1,6 +1,16 @@
 // The dashboard's only behaviour script. Every page works without it: it adds copy-to-clipboard,
 // sheets (<dialog>), toasts, and the appearance controls.
 
+// The icon sheet, by the same version as this script, so the window's kept copy is used.
+const ICONS = "/static/icons.svg" + new URL(document.currentScript.src).search;
+
+// "Go back and try again" on an error page: back to the form, with what was typed still there.
+document.querySelectorAll("[data-back]").forEach((button) => {
+  if (history.length < 2) return;
+  button.hidden = false;
+  button.addEventListener("click", () => history.back());
+});
+
 // Copy an error report. Without this, the details are still in a selectable text box.
 document.querySelectorAll("[data-copy]").forEach((button) => {
   button.addEventListener("click", async () => {
@@ -51,9 +61,9 @@ function toast(text, tone = "good") {
   const item = document.createElement("div");
   item.className = "toast";
   item.innerHTML =
-    `<span class="glyph tone-${tone}"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${icons[tone] || "info"}"></use></svg></span>` +
+    `<span class="glyph tone-${tone}"><svg class="icon" aria-hidden="true"><use href="${ICONS}#${icons[tone] || "info"}"></use></svg></span>` +
     `<p></p><button class="button plain small icon-only" type="button" aria-label="Dismiss">` +
-    `<svg class="icon s" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>`;
+    `<svg class="icon s" aria-hidden="true"><use href="${ICONS}#x"></use></svg></button>`;
   item.querySelector("p").textContent = text;
   const dismiss = () => {
     item.classList.add("leaving");
@@ -85,16 +95,37 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
       input.checked = input.value === theme;
     });
   };
-  const apply = (theme, csrf) => {
+  // The choice not yet known to be saved. It outlives the page: if you move on before the save
+  // lands (or it fails), the next page shows it at once (first.js) and saves it again.
+  const PENDING = "stealth-theme";
+  const pending = (value) => {
+    try {
+      if (value === undefined) return sessionStorage.getItem(PENDING);
+      if (value === null) sessionStorage.removeItem(PENDING);
+      else sessionStorage.setItem(PENDING, value);
+    } catch {
+      // no storage: the save below still goes
+    }
+    return null;
+  };
+  const save = (theme, csrf) => {
+    pending(theme);
     saving = saving
       .then(() =>
         fetch("/settings/theme", {
           method: "POST",
           headers: { "X-Requested-With": "stealth" },
           body: new URLSearchParams({ csrf, theme }),
+          keepalive: true, // finish even if the page is left meanwhile
         }),
       )
+      .then((response) => {
+        if (response.ok && pending() === theme) pending(null);
+      })
       .catch(() => {});
+  };
+  const apply = (theme, csrf) => {
+    save(theme, csrf);
     // A second click while the first is still fading: finish that one at once, then start again.
     if (running) running.skipTransition();
     root.classList.add("theme-changing");
@@ -111,8 +142,15 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
       return;
     }
     const mine = (running = document.startViewTransition(() => show(theme)));
+    mine.ready.catch(() => {}); // skipped by a faster click: expected, not an error
     mine.finished.then(() => done(mine), () => done(mine));
   };
+  const left = pending();
+  const token = document.querySelector('.theme-switch input[name="csrf"]')?.value;
+  if (left && token) {
+    show(left);
+    save(left, token);
+  }
   document.querySelectorAll(".theme-switch").forEach((form) => {
     form.addEventListener("submit", (event) => {
       if (!event.submitter?.value) return;
@@ -180,6 +218,7 @@ const count = (() => {
   };
 })();
 count(document.documentElement.classList.contains("arriving"));
+document.documentElement.classList.add("counted");
 
 // Pages that follow work in progress (a running check, a job, waiting for Google). Every few
 // seconds the page is fetched again and only what differs is changed, in place: where you've
@@ -188,7 +227,12 @@ count(document.documentElement.classList.contains("arriving"));
   const every = Number(document.querySelector('meta[name="stealth-live"]')?.content);
   if (!every) return;
   const KEEP = new Set(["open"]); // the reader's own doing, not the server's
-  const same = (a, b) => a.nodeType === b.nodeType && a.nodeName === b.nodeName && a.id === b.id;
+  const kind = (node) =>
+    node.nodeType === Node.ELEMENT_NODE
+      ? // "fresh" is this script's own mark on a new row: the server's copy never has it.
+        `${node.nodeName} ${node.id} ${[...node.classList].filter((c) => c !== "fresh").join(" ")} ${node.getAttribute("aria-labelledby") || ""}`
+      : `${node.nodeType}`;
+  const same = (a, b) => kind(a) === kind(b);
   const attributes = (old, fresh) => {
     for (const { name } of [...old.attributes]) {
       if (!fresh.hasAttribute(name) && !KEEP.has(name)) old.removeAttribute(name);
@@ -196,6 +240,7 @@ count(document.documentElement.classList.contains("arriving"));
     for (const { name, value } of [...fresh.attributes]) {
       if (KEEP.has(name) && old.localName === "details") continue;
       if (name === "value" && old === document.activeElement) continue;
+      if (name === "class" && old.classList.contains("fresh")) continue;
       if (old.getAttribute(name) !== value) old.setAttribute(name, value);
     }
   };
@@ -206,22 +251,25 @@ count(document.documentElement.classList.contains("arriving"));
       return;
     }
     attributes(old, fresh);
+    // Pair each new child with the next old one of the same kind, so a block that has gone
+    // (or come) doesn't make every block after it look new: those keep their state.
     const before = [...old.childNodes];
-    const after = [...fresh.childNodes];
-    for (let i = 0; i < after.length; i++) {
-      const mine = before[i];
-      if (mine && same(mine, after[i])) {
-        morph(mine, after[i]);
-      } else {
-        const added = document.importNode(after[i], true);
-        if (added.nodeType === Node.ELEMENT_NODE && old.matches(".timeline, .rows, .tasks")) {
-          added.classList.add("fresh");
-        }
-        if (mine) mine.replaceWith(added);
-        else old.append(added);
+    let at = 0;
+    for (const next of fresh.childNodes) {
+      let found = at;
+      while (found < before.length && !same(before[found], next)) found++;
+      if (found < before.length) {
+        for (; at < found; at++) before[at].remove();
+        morph(before[at++], next);
+        continue;
       }
+      const added = document.importNode(next, true);
+      if (added.nodeType === Node.ELEMENT_NODE && old.matches(".timeline, .rows, .tasks")) {
+        added.classList.add("fresh");
+      }
+      old.insertBefore(added, before[at] ?? null);
     }
-    for (const extra of before.slice(after.length)) extra.remove();
+    for (; at < before.length; at++) before[at].remove();
   };
   let stopped = false;
   const tick = async () => {
@@ -229,7 +277,10 @@ count(document.documentElement.classList.contains("arriving"));
     if (document.hidden) return void setTimeout(tick, every * 1000);
     let response;
     try {
-      response = await fetch(location.href, { headers: { "X-Requested-With": "stealth" } });
+      response = await fetch(location.href, {
+        headers: { "X-Requested-With": "stealth" },
+        signal: AbortSignal.timeout(15000), // an answer that never comes mustn't end the updates
+      });
     } catch {
       return void setTimeout(tick, every * 1000); // Stealth is busy or restarting: ask again
     }
@@ -240,11 +291,18 @@ count(document.documentElement.classList.contains("arriving"));
     }
     if (!response.ok) return void setTimeout(tick, every * 1000);
     const fresh = new DOMParser().parseFromString(await response.text(), "text/html");
+    // Hold on to what the reader is looking at: the first block on screen stays where it is,
+    // whatever came or went above it.
+    const held = [...document.querySelectorAll("main > *, main > * > *")].find(
+      (el) => el.getBoundingClientRect().top >= 0,
+    );
+    const was = held?.getBoundingClientRect().top;
     for (const part of ["main", ".sidebar .nav"]) {
       const old = document.querySelector(part);
       const next = fresh.querySelector(part);
       if (old && next) morph(old, next);
     }
+    if (held?.isConnected && scrollY > 0) scrollBy(0, held.getBoundingClientRect().top - was);
     document.title = fresh.title;
     document.body.className = fresh.body.className;
     count(false);
