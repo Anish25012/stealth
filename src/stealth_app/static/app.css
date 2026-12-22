@@ -691,6 +691,20 @@
   .email-rows { border: 0; padding: 0; margin: 0 0 var(--space-4); min-width: 0; }
   .email-rows legend { font-weight: 600; padding: 0; }
   .email-rows .field { margin-bottom: var(--space-3); }
+  /* Needs you: one sentence, a time and one button for each thing. */
+  .tasks { list-style: none; margin: 0 calc(-1 * var(--space-5)) calc(-1 * var(--space-5)); padding: 0; }
+  .tasks > li { border-top: 1px solid var(--separator); padding: var(--space-4) var(--space-5); }
+  .task { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2) var(--space-4); align-items: center; }
+  .task-text { margin: 0; font-weight: 600; text-wrap: pretty; }
+  .task-time { margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--text-footnote); display: flex; align-items: center; gap: var(--space-1); }
+  .task-do form { margin: 0; }
+  .task-why { grid-column: 1 / -1; font-size: var(--text-footnote); color: var(--text-2); }
+  .task-why summary { cursor: pointer; width: fit-content; border-radius: var(--radius-s); }
+  .task-why p { margin: var(--space-2) 0 0; max-width: 60ch; overflow-wrap: anywhere; }
+  .task.big { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
+  .task.big .task-text { font-size: var(--text-title-3); }
+  .one-nav { display: flex; flex-wrap: wrap; gap: var(--space-3); margin-top: var(--space-4); }
+  @media (max-width: 560px) { .task { grid-template-columns: minmax(0, 1fr); } }
   .follow-up-actions { margin: var(--space-4) 0 var(--space-5); }
   button.link { appearance: none; background: none; border: 0; padding: 0; font: inherit; color: var(--accent-text); text-decoration: underline; cursor: pointer; border-radius: var(--radius-s, .25rem); }
   button.link:focus-visible { outline: 2px solid var(--accent-vivid); outline-offset: 2px; }

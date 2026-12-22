@@ -26,7 +26,7 @@ from stealth.core.errors import MailAuthError, MailConnectionError, StealthError
 from stealth.core.logging_scrub import add_known_values
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
-from stealth_app import monthly, updates, views
+from stealth_app import monthly, tasks, updates, views
 from stealth_app.workspace import Workspace
 
 log = logging.getLogger("stealth.scheduler")
@@ -316,7 +316,7 @@ class Scheduler:
                     result = f"Couldn't finish today's check: {exc.message}"
                     profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
                     return Outcome(profile_id, person.display_name, True, result, notify=True)
-                needs = views.needs_count(profile)
+                needs = tasks.count(tasks.for_profile(profile))
                 result = summary_line(report, needs)
                 profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
                 self._retry_at.pop(profile_id, None)

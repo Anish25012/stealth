@@ -26,13 +26,12 @@ from stealth.cases import engine
 from stealth.cases.state import Status, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
-from stealth.custom import store as custom
 from stealth.inbox import responses
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, appearance, autostart, insights, monthly, updates, views
+from stealth_app import app_update, appearance, autostart, insights, monthly, tasks, updates, views
 from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
 
 CSRF_FIELD = "csrf"
@@ -90,11 +89,8 @@ def render(
     """Render a page. Given the open profile, the sidebar shows how many things need the person."""
     state: State = request.app.state.dashboard
     if profile is not None:
-        if "nav_counts" not in context:
-            context["nav_counts"] = views.nav_counts(views.grouped(views.rows(profile)))
         context["nav_counts"] = {
-            **context["nav_counts"],
-            "/needs": context["nav_counts"]["/needs"] + len(custom.held_for_you(profile)),
+            "/needs": tasks.count(tasks.for_profile(profile)),
             "/protect": len(alerts.open_alerts(profile)),
         }
     jurisdiction = views.jurisdiction_for(profile)
@@ -454,16 +450,38 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
-            groups = views.grouped(views.rows(profile))
+            found = tasks.for_profile(profile)
+            must = [t for t in found if t.group != tasks.OPTIONAL]
             return render(
                 request,
                 "needs.html",
                 profile=profile,
-                held=custom.held_for_you(profile),
                 title="Needs you",
-                groups=groups,
-                group_text=views.GROUPS,
-                nav_counts=views.nav_counts(groups),
+                tasks=found,
+                groups=tasks.grouped(found),
+                group_text=tasks.GROUPS,
+                waiting=len(must),
+                minutes=sum(t.minutes for t in must),
+            )
+
+    @app.get("/needs/one", response_class=HTMLResponse)
+    def needs_one(request: Request, at: int = 0) -> Response:
+        """One thing at a time, quickest first. Optional things aren't in the run."""
+        with opened(state) as profile:
+            if profile is None:
+                return not_set_up(request)
+            must = [t for t in tasks.for_profile(profile) if t.group != tasks.OPTIONAL]
+            at = max(0, min(at, len(must) - 1))
+            return render(
+                request,
+                "needs_one.html",
+                profile=profile,
+                title="Needs you",
+                task=must[at] if must else None,
+                position=at + 1,
+                total=len(must),
+                previous=at - 1 if at > 0 else None,
+                next=at + 1 if at + 1 < len(must) else None,
             )
 
     @app.get("/reports", response_class=HTMLResponse)

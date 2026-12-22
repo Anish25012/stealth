@@ -1,0 +1,28 @@
+{# One thing waiting on the person: a sentence, how long it takes, one main button. #}
+{% from "_macros.html" import icon, csrf_field %}
+{% macro task_card(task, csrf, big=False) %}
+<div class="task{{ " big" if big }}" data-task="{{ task.key }}">
+  <div class="task-main">
+    <p class="task-text">{{ task.text }}</p>
+    <p class="task-time">{{ icon("clock", "s") }} {{ task.time }}</p>
+  </div>
+  <div class="task-do">
+    {% if task.post %}
+    <form method="post" action="{{ task.href }}">
+      {{ csrf_field(csrf) }}
+      {% for name, value in task.post.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      <button class="button" type="submit">{{ task.button }}</button>
+    </form>
+    {% elif task.external %}
+    <a class="button" href="{{ task.href }}" target="_blank" rel="noopener noreferrer">{{ task.button }}<span class="visually-hidden"> (opens in your web browser)</span></a>
+    {% else %}
+    <a class="button" href="{{ task.href }}">{{ task.button }}</a>
+    {% endif %}
+  </div>
+  <details class="task-why">
+    <summary>Why am I seeing this?</summary>
+    {% for line in task.why %}<p>{{ line }}</p>{% endfor %}
+    {% if task.more %}<p><a href="{{ task.more }}">Open {{ task.company }}'s page</a></p>{% endif %}
+  </details>
+</div>
+{% endmacro %}
