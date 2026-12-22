@@ -123,14 +123,21 @@ Done:
 - Tests: `tests/test_motion.py`. Checklist in CLAUDE.md. Before/after clips (GIFs and frames) in
   `C:\Users\anish\projects\stealth-redesign-shots\polish`.
 
-Loop (up to 5 rounds; stop when a round finds nothing a normal user would notice):
-- Round 1: six testers started (first-time user, daily user, keyboard/screen reader, small or
-  150% screen, slow laptop, designer). Codex was in cooldown until 21:32 on 22 December 2026:
-  check `ai_team.py status`, then run its independent test and review (read-only).
-- Next: merge the testers' findings into one list (severity + proof), fix worst first, add
-  tests, re-check in the browser, run all checks, commit; then round 2 with fresh testers.
-- At the end: draft PR based on `needs-you` with what each round found and fixed, the clips,
-  decisions made, and anything left.
+Loop (up to 5 rounds; stop when a round finds nothing a normal user would notice). The one list,
+with proof and status for every problem, is `C:\Users\anish\projects\stealth-redesign-shots\polish\rounds.md`.
+- Round 1 (done, commit 997d04b): six testers found 47 problems; all fixed except those listed
+  under "Left" in the list. Tests: `tests/test_polish.py`, `tests/test_motion.py`.
+  One finding was deliberately not fixed: the form review page lists what was filled in without
+  the values (they are only in the picture), because `tests/test_forms_app.py::test_review`
+  guards that. A screen reader user can't check the values: the maintainer decides.
+  Reported, not changed (sending rules): a complaint sent after the deadline still shows the
+  old "Reply due" date; history says "clock stopped until ID is supplied" for a details request.
+- Round 2: six fresh testers started 22 December 2026, plus Codex's independent read-only review
+  (output in the session scratchpad, `codex-review1.log`). Next: merge findings into the list,
+  fix worst first, add tests, run all checks, commit; then round 3 with fresh testers if round 2
+  found anything a normal user would notice.
+- At the end: push `polish`, open a draft PR based on `needs-you` with what each round found and
+  fixed, the clips, decisions made, and anything left. Ask "push to sync/wip?" once.
 
 ## Next, in this order (maintainer's briefs, 22 December 2026)
 Stop only if something would send real letters, publish, cost money or can't be undone. Use
