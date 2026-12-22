@@ -20,7 +20,7 @@ CREATE TABLE email_code_send (
 CREATE TABLE email_followup (
     case_id INTEGER NOT NULL REFERENCES cases (id),
     address TEXT NOT NULL COLLATE NOCASE,
-    state TEXT NOT NULL CHECK (state IN ('queued', 'sent', 'skipped')),
+    state TEXT NOT NULL CHECK (state IN ('queued', 'sending', 'sent', 'skipped')),
     queued_at TEXT NOT NULL,
     sent_at TEXT,
     PRIMARY KEY (case_id, address)

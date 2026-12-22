@@ -192,7 +192,7 @@ def install(app: FastAPI, state: State) -> None:
         typed = [" ".join(e.split()) for e in posted.get("email", [])]
         # The old one-box form, still posted by a page left open across an update.
         typed += _lines(form.get("emails", ""))
-        emails = list(dict.fromkeys(e for e in typed if e))
+        emails = list({e.casefold(): e for e in reversed(typed) if e}.values())[::-1]
         if form.get("more") == "email":
             return step(
                 request,
@@ -345,11 +345,10 @@ def install(app: FastAPI, state: State) -> None:
             return redirect("/setup/email")
         if current.google is not None:
             current.google.close()
-        current.google_address = form.get("address", "")
+        # The mailbox they chose, kept with this sign-in: Google must come back with the same one.
+        current.google_address = form.get("address", "").strip() or current.person.emails[0]
         current.google_whose = form.get("whose", "")
-        current.google = google_oauth.start(
-            client, hint=current.google_address or current.person.emails[0]
-        )
+        current.google = google_oauth.start(client, hint=current.google_address)
         google_oauth.open_browser(current.google.url)
         return redirect("/setup/email/google")
 
@@ -375,7 +374,7 @@ def install(app: FastAPI, state: State) -> None:
         except StealthError as exc:
             message = exc.message + (f" {exc.hint}" if exc.hint else "")
             return email_step(request, {"google": message}, {})
-        if current.google_address and current.google_address.lower() != address.lower():
+        if current.google_address.lower() != address.lower():
             return email_step(request, {"google": "Sign in with the mailbox you chose."}, {})
         own = (
             current.for_self
@@ -463,8 +462,15 @@ def install(app: FastAPI, state: State) -> None:
         if state.workspace.demo or not previous:
             raise ProfileError("Set up a sending mailbox first.")
         changed = previous.address.lower() != account.address.lower()
-        profile.save_mail_account(account, password=password)
-        if changed:
+        try:
+            profile.save_mail_account(account, password=password)
+        except Exception:
+            # The password store refused it: put the old mailbox back, so the old password is
+            # never offered to the new mailbox's server.
+            profile.save_mail_account(previous)
+            raise
+        # Only the person's own mailbox is one of their addresses. A helper's mailbox never is.
+        if changed and account.is_own_mailbox and previous.is_own_mailbox:
             known = {e.lower() for e in profile.person().emails}
             for address in (previous.address, account.address):
                 if address.lower() not in known:

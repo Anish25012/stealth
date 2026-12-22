@@ -96,7 +96,11 @@ NOTES = {
         "That code didn't work. Check the newest email from Stealth, or send a new code.",
     ),
     "kept": ("", "Kept as it is, marked Not verified. Companies are still asked to search for it."),
-    "no-follow-up": ("", "No follow-ups will be sent for that address."),
+    "no-follow-up": (
+        "",
+        "No follow-up will be sent. Any later letter to those companies still lists every "
+        "address in your details.",
+    ),
 }
 
 
@@ -188,6 +192,7 @@ def install(app: FastAPI, state: State) -> None:
                 missing_cases=len(waiting),
                 missing_addresses=sorted({a for item in waiting for a in item.addresses}),
                 queued=len(emails.queued(profile)),
+                unsure=[item.case.broker_name for item in emails.unsure(profile)],
             )
 
     @app.post("/details/name")
@@ -221,7 +226,7 @@ def install(app: FastAPI, state: State) -> None:
                 raise ProfileError("That's already in your details.")
             _save(profile, _with(person, kind.key, [*current, value]))
             if kind.key == "email" and _to_offer(profile):
-                return redirect("/details/follow-up?" + urlencode({"address": value}))
+                return redirect("/details/follow-up")
         return _back("added")
 
     @app.post("/details/change")
@@ -288,13 +293,13 @@ def install(app: FastAPI, state: State) -> None:
     # Telling companies already written to -----------------------------------------------------
 
     @app.get("/details/follow-up", response_class=HTMLResponse)
-    def follow_up_page(request: Request, address: str = "") -> Response:
+    def follow_up_page(request: Request) -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
             waiting = _to_offer(profile)
             if not waiting:
-                return _back("added" if address else "")
+                return _back("added")
             settings = profile.settings()
             left = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
             return render(
@@ -313,14 +318,25 @@ def install(app: FastAPI, state: State) -> None:
     @app.post("/details/follow-up")
     async def follow_up(request: Request) -> Response:
         form = await read_form(request)
-        chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
+        # Only what this page showed: the ticked pairs are approved, the other pairs it listed
+        # are turned down, and anything added since is left to be asked about.
+        ticked, shown = (
+            {
+                (int(case_id), address.casefold())
+                for case_id, _, address in (v.partition("|") for v in form.get(name, []))
+                if case_id.isdigit() and address
+            }
+            for name in ("pair", "shown")
+        )
         with changing(state) as profile:
-            offered = {item.case.id for item in _to_offer(profile)}
-            if first(form, "choice") != "send" or not chosen & offered:
-                emails.skip(profile, sorted(offered))
+            offered = {
+                (item.case.id, a.casefold()) for item in _to_offer(profile) for a in item.addresses
+            }
+            approved = ticked & shown & offered if first(form, "choice") == "send" else set()
+            emails.skip_pairs(profile, sorted((shown & offered) - approved))
+            if not approved:
                 return _back("no-follow-up")
-            emails.queue(profile, sorted(chosen & offered), actor="you")
-            emails.skip(profile, sorted(offered - chosen))
+            emails.queue_pairs(profile, sorted(approved), actor="you")
 
         def work(profile: Profile, job: Job) -> None:
             transport, _mailbox = state.workspace.mail(profile)

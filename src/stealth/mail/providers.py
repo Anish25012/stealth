@@ -13,6 +13,19 @@ class Detected:
     name: str
 
 
+# Whole domains only: "live.example.org" or "yahoo.example.org" is somebody's own domain.
+YAHOO_DOMAINS = frozenset(
+    {"ymail.com", "rocketmail.com"}
+    | {f"yahoo.{tld}" for tld in ("com", "co.uk", "ie", "fr", "de", "es", "it", "ca", "com.au")}
+)
+MORE_MICROSOFT_DOMAINS = frozenset(
+    {f"outlook.{tld}" for tld in ("co.uk", "ie", "fr", "de", "es", "it", "com.au")}
+    | {f"hotmail.{tld}" for tld in ("fr", "de", "es", "it", "ca", "com.au")}
+    | {f"live.{tld}" for tld in ("ie", "fr", "de", "it", "ca", "com.au")}
+    | {"windowslive.com", "passport.com"}
+)
+
+
 def detect(address: str) -> Detected:
     _, sep, domain = address.lower().rpartition("@")
     if not sep:
@@ -21,9 +34,9 @@ def detect(address: str) -> Detected:
         return Detected("google", PROVIDERS["gmail"], "Gmail")
     if domain in {"icloud.com", "me.com", "mac.com"}:
         return Detected("password", PROVIDERS["icloud"], "iCloud Mail")
-    if domain in {"ymail.com", "rocketmail.com"} or domain.startswith("yahoo."):
+    if domain in YAHOO_DOMAINS:
         return Detected("password", PROVIDERS["yahoo"], "Yahoo Mail")
-    if domain in MICROSOFT_DOMAINS or domain.startswith(("outlook.", "hotmail.", "live.")):
+    if domain in MICROSOFT_DOMAINS or domain in MORE_MICROSOFT_DOMAINS:
         return Detected("microsoft", None, "Outlook or Hotmail")
     return Detected("other", None, "")
 

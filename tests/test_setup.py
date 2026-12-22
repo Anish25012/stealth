@@ -481,3 +481,67 @@ def test_mailbox_changes(client, store, mail):
     assert after[:3] == before[:3]
     assert after[3].emails == [*before[3].emails, fields["address"]]
     assert after[4].address == fields["address"]
+
+
+def finished(client, mail, **extra):
+    fields = server_fields(*mail)
+    post(client, "/setup/email", **fields, **extra)
+    post(client, "/setup/recovery", kept="yes")
+    post(client, "/setup/companies")
+    post(client, "/setup/finish")
+    return fields
+
+
+def test_a_helpers_new_mailbox_never_joins_the_persons_details(client, store, mail):
+    through_details(
+        client,
+        **{
+            "for": "someone",
+            "helper_name": "Alex Helper",
+            "consent_method": "They told me in person",
+            "agreed": "yes",
+        },
+    )
+    fields = finished(client, mail, whose="mine")
+    with store.open() as profile:
+        assert not profile.mail_account().is_own_mailbox
+        before = profile.person().emails
+    fields["address"] = "helper.new@example.test"
+    assert post(client, "/settings/mailbox", **fields).status_code == 303
+    with store.open() as profile:
+        assert profile.mail_account().address == "helper.new@example.test"
+        assert profile.person().emails == before
+
+
+def test_a_refused_password_store_puts_the_old_mailbox_back(client, store, mail, monkeypatch):
+    through_details(client)
+    fields = finished(client, mail)
+    with store.open() as profile:
+        before = (profile.mail_account(), profile.secrets.get(profile.mail_secret_name))
+        secrets = type(profile.secrets)
+
+    def refuse(self, name, value):
+        raise OSError("the password store is locked")
+
+    monkeypatch.setattr(secrets, "set", refuse)
+    fields["address"] = "new@example.test"
+    assert post(client, "/settings/mailbox", **fields).status_code >= 400
+    monkeypatch.undo()
+    with store.open() as profile:
+        assert (profile.mail_account(), profile.secrets.get(profile.mail_secret_name)) == before
+
+
+def test_setup_keeps_one_spelling_of_an_address(client):
+    post(client, "/setup/who", **{"for": "me"})
+    done = client.post(
+        "/setup/details",
+        data={
+            "csrf": client.app.state.dashboard.csrf,
+            "name": "Sam Sample",
+            "country": "GB",
+            "email": ["Sam@Example.test", "sam@example.test", "other@example.test"],
+        },
+    )
+    assert done.status_code == 303
+    person = client.app.state.setup_drafts["current"].person
+    assert person.emails == ["Sam@Example.test", "other@example.test"]

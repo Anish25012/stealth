@@ -15,7 +15,7 @@ from typing import Annotated, Any, ParamSpec, TypeVar
 
 import typer
 
-from stealth import __version__, autopilot, backup, checklist, cycle
+from stealth import __version__, autopilot, backup, checklist, cycle, emails
 from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases
@@ -349,6 +349,7 @@ def details(
             typer.echo("Nothing was changed.")
             return
         profile.save_person(updated)
+        emails.sync(profile)
     typer.echo(
         "Saved. Letters not yet sent will use the new details; letters already sent don't change."
     )

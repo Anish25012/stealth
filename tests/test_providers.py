@@ -32,3 +32,16 @@ def test_detect(address, kind, key):
     assert found.kind == kind
     assert found.provider is (PROVIDERS[key] if key else None)
     assert bool(found.name) == (kind != "other")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "sam@live.example.org",
+        "sam@outlook.company.test",
+        "sam@yahoo.example.org",
+        "sam@me.com.test",
+    ],
+)
+def test_somebody_elses_domain_is_never_taken_for_a_big_provider(address):
+    assert detect(address).kind == "other"

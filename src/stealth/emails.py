@@ -143,6 +143,11 @@ def start_check(
             "If you didn't ask for this, ignore this email: nothing happens.\n",
         )
         message = compose(letter, account.address, address)
+        # Counted before it goes: a send that may or may not have arrived still uses the limit.
+        times.append(now)
+        conn.execute("INSERT INTO email_code_send VALUES (?, ?)", (address, now.isoformat()))
+        conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
         try:
             transport.send(message)
         except Exception:
@@ -150,8 +155,6 @@ def start_check(
             conn.commit()
             raise MailSendError("Stealth couldn't send your code. Please try again.") from None
         else:
-            times.append(now)
-            conn.execute("INSERT INTO email_code_send VALUES (?, ?)", (address, now.isoformat()))
             conn.execute(
                 "UPDATE email_check SET code_hash = ?, code_salt = ?, code_sent_at = ?, "
                 "sends_window_start = ?, sends_in_window = ? WHERE address = ?",
@@ -175,7 +178,8 @@ def confirm(profile: Profile, address: str, code: str, *, now: datetime | None =
         row = conn.execute(
             "SELECT * FROM email_check WHERE address = ? AND code_hash IS NOT NULL", (address,)
         ).fetchone()
-        if not row:
+        current = {a.lower() for a in profile.person().emails}
+        if not row or address.strip().lower() not in current:
             return False
         if now >= datetime.fromisoformat(row["code_sent_at"]) + LIFETIME:
             _clear(profile, address)
@@ -207,6 +211,7 @@ class Missing:
 
 _OPEN = {Status.SENT, Status.EXTENDED, Status.REPLIED, Status.COMPLAINT_SENT, Status.ESCALATED}
 _SETTLED = {Status.REMOVED, Status.NO_DATA}
+_OVER = {*_SETTLED, Status.SKIPPED, Status.BOUNCED, Status.REFUSED}
 
 
 def _missing(profile: Profile, case: Case, states: set[Status], addresses: list[str]) -> list[str]:
@@ -225,7 +230,8 @@ def _missing(profile: Profile, case: Case, states: set[Status], addresses: list[
     excluded = {
         r["address"].lower()
         for r in profile.conn.execute(
-            "SELECT address FROM email_followup WHERE case_id = ? AND state IN ('sent','skipped')",
+            "SELECT address FROM email_followup WHERE case_id = ? "
+            "AND state IN ('sending', 'sent', 'skipped')",
             (case.id,),
         )
     }
@@ -267,17 +273,23 @@ def settled_without(profile: Profile) -> list[Missing]:
     return _find(profile, _SETTLED)
 
 
-def _choose(profile: Profile, case_ids: Iterable[int], state: str, actor: str) -> int:
-    selected = set(case_ids)
+Pairs = Iterable[tuple[int, str]]
+
+
+def _choose(profile: Profile, pairs: Pairs, state: str, actor: str) -> int:
+    """Queue or skip exactly these (case, address) pairs, and only where still missing."""
+    wanted: dict[int, set[str]] = {}
+    for case_id, address in pairs:
+        wanted.setdefault(case_id, set()).add(address.strip().lower())
     conn = profile.conn
     count = 0
     with conn:
         conn.execute("BEGIN IMMEDIATE")
         for item in missing(profile):
-            if item.case.id not in selected:
-                continue
             changed = []
             for address in item.addresses:
+                if address.lower() not in wanted.get(item.case.id, ()):
+                    continue
                 cursor = conn.execute(
                     "INSERT INTO email_followup (case_id, address, state, queued_at) "
                     "VALUES (?, ?, ?, ?) "
@@ -299,12 +311,40 @@ def _choose(profile: Profile, case_ids: Iterable[int], state: str, actor: str) -
     return count
 
 
+def _all_pairs(profile: Profile, case_ids: Iterable[int]) -> list[tuple[int, str]]:
+    chosen = set(case_ids)
+    return [(i.case.id, a) for i in missing(profile) if i.case.id in chosen for a in i.addresses]
+
+
 def queue(profile: Profile, case_ids: Iterable[int], *, actor: str) -> int:
-    return _choose(profile, case_ids, "queued", actor)
+    """Approve a follow-up for every address these cases are missing right now."""
+    return _choose(profile, _all_pairs(profile, case_ids), "queued", actor)
+
+
+def queue_pairs(profile: Profile, pairs: Pairs, *, actor: str) -> int:
+    """Approve exactly the (case, address) pairs the person was shown."""
+    return _choose(profile, pairs, "queued", actor)
 
 
 def skip(profile: Profile, case_ids: Iterable[int]) -> None:
-    _choose(profile, case_ids, "skipped", "you")
+    _choose(profile, _all_pairs(profile, case_ids), "skipped", "you")
+
+
+def skip_pairs(profile: Profile, pairs: Pairs) -> None:
+    _choose(profile, pairs, "skipped", "you")
+
+
+def unsure(profile: Profile) -> list[Missing]:
+    """Follow-ups that were being sent when Stealth stopped: they may or may not have gone, so
+    they are never sent again by themselves."""
+    by_case: dict[int, list[str]] = {}
+    for row in profile.conn.execute(
+        "SELECT case_id, address FROM email_followup WHERE state = 'sending' ORDER BY rowid"
+    ):
+        by_case.setdefault(row["case_id"], []).append(row["address"])
+    return [
+        Missing(case, by_case[case.id]) for case in all_cases(profile.conn) if case.id in by_case
+    ]
 
 
 def _approved(profile: Profile, case: Case) -> list[str]:
@@ -374,16 +414,20 @@ def send_queued(
             case = get_case(conn, item.case.id)
             current = {a.lower() for a in profile.person().emails}
             approved = _approved(profile, case)
-            addresses = _missing(
-                profile, case, _OPEN, [a for a in approved if a.lower() in current]
+            # Still to tell, whatever the case is doing right now.
+            untold = _missing(
+                profile, case, set(Status), [a for a in approved if a.lower() in current]
             )
             for address in approved:
-                if address not in addresses:
+                # Dropped for good only when the address has gone, they've been told, or the
+                # case is over. A case that's paused (say, they asked for ID) keeps its approval.
+                if address not in untold or case.status in _OVER:
                     conn.execute(
                         "DELETE FROM email_followup WHERE case_id = ? AND address = ? "
                         "AND state = 'queued'",
                         (case.id, address),
                     )
+            addresses = untold if case.status in _OPEN else []
             if (
                 not addresses
                 or engine.sent_today(profile, jurisdiction) >= settings.daily_send_limit
@@ -391,16 +435,34 @@ def send_queued(
                 continue
             try:
                 message = message_for(profile, case, addresses)
-                attempted = True
+            except StealthError:
+                failed.append(case.broker_name)
+                continue
+            # Marked before it goes and saved at once: if Stealth stops between the send and
+            # the record of it, the follow-up is left as "may have gone" and never sent again.
+            conn.execute(
+                "UPDATE email_followup SET state = 'sending', sent_at = ? "
+                "WHERE case_id = ? AND state = 'queued'",
+                (clock.now().isoformat(), case.id),
+            )
+            conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            attempted = True
+            try:
                 engine._deliver(
                     profile, case, message, "extra_email", transport, engine._account(profile)
                 )
             except StealthError:
+                conn.execute(
+                    "UPDATE email_followup SET state = 'queued', sent_at = NULL "
+                    "WHERE case_id = ? AND state = 'sending'",
+                    (case.id,),
+                )
                 failed.append(case.broker_name)
                 continue
             conn.execute(
                 "UPDATE email_followup SET state = 'sent', sent_at = ? "
-                "WHERE case_id = ? AND state = 'queued'",
+                "WHERE case_id = ? AND state = 'sending'",
                 (clock.now().isoformat(), case.id),
             )
             events.append(conn, "email_followup_sent", case_id=case.id, addresses=addresses)

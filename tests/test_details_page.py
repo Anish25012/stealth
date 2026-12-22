@@ -22,6 +22,20 @@ def opened(demo):  # noqa: F811
     return demo.store.open()
 
 
+def decide(client, waiting, choice="send", ticked=None):  # noqa: F811
+    """Post the follow-up page as the browser would: every pair shown, some of them ticked."""
+    shown = [f"{i.case.id}|{a}" for i in waiting for a in i.addresses]
+    return client.post(
+        "/details/follow-up",
+        data={
+            "csrf": client.app.state.dashboard.csrf,
+            "choice": choice,
+            "shown": shown,
+            "pair": shown if ticked is None else ticked,
+        },
+    )
+
+
 def add(client, kind, value):  # noqa: F811
     return post(client, "/details/add", kind=kind, value=value)
 
@@ -126,7 +140,7 @@ def test_adding_an_email_offers_one_follow_up_and_never_sends_it_twice(client, d
         expected = [item.case.broker_name for item in emails.missing(profile)]
         assert expected == []  # every letter so far names the only address
     added = add(client, "email", NEW)
-    assert added.headers["location"].startswith("/details/follow-up?")
+    assert added.headers["location"] == "/details/follow-up"  # the address stays out of the URL
     with opened(demo) as profile:
         waiting = emails.missing(profile)
         assert waiting
@@ -136,9 +150,7 @@ def test_adding_an_email_offers_one_follow_up_and_never_sends_it_twice(client, d
         assert item.case.broker_name in page
     assert NEW in page and "nobody is sent it twice" in page
     before = len(demo.smtp.delivered)
-    response = post(
-        client, "/details/follow-up", choice="send", case=[str(i.case.id) for i in waiting]
-    )
+    response = decide(client, waiting)
     wait_for_job(client, response)
     new = [d.message for d in demo.smtp.delivered[before:]]
     assert len(new) == len(waiting)
@@ -151,9 +163,7 @@ def test_adding_an_email_offers_one_follow_up_and_never_sends_it_twice(client, d
                 assert private not in body
         assert emails.missing(profile) == [] and emails.queued(profile) == []
     # Asking again, or the daily check, sends nothing more.
-    again = post(
-        client, "/details/follow-up", choice="send", case=[str(i.case.id) for i in waiting]
-    )
+    again = decide(client, waiting)
     assert again.headers["location"] == "/details?note=no-follow-up"
     assert len(demo.smtp.delivered) == before + len(waiting)
     assert client.get("/details/follow-up").headers["location"].startswith("/details")
@@ -162,9 +172,9 @@ def test_adding_an_email_offers_one_follow_up_and_never_sends_it_twice(client, d
 def test_saying_no_sends_nothing_and_stops_asking(client, demo):  # noqa: F811
     add(client, "email", NEW)
     before = len(demo.smtp.delivered)
-    assert post(client, "/details/follow-up", choice="skip").headers["location"] == (
-        "/details?note=no-follow-up"
-    )
+    with opened(demo) as profile:
+        waiting = emails.missing(profile)
+    assert decide(client, waiting, "skip").headers["location"] == "/details?note=no-follow-up"
     assert len(demo.smtp.delivered) == before
     with opened(demo) as profile:
         assert emails.missing(profile) == [] and emails.queued(profile) == []
@@ -179,9 +189,7 @@ def test_follow_ups_keep_to_the_daily_limit(client, demo):  # noqa: F811
         profile.save_settings(daily_send_limit=used + 1)
     assert len(waiting) > 1
     before = len(demo.smtp.delivered)
-    response = post(
-        client, "/details/follow-up", choice="send", case=[str(i.case.id) for i in waiting]
-    )
+    response = decide(client, waiting)
     wait_for_job(client, response)
     assert len(demo.smtp.delivered) == before + 1
     with opened(demo) as profile:
@@ -203,7 +211,6 @@ def test_removing_an_email_drops_its_queued_follow_ups(client, demo):  # noqa: F
 
 def test_previews_and_breach_checks_use_the_new_list(client, demo):  # noqa: F811
     add(client, "email", NEW)
-    post(client, "/details/follow-up", choice="skip")
     with opened(demo) as profile:
         assert NEW in breaches.addresses(profile)
         draft = next((c for c in all_cases(profile.conn) if c.status.value == "draft"), None)
@@ -214,7 +221,7 @@ def test_previews_and_breach_checks_use_the_new_list(client, demo):  # noqa: F81
 
 
 def test_setup_has_one_row_for_each_email_and_a_button_for_more(client):  # noqa: F811
-    post(client, "/setup/who", who="me")
+    post(client, "/setup/who", **{"for": "me"})
     page = client.get("/setup/details").text
     assert page.count('name="email"') == 1 and "Add another email" in page
     more = client.post(
@@ -242,3 +249,84 @@ def test_setup_has_one_row_for_each_email_and_a_button_for_more(client):  # noqa
     assert done.status_code == 303
     person = client.app.state.setup_drafts["current"].person
     assert person.emails == ["sam@example.test", "sam.old@example.test", "sam.third@example.test"]
+
+
+def test_approval_covers_only_the_addresses_the_page_showed(client, demo):  # noqa: F811
+    add(client, "email", NEW)
+    with opened(demo) as profile:
+        shown = emails.missing(profile)
+        profile.save_settings(daily_send_limit=500)
+    add(client, "email", "added.in.another.tab@example.test")  # after the page was opened
+    before = len(demo.smtp.delivered)
+    wait_for_job(client, decide(client, shown))
+    bodies = [d.message.get_content() for d in demo.smtp.delivered[before:]]
+    assert len(bodies) == len(shown)
+    assert all(NEW in body and "another.tab" not in body for body in bodies)
+    with opened(demo) as profile:
+        left = emails.missing(profile)  # the later address is still to be asked about
+        assert {a for item in left for a in item.addresses} == {"added.in.another.tab@example.test"}
+    assert "added.in.another.tab@example.test" in client.get("/details/follow-up").text
+
+
+def test_a_made_up_pair_is_never_sent(client, demo):  # noqa: F811
+    add(client, "email", NEW)
+    with opened(demo) as profile:
+        waiting = emails.missing(profile)
+        settled = emails.settled_without(profile)
+    forged = [f"{i.case.id}|{NEW}" for i in settled] + [f"{waiting[0].case.id}|x@example.test"]
+    before = len(demo.smtp.delivered)
+    response = client.post(
+        "/details/follow-up",
+        data={
+            "csrf": client.app.state.dashboard.csrf,
+            "choice": "send",
+            "shown": forged,
+            "pair": forged,
+        },
+    )
+    assert response.headers["location"] == "/details?note=no-follow-up"
+    assert len(demo.smtp.delivered) == before
+
+
+def test_a_send_cut_short_is_never_repeated(client, demo, monkeypatch):  # noqa: F811
+    add(client, "email", NEW)
+    with opened(demo) as profile:
+        waiting = emails.missing(profile)
+        emails.queue(profile, [waiting[0].case.id], actor="you")
+
+        def stops(*_args, **_kwargs):
+            raise KeyboardInterrupt  # the computer goes off after the email has left
+
+        monkeypatch.setattr(engine, "_deliver", stops)
+        transport, _mailbox = demo.mail(profile)
+        try:
+            emails.send_queued(profile, transport, lambda _seconds: None)
+        except KeyboardInterrupt:
+            profile.conn.rollback()
+    monkeypatch.undo()
+    before = len(demo.smtp.delivered)
+    with opened(demo) as profile:
+        assert [i.case.id for i in emails.unsure(profile)] == [waiting[0].case.id]
+        assert waiting[0].case.id not in {i.case.id for i in emails.missing(profile)}
+        transport, _mailbox = demo.mail(profile)
+        assert emails.send_queued(profile, transport, lambda _seconds: None) == ([], [], 0)
+    assert len(demo.smtp.delivered) == before
+    assert "may or may not have gone" in client.get("/details").text
+
+
+def test_a_paused_case_keeps_its_approved_follow_up(client, demo):  # noqa: F811
+    from stealth.cases.state import Status, get_case, transition
+
+    add(client, "email", NEW)
+    with opened(demo) as profile:
+        profile.save_settings(daily_send_limit=500)
+        waiting = emails.missing(profile)
+        case = waiting[0].case
+        emails.queue(profile, [case.id], actor="you")
+        paused = transition(profile.conn, case, Status.ID_REQUESTED, actor="test", reason="test")
+        transport, _mailbox = demo.mail(profile)
+        assert emails.send_queued(profile, transport, lambda _seconds: None)[0] == []
+        assert [i.case.id for i in emails.queued(profile)] == [case.id]
+        transition(profile.conn, paused, Status.SENT, actor="test", reason="test")
+        sent, _failed, left = emails.send_queued(profile, transport, lambda _seconds: None)
+        assert sent == [get_case(profile.conn, case.id).broker_name] and left == 0

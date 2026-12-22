@@ -16,16 +16,21 @@
     <h2 id="fu-h">Send a short follow-up</h2>
     <p class="muted">One short email each, in the same conversation as your request, asking them to
     cover the new address too. It carries only your name, the new address and your reference. The
-    deadline they already have doesn't change, and nobody is sent it twice.</p>
+    deadline they already have doesn't change, and nobody is sent it twice. If you'd rather not,
+    the address still goes in any later letter Stealth writes to them.</p>
     <ul class="rows">
       {% for item in waiting %}
-      <li><label class="row" for="fu-{{ item.case.id }}">
-        <input type="checkbox" id="fu-{{ item.case.id }}" name="case" value="{{ item.case.id }}" checked>
+      {% for address in item.addresses %}
+      {% set id = item.case.id ~ "-" ~ loop.index %}
+      <li><label class="row" for="fu-{{ id }}">
+        <input type="hidden" name="shown" value="{{ item.case.id }}|{{ address }}">
+        <input type="checkbox" id="fu-{{ id }}" name="pair" value="{{ item.case.id }}|{{ address }}" checked>
         <span class="row-main">
           <span class="row-title">{{ item.case.broker_name }}</span>
-          <span class="row-text">Hasn't been told about {{ item.addresses|join(" or ") }}</span>
+          <span class="row-text">Hasn't been told about {{ address }}</span>
         </span>
       </label></li>
+      {% endfor %}
       {% endfor %}
     </ul>
   </section>
@@ -41,7 +46,7 @@
     </div>
   </div>
   <div class="button-row follow-up-actions">
-    <button class="button secondary" type="submit" name="choice" value="skip">Don't send any</button>
+    <button class="button secondary" type="submit" name="choice" value="skip">Don't send a follow-up</button>
     <button class="button" type="submit" name="choice" value="send">{{ icon("send") }} Send to the ticked companies</button>
   </div>
 </form>
