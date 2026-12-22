@@ -14,6 +14,11 @@ EXTRA = {
     "marketing": "<label><input type=checkbox required>Send me offers</label>",
     "changed": "<label>Orbit<input required></label><button>Send</button>",
     "account": "<input type=password name=password required>",
+    # Sent without anyone seeing it: a sign-up hidden in a removal form.
+    "quiet": "<input type=hidden name=newsletter_optin value=1>",
+    # A second email box pushed off the screen, to collect what nobody meant to give.
+    "trap": '<label class="off">Email<input type=email name=trap></label>'
+    "<style>.off{position:absolute;left:-9999px}</style>",
     "details": "<label>Phone<input name=phone></label><label>Address<input name=address></label>",
 }
 
@@ -45,6 +50,13 @@ class FormsSite:
                     self.send_response(302)
                     self.send_header("Location", "http://127.0.0.1:1/elsewhere")
                     self.end_headers()
+                elif site.page == "unrelated":
+                    # The right site, the wrong form: nothing says it is for removal.
+                    self.reply("""<!doctype html><title>Contact us</title>
+                    <form action="/submit" method="post">
+                    <label>Full name<input name=name required></label>
+                    <label>Email<input type=email name=email required></label>
+                    <button>Submit</button></form>""")
                 else:
                     action = "http://127.0.0.1:1/post" if site.page == "outside" else "/submit"
                     self.reply(f"""<!doctype html><form action="{action}" method="post">
@@ -62,6 +74,11 @@ class FormsSite:
             def do_POST(self) -> None:
                 body = self.rfile.read(int(self.headers["Content-Length"]))
                 site.posts.append(parse_qs(body.decode("utf-8"), keep_blank_values=True))
+                if site.page == "late":  # a robot check that only turns up after sending
+                    self.reply(
+                        '<div class="g-recaptcha"></div>Thank you, your request has been received'
+                    )
+                    return
                 self.reply(
                     "An error occurred."
                     if site.page == "error"

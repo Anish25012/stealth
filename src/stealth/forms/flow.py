@@ -62,7 +62,7 @@ class Report:
 
 
 def can_offer_auto(settings: Settings) -> bool:
-    return settings.forms == "show" and settings.forms_approved >= 3
+    return AUTO_ALLOWED and settings.forms == "show" and settings.forms_approved >= 3
 
 
 def _eligible(settings: Settings, c: Case) -> bool:
@@ -102,6 +102,14 @@ def _save(profile: Profile, c: Case, kind: str, png: bytes) -> None:
     )
 
 
+def _tried(profile: Profile, case: Case) -> bool:
+    """Whether this round's form has already been sent, or may have been."""
+    return any(
+        e["type"] == "form_attempt" and e["payload"].get("round") == case.round
+        for e in events.for_case(profile.conn, case.id)
+    )
+
+
 def prepare(profile: Profile, case: Case, window: FormWindow, brokers: Brokers) -> Prepared:
     case = get_case(profile.conn, case.id)
     if not _eligible(profile.settings(), case):
@@ -128,8 +136,15 @@ def prepare(profile: Profile, case: Case, window: FormWindow, brokers: Brokers) 
         window.fill(p)
         png = window.picture()
         _save(profile, case, "form_filled", png)
-        events.append(profile.conn, "form_filled", case_id=case.id, fields=p.filled, url=address)
+        # The site only: a form's address can carry a token or an email address in its path.
+        site = urlsplit(seen.url)._replace(path="/", query="", fragment="").geturl()
+        events.append(profile.conn, "form_filled", case_id=case.id, fields=p.filled, url=site)
     return Prepared(case, p, png, address, window, window.result()[1])
+
+
+# Sending without the person looking first stays locked until the form window has had a
+# second independent safety review. Nothing in the app can switch this on.
+AUTO_ALLOWED = False
 
 
 def _finish(
@@ -148,10 +163,18 @@ def _finish(
         )
     ):
         return Outcome(False, "Stealth cannot send this form.")
+    now = get_case(profile.conn, c.id)
+    if now.round != c.round or (s.forms == "auto" and not AUTO_ALLOWED) or _tried(profile, now):
+        return Outcome(False, "Stealth cannot send this form.")
     item.used = True
     events.append(profile.conn, "form_attempt", case_id=c.id, actor=actor, round=c.round)
+    profile.conn.commit()  # on record before anything leaves, so it is never sent twice
     _, text = window.result() if manual else window.send(item.plan)
     _save(profile, c, "form_sent", window.picture())
+    if window.robot_after:
+        reason = "A robot check appeared when the form was sent. Please check it yourself."
+        events.append(profile.conn, "form_blocked", case_id=c.id, reason=reason)
+        return Outcome(False, reason)
     if ERROR.search(text) or not RECEIVED.search(text) or RECEIVED.search(item.before):
         reason = (
             "The page reported an error."
@@ -189,10 +212,7 @@ def run(
         if limit <= 0:
             break
         # Never retry a possibly delivered request during the next daily cycle.
-        if any(
-            e["type"] == "form_attempt" and e["payload"].get("round") == c.round
-            for e in events.for_case(profile.conn, c.id)
-        ):
+        if _tried(profile, c):
             continue
         limit -= 1
         window = make_window()
@@ -204,7 +224,7 @@ def run(
             if reasons:
                 events.append(profile.conn, "form_blocked", case_id=c.id, reason=" ".join(reasons))
                 report.blocked.append(c.broker_id)
-            elif profile.settings().forms == "auto":
+            elif profile.settings().forms == "auto" and AUTO_ALLOWED:
                 result = send(profile, item, window, actor="stealth")
                 (report.sent if result.sent else report.blocked).append(c.broker_id)
             else:

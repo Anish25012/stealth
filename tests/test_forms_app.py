@@ -23,6 +23,12 @@ FORM = "/forms/" + ID
 CASE = "/cases/" + ID
 
 
+@pytest.fixture(autouse=True)
+def _auto_unlocked(monkeypatch):
+    """These tests cover the automatic path itself; the shipped lock has its own test."""
+    monkeypatch.setattr("stealth.forms.flow.AUTO_ALLOWED", True)
+
+
 @pytest.fixture(params=["browser", "local"])
 def window_type(request, demo, monkeypatch):  # noqa: F811
     """Also exercise app and engine together on hosts without a browser."""

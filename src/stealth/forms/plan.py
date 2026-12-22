@@ -37,6 +37,8 @@ class Seen:
     buttons: dict[str, str]
     robot_check: bool = False
     other_forms: bool = False
+    purpose: bool = True  # the page says it is for deleting, removing or opting out
+    hidden: tuple[str, ...] = ()  # names of the form's hidden boxes (never their values)
 
 
 @dataclass
@@ -72,6 +74,13 @@ def allowed(url: str, domains: Iterable[str], demo_origin: str | None = None) ->
     except ValueError:
         return False
 
+
+# Hidden boxes are sent with the form without anyone seeing them. Their names say enough.
+UNWANTED_HIDDEN = re.compile(
+    r"market|newsletter|subscri|opt[-_ ]?in|offers?\b|promo|partner|consent|sign[-_ ]?up|"
+    r"register|create[-_ ]?account|terms",
+    re.I,
+)
 
 LAWS = {
     "uk": "the UK GDPR",
@@ -172,6 +181,11 @@ def plan(
         return p
     if seen.other_forms:
         p.blockers.append("Stealth cannot tell which form to use.")
+    if not seen.purpose:
+        # A contact, sign-up or newsletter form on the right site is still the wrong form.
+        p.blockers.append("Stealth cannot tell that this is the company's removal form.")
+    if any(UNWANTED_HIDDEN.search(name) for name in seen.hidden):
+        p.blockers.append("The form quietly adds a marketing or sign-up choice.")
     if seen.method.lower() != "post":
         p.blockers.append("The form does not send details privately by POST.")
     if len(seen.buttons) != 1 or normal(next(iter(seen.buttons.values()))) not in {

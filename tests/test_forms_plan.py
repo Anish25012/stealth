@@ -12,6 +12,12 @@ URL = "https://forms.orbit.example/request"
 BASE = Seen(URL, URL, "POST", [], {"send": "Submit request"})
 
 
+@pytest.fixture(autouse=True)
+def _auto_unlocked(monkeypatch):
+    """These tests cover the automatic path itself; the shipped lock has its own test."""
+    monkeypatch.setattr("stealth.forms.flow.AUTO_ALLOWED", True)
+
+
 def decide(person, *fields, details=FULL, **changes):
     return plan(
         replace(BASE, fields=list(fields), **changes),

@@ -13,6 +13,12 @@ from stealth.registry.loader import Broker, Selection
 from stealth.scan.assisted import NoBrowser
 
 
+@pytest.fixture(autouse=True)
+def _auto_unlocked(monkeypatch):
+    """These tests cover the automatic path itself; the shipped lock has its own test."""
+    monkeypatch.setattr("stealth.forms.flow.AUTO_ALLOWED", True)
+
+
 @pytest.fixture
 def site():
     with FormsSite() as server:
@@ -271,3 +277,56 @@ def test_form_settings(profile):
     assert flow.can_offer_auto(profile.settings())
     assert profile.settings().forms == "show"
     assert profile.settings().forms_off == ["orbit"]
+
+
+@pytest.mark.parametrize("page", ["unrelated", "quiet"])
+def test_wrong_or_loaded_form_is_never_filled(profile, site, setup, window, page):
+    site.page = page
+    item = prepare(profile, setup, window)
+    assert item.plan.blockers and not item.plan.values and not item.picture
+    assert not flow.send(profile, item, window, actor="you").sent
+    assert not site.posts
+
+
+def test_a_box_pushed_off_the_screen_gets_nothing(profile, site, setup, window):
+    site.page = "trap"
+    item = prepare(profile, setup, window)
+    assert not item.plan.blockers
+    assert flow.send(profile, item, window, actor="you").sent
+    assert site.posts[0]["trap"] == [""] and site.posts[0]["email"] != [""]
+
+
+def test_robot_check_after_sending_is_not_a_receipt(profile, site, setup, window):
+    site.page = "late"
+    item = prepare(profile, setup, window)
+    result = flow.send(profile, item, window, actor="you")
+    assert not result.sent and "robot check" in result.reason
+    assert get_case(profile.conn, item.case.id).status is Status.AWAITING_FORM
+    assert not profile.settings().forms_approved
+    # It may have gone, so this round's form is never sent again by itself.
+    assert flow._tried(profile, item.case)
+
+
+def test_automatic_sending_is_locked(profile, site, setup, monkeypatch):
+    monkeypatch.setattr(flow, "AUTO_ALLOWED", False)
+    case, brokers = setup
+    profile.save_settings(forms="show", forms_approved=9)
+    assert not flow.can_offer_auto(profile.settings())
+    profile.save_settings(forms="auto")
+
+    def make():
+        return FormWindow(headless=True, demo_origin=site.origin)
+
+    try:
+        report = flow.run(profile, brokers, make, limit=5)
+    except NoBrowser:
+        pytest.skip("no Edge or Chrome on this machine")
+    assert not report.sent and not site.posts
+    assert get_case(profile.conn, case.id).status is Status.AWAITING_FORM
+
+
+def test_the_lock_ships_on():
+    from pathlib import Path
+
+    source = Path(flow.__file__).read_text(encoding="utf-8")
+    assert "\nAUTO_ALLOWED = False\n" in source

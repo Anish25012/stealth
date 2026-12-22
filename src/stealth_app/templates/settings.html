@@ -129,7 +129,7 @@
         <label for="forms-{{ mode }}"><strong>{{ label }}:</strong> {{ note }}</label>
       </div>
       {% endfor %}
-      {% if locked %}<p class="muted" id="forms-limit">Available once you've approved 3 forms. You've approved {{ settings.forms_approved }}.</p>{% endif %}
+      {% if locked and not auto_ready %}<p class="muted" id="forms-limit">Not available yet. Sending a form without you looking first is switched off in this version while it has a further safety check.</p>{% elif locked %}<p class="muted" id="forms-limit">Available once you've approved 3 forms. You've approved {{ settings.forms_approved }}.</p>{% endif %}
     </fieldset>
     <p>Stealth never sends ID, photos or a signature, never pays, never creates an account, never agrees to marketing and never gets round a robot check.</p>
     <div><button class="button" type="submit">Save web form settings</button></div>

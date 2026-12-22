@@ -381,6 +381,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 settings=settings,
                 confirmed=confirmed and case.status is Status.SENT,
                 offer=flow.can_offer_auto(settings),
+                auto_ready=flow.AUTO_ALLOWED,
                 dead_contact=views.dead_contact_link(profile, case),
             )
 
@@ -468,6 +469,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Needs you",
                 offer=flow.can_offer_auto(profile.settings()),
+                auto_ready=flow.AUTO_ALLOWED,
                 settings=profile.settings(),
                 tasks=found,
                 groups=tasks.grouped(found),
@@ -580,6 +582,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 account=profile.mail_account(),
                 settings=profile.settings(),
                 offer=flow.can_offer_auto(profile.settings()),
+                auto_ready=flow.AUTO_ALLOWED,
                 last_run=views.last_run(profile.settings()),
                 autostart_available=autostart.available(),
                 autostart_on=autostart.is_enabled(),
