@@ -137,9 +137,9 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   rotate`, waiting out Gmail's rate limit, one case per company in a rebuild, and
   `forms --done --on`; v0.3.4 teaches Autopilot more reply types (above), new addresses after
   bounces, and the advertising-ID checklist step; v0.3.5 adds in-app updates with consent and a
-  signing key each for updates and the broker list (both above). v0.3.4 is published; v0.3.1 to
-  v0.3.3 are still drafts; older drafts were deleted, their git tags kept. Each release's notes
-  are written in `packaging/release-notes.md` before tagging.
+  signing key each for updates and the broker list (both above). v0.3.4 and v0.3.5 are
+  published; v0.3.1 to v0.3.3 are still drafts; older drafts were deleted, their git tags kept.
+  Each release's notes are written in `packaging/release-notes.md` before tagging.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
   Branding page, publish the app (no verification), sign in again, then publish a release.
