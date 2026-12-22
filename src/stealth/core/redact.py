@@ -26,6 +26,10 @@ GREETING = re.compile(
     r"((mr|mrs|ms|miss|mx|dr)\.?[ \t]+)?[^\W\d_][\w'\u2019-]*([ \t]+[^\W\d_][\w'\u2019-]*){0,3}",
     re.IGNORECASE,
 )
+# A title and the name after it, and a capitalised word straight after something blanked: the
+# rest of a name Stealth holds only part of.
+TITLED = re.compile(r"\b(mr|mrs|ms|miss|mx|dr)\.?[ \t]+[^\W\d_][\w'\u2019-]*", re.IGNORECASE)
+BESIDE = re.compile(re.escape(MARK) + r"[ \t]+[A-Z][\w'\u2019-]*")
 SHORTEST = 3  # shorter pieces ("Jo", "12") would blank half of any text
 
 
@@ -103,6 +107,9 @@ def blank(
             r"(?<![^\W_])" + re.escape(piece) + r"(?![^\W_])", MARK, text, flags=re.IGNORECASE
         )
     text = GREETING.sub(lambda m: f"{m.group(1)} {MARK}", text)
+    text = TITLED.sub(lambda m: f"{m.group(1)} {MARK}", text)
+    while BESIDE.search(text):  # "Sam Sample-Jones" where only "Sam" is held: the rest goes too
+        text = BESIDE.sub(MARK, text)
     text = NUMBER.sub(MARK, text)
     text = POSTCODE.sub(MARK, text)
     return REFERENCE.sub("STL-" + MARK, text)

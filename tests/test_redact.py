@@ -27,6 +27,8 @@ EXTRA = ["helper@example.net"]
 FIELDS = {
     "greeting": "Dear Mr. Sample,\nHi Sam, thank you.\nHello SAMANTHA SAMPLE-JONES",
     "greeting, a spelling Stealth doesn't hold": "Dear Mr. Sampel,\nwe have your request.",
+    "a surname Stealth doesn't hold": "Case 7 : Right of Erasure - Sam Unheldname\nMr Unheldname,"
+    " Sam Middle Unheldname wrote",
     "body": "We hold sam.sample99@example.test and S_Sample@Example.org at 2 sample street, LEEDS.",
     "phone": "We don't have 07700900123 or +44 7700 900123 or (020) 7946-0958 on file.",
     "postcode": "Records for ls1 1aa and YO19ZZ were checked.",
@@ -65,8 +67,8 @@ def test_nothing_of_the_person_survives_in_any_field(field):
     else:
         cleaned = redact.safe(text, PERSON, ["company.test"], EXTRA)
     assert _readable(cleaned) == [], field
-    if "Sampel" in text:
-        assert "Sampel" not in cleaned
+    for unheld in ("Sampel", "Unheldname", "Middle"):
+        assert unheld not in cleaned
 
 
 def test_the_companys_own_address_and_site_are_kept():
