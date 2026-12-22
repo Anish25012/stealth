@@ -23,6 +23,11 @@ REAL_GET = verify.http_get  # before the test guard swaps it; only its no-networ
 VERIFY_TEXT = "To complete your request, please click the link below to confirm:\n\n{}\n\nThanks."
 
 
+@pytest.fixture(autouse=True)
+def example_sites(monkeypatch):
+    monkeypatch.setattr(verify, "_NO_SITE", tuple(x for x in verify._NO_SITE if x != "example"))
+
+
 def page(text=CONFIRMED, status=200, url=GOOD):
     return lambda _url, _domains: verify.Page(url, status, text)
 
@@ -234,3 +239,57 @@ def test_the_daily_check_follows_links_only_on_autopilot(world, monkeypatch):
     world.profile.save_settings(autopilot=False)
     world.cycle()
     assert [k["follow_links"] for k in seen] == [True, False]
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        "; dkim=pass header.d=acme.example",
+        "mx; spf=pass header.from=acme.example",
+        "mx; dmarc=pass header.i=@acme.example",
+        "mx; dkim=pass smtp.mailfrom=acme.example",
+        "mx; dkim=pass header.d=acme.example; broken",
+    ],
+)
+def test_malformed_or_wrong_property(result):
+    headers = EmailMessage()
+    headers["Authentication-Results"] = result
+    assert not verify.vouched_for(headers, DOMAINS)
+
+
+def test_failure_requires_server():
+    headers = EmailMessage()
+    headers["Authentication-Results"] = "; spf=fail"
+    assert not verify.checks_failed(headers)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thank you for visiting",
+        "Your request has not been confirmed",
+        "Your request is confirmed. This link has expired.",
+        "Your request is confirmed. Just a moment",
+    ],
+)
+def test_legacy_requires_positive_confirmation(text):
+    assert not verify.follow([GOOD], DOMAINS, None, page(text), proven=True).done
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        GOOD + "\n",
+        GOOD + " ",
+        GOOD + "\\",
+        GOOD + "\x7f",
+        GOOD + "\u00a0",
+        "https://acme.example./verify",
+        "https://a..acme.example/verify",
+        "https://\u212a.acme.example/verify",
+    ],
+)
+def test_both_url_checks(url):
+    assert not verify.safe_url(url, DOMAINS)
+    with pytest.raises(verify._Stop):
+        verify._host(url)

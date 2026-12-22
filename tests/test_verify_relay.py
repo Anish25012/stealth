@@ -19,7 +19,7 @@ FETCH = v._fetch
 TRACK = "https://click.test/t?secret=abc"
 OWN = "https://company.test/verify?secret=abc"
 DOM = {"company.test"}
-OK = Response(200, "Confirmed")
+OK = Response(200, "Your request has been confirmed.")
 FORM = (
     '<form method=post action="/finish"><input type=hidden name=id value="a&amp;b">'
     "<button>Confirm my request</button></form>"
@@ -29,6 +29,8 @@ FORM = (
 @pytest.fixture
 def visit(monkeypatch):
     monkeypatch.setattr(v, "_NO_SITE", tuple(x for x in v._NO_SITE if x != "test"))
+
+    monkeypatch.setattr(v, "RELAYS", v.RELAYS | {"click.test"})
 
     def run(*answers, urls=(OWN,), resolve=lambda _: ["8.8.8.8"], proven=True, headers=None):
         calls = []
@@ -144,6 +146,11 @@ def test_no_browser_or_robot(visit, text):
     "html",
     [
         FORM * 2,
+        FORM.replace("post", "get"),
+        FORM.replace("/finish", "https://sub.company.test/finish"),
+        FORM.replace("Confirm my request", "Confirm my request and subscribe"),
+        FORM.replace("Confirm my request", "Yes, delete everything"),
+        *(FORM.replace("a&amp;b", x) for x in ["consent", "opt_in", "terms", "offers", "partners"]),
         FORM.replace("Confirm my request", "Continue"),
         FORM.replace("/finish", "http://company.test/finish"),
         FORM.replace("/finish", "https://evil.test/"),
@@ -158,15 +165,10 @@ def test_uncertain(visit, html):
     assert "isn't sure" in result.why and not result.pressed and len(calls) == 1
 
 
-@pytest.mark.parametrize("method", ["POST", "GET"])
-def test_press(visit, method):
-    result, calls = visit(Response(200, FORM.replace("post", method)), OK)
+def test_press(visit):
+    result, calls = visit(Response(200, FORM), OK)
     assert result.done and result.pressed and len(calls) == 2
-    assert calls[1].method == method
-    if method == "POST":
-        assert calls[1].body == b"id=a%26b"
-    else:
-        assert calls[1].url.endswith("/finish?id=a%26b")
+    assert calls[1].method == "POST" and calls[1].body == b"id=a%26b"
 
 
 def test_never_repeat(visit):
@@ -210,9 +212,15 @@ def contexts(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "allow,landing", [(False, OWN), (True, OWN), (True, "https://other.test/")]
+    "allow,landing,encoding",
+    [
+        (False, OWN, "identity"),
+        (True, OWN, "identity"),
+        (True, "https://other.test/", "identity"),
+        (True, OWN, "gzip"),
+    ],
 )
-def test_loopback_tls(visit, tmp_path, monkeypatch, allow, landing):
+def test_loopback_tls(visit, tmp_path, monkeypatch, allow, landing, encoding):
     server, client = contexts(tmp_path)
     requests = []
     names = []
@@ -226,8 +234,11 @@ def test_loopback_tls(visit, tmp_path, monkeypatch, allow, landing):
             if first:
                 self.send_header("Location", landing)
                 self.send_header("Set-Cookie", "a=b")
+            else:
+                self.send_header("Content-Encoding", encoding)
+                self.send_header("Content-Type", "text/html; charset=utf-7")
             self.end_headers()
-            self.wfile.write(b"Confirmed")
+            self.wfile.write(b"Your request has been confirmed. +/invalid")
 
     with HTTPServer(("127.0.0.1", 0), Handler) as a, HTTPServer(("127.0.0.1", 0), Handler) as b:
         servers = [a, b]
@@ -262,13 +273,18 @@ def test_loopback_tls(visit, tmp_path, monkeypatch, allow, landing):
                 s.shutdown()
             for thread in threads:
                 thread.join()
-    assert result.done == (allow and landing == OWN)
+    assert result.done == (allow and landing == OWN and encoding == "identity")
     assert names == (
-        ["click.test", "company.test"] if result.done else ["click.test"] if allow else []
+        ["click.test", "company.test"]
+        if allow and landing == OWN
+        else ["click.test"]
+        if allow
+        else []
     )
     assert [h["Host"] for h in requests] == names
     for h in requests:
         assert not {"cookie", "referer", "authorization"}.intersection(k.lower() for k in h)
+        assert h["Accept-Encoding"] == "identity"
         assert h["User-Agent"] == v.USER_AGENT and h["Accept"] == "text/html"
 
 
@@ -325,7 +341,7 @@ def test_hidden_marketing(visit):
 
 
 def test_never_press_after_confirmation(visit):
-    result, calls = visit(Response(200, "Confirmed" + FORM))
+    result, calls = visit(Response(200, "Your request has been confirmed." + FORM))
     assert result.done and not result.pressed and len(calls) == 1
 
 
@@ -353,3 +369,98 @@ def test_overall_deadline(visit, monkeypatch):
 
     result, calls = visit(Response(302, location=OWN), urls=[TRACK], resolve=slow)
     assert not result.done and len(calls) == 1 and "too long" in result.why
+
+
+def test_unknown_before_dns(visit):
+    result, calls = visit(urls=["https://sendgrid.net.other.test/t"], resolve=pytest.fail)
+    assert not calls
+    assert result.why == (
+        "the link goes through sendgrid.net.other.test, which Stealth doesn't know"
+    )
+
+
+@pytest.mark.parametrize("relay", ["a.sendgrid.net", "eu.awstrack.me", "custom.test"])
+def test_allowed_relay(visit, relay):
+    answers = iter([Response(302, location=OWN), OK])
+    assert v.follow(
+        [f"https://{relay}/t"],
+        DOM,
+        proven=True,
+        confident=True,
+        relays=["custom.test"],
+        resolve=lambda _: ["8.8.8.8"],
+        fetch=lambda _: next(answers),
+    ).done
+
+
+@pytest.mark.parametrize("domain", ["github.io", "tenant.pages.dev", "xn--bcher-kva.de"])
+def test_exact_only(domain):
+    assert v.safe_url(f"https://{domain}/confirm", {domain})
+    assert not v.safe_url(f"https://child.{domain}/confirm", {domain})
+    assert not v.safe_url("https://xn--bcher-kva.company.com/", {"company.com"})
+
+
+def test_vouch_is_only_enough_for_direct_get(visit):
+    headers = EmailMessage()
+    headers["Authentication-Results"] = "mx; dkim=pass header.d=company.test"
+    assert visit(OK, headers=headers, proven=False)[0].done
+    assert not visit(urls=[TRACK], headers=headers, proven=False)[1]
+    result, calls = visit(Response(200, FORM), headers=headers, proven=False)
+    assert not result.pressed and len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Thank you for visiting",
+        "Click here when your request is confirmed",
+        "Your request is confirmed. Invalid link.",
+        "Your request is complete but pending",
+        "Confirmed",
+        "Success",
+        "Your request has not been verified",
+    ],
+)
+def test_negative_even_after_post(visit, text):
+    result, calls = visit(Response(200, FORM), Response(200, text))
+    assert result.pressed and not result.done and len(calls) == 2
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "grecaptcha",
+        "hcaptcha.com",
+        "cf-chl",
+        "challenges.cloudflare.com",
+        "arkoselabs",
+        "geetest",
+        "datadome",
+        "captcha-delivery.com",
+        "perimeterx",
+        "press and hold",
+        "aws-waf-token",
+        "_abck challenge",
+        "verify you are human",
+        "unusual traffic",
+        "security check",
+    ],
+)
+def test_robot_veto(visit, marker):
+    for body in (FORM, OK.text):
+        result, calls = visit(Response(200, marker + " " + body))
+        assert not result.done and not result.pressed and len(calls) == 1
+
+
+def test_post_timeout(visit):
+    methods = []
+
+    def fetch(req):
+        methods.append(req.method)
+        if req.method == "POST":
+            raise TimeoutError
+        return Response(200, FORM)
+
+    result = v.follow([OWN], DOM, proven=True, fetch=fetch, resolve=lambda _: ["8.8.8.8"])
+    assert methods == ["GET", "POST"]
+    assert result.pressed and "may or may not have gone" in result.why
