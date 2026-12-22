@@ -11,14 +11,14 @@
   </div>
 </div>
 <section class="card one-task" aria-label="What to do">
-  {{ task_card(task, csrf, big=True) }}
+  {{ task_card(task, csrf, big=True, at=position - 1) }}
 </section>
 <p class="one-nav">
   {% if previous is not none %}<a class="button secondary" href="/needs/one?at={{ previous }}">{{ icon("arrow-left") }} Back</a>{% endif %}
   {% if next is not none %}<a class="button secondary" href="/needs/one?at={{ next }}">Skip for now {{ icon("arrow-right") }}</a>
-  {% else %}<a class="button secondary" href="/needs">That was the last one</a>{% endif %}
+  {% else %}<a class="button secondary" href="/needs">Back to the list</a>{% endif %}
 </p>
-<p class="muted small">Done one? Come back here and the next is waiting.</p>
+<p class="muted small">{% if next is not none %}Once this one's done, the next is waiting here.{% else %}This is the last one.{% endif %}</p>
 {% else %}
 <section class="card">
   <div class="empty">

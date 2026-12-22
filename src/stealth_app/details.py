@@ -317,8 +317,11 @@ def install(app: FastAPI, state: State) -> None:
         with changing(state) as profile:
             person = profile.person()
             current = _values(person, kind.key)
-            if any(_same(value, v) for v in current) or (
-                kind.key == "phone" and any(_digits(value) == _digits(v) for v in current)
+            mine = kind.key == "name" and _same(value, person.display_name)
+            if (
+                mine
+                or any(_same(value, v) for v in current)
+                or (kind.key == "phone" and any(_digits(value) == _digits(v) for v in current))
             ):
                 raise ProfileError("That's already in your details.")
             _save(profile, _with(person, kind.key, [*current, value]))

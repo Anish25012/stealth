@@ -456,6 +456,14 @@ EVENT_TEXT = {
     "form_attempt": "Stealth pressed send on their web form",
     "form_ready": "Their web form is filled in and waiting for you",
     "form_blocked": "Their web form needs you",
+    "form_sent": "Their web form was sent",
+    "email_followup_queued": "A note about your other email address is waiting to go",
+    "email_followup_sent": "Stealth told them about your other email address",
+    "email_followup_skipped": "You chose not to tell them about your other email address",
+    "address_search": "Stealth looked on their website for a new address",
+    "controller_named": "They named another company as the one holding your data",
+    "case_rebuilt": "Stealth rebuilt this company's history from your sent mail",
+    "listing_found": "You found a page about you on their site",
     "sender_request_queued": "A request from your other address is waiting to go",
     "sender_request_sent": "Stealth wrote again from your other address",
     "sender_request_skipped": "You chose not to write from your other address",
@@ -853,7 +861,10 @@ def story(profile: Profile, case: Case) -> list[Step]:
                 at=entry.at,
                 day=format_date(local.date()),
                 time=f"{local:%H:%M}",
-                text=entry.text.removeprefix("Now: ") if change else entry.text,
+                # A change on its own is said as its new status ("Needs you" alone is a label).
+                text=(entry.text.removeprefix("Now: ").replace("Needs you", "This now needs you"))
+                if change
+                else entry.text,
                 detail=plain_reason(entry.detail)
                 if not entry.message_id or entry.detail.startswith("Stealth's reading")
                 else "",
@@ -927,8 +938,8 @@ KINDS: dict[str, tuple[str, str]] = {
 FILTERS = {
     "progress": ("In progress", "Letters are waiting to go out or awaiting a reply."),
     "needs": (
-        "Needs you",
-        "Everything on the Needs you page: letters to approve, replies to read, refusals, "
+        "Waiting on you",
+        "Every company on the Needs you page: letters to approve, replies to read, refusals, "
         "missed deadlines and letters that didn't arrive.",
     ),
     "deleted": ("Deleted", "The company says it deleted your data."),

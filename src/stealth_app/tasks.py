@@ -202,7 +202,11 @@ def _reply(profile: Profile, row: views.Row) -> Task:
         f"read-{case.id}",
         name,
         DECISION,
-        f"{name} replied and Stealth couldn't tell what it means. Read it and say what happened.",
+        f"{name} replied. Stealth's reading: {reading.label.lower()}, but it isn't sure. "
+        "Read it and say what happened."
+        if reading and reading.kind != classifier.UNKNOWN
+        else f"{name} replied and Stealth couldn't tell what it means. "
+        "Read it and say what happened.",
         2,
         "Read the reply",
         _case_url(case),
@@ -212,12 +216,17 @@ def _reply(profile: Profile, row: views.Row) -> Task:
 
 def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
     case, name = row.case, row.case.broker_name
-    wants = "a copy of your ID or another document" if reading and reading.documents else "proof"
+    if reading and reading.kind == classifier.INFO_REQUESTED:
+        wants, decide = "more details", "See what it asked for."
+    elif reading and reading.documents:
+        wants, decide = "a copy of your ID or another document", "Decide whether to send it."
+    else:
+        wants, decide = "proof of who you are", "Decide whether to send it."
     return Task(
         f"id-{case.id}",
         name,
         DECISION,
-        f"{name} wants {wants} before it acts. Decide whether to send it.",
+        f"{name} wants {wants} before it acts. {decide}",
         5,
         "See what they asked for",
         _case_url(case),
@@ -304,7 +313,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
             name,
             OPTIONAL,
             f"{name}'s email address stopped working, and its website gives no other. "
-            "Nothing to do unless you know one.",
+            "There's nothing you need to do.",
             3,
             "See the details",
             _case_url(case),

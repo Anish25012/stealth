@@ -115,7 +115,7 @@ def test_one_by_one_walks_the_list_and_ends(client, demo):  # noqa: F811
     first = client.get("/needs/one").text
     assert must[0].text in first and f"1 of {len(must)}" in first and "Skip for now" in first
     last = client.get(f"/needs/one?at={len(must) - 1}").text
-    assert must[-1].text in last and "That was the last one" in last
+    assert must[-1].text in last and "This is the last one." in last
     assert must[-1].text in client.get("/needs/one?at=999").text  # out of range: the last one
 
 

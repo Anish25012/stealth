@@ -59,7 +59,7 @@
           <span class="row-text">{{ found.email }}{% if b.breach_date %}, breached {{ b.breach_date|day }}{% endif %}{% if found.source == "manual" %}, added by you{% endif %}.</span>
           {% if b.data_classes %}<span class="row-text">Exposed: {{ b.data_classes|join(", ") }}.</span>{% endif %}
         </span>
-        <form class="row-end" method="post" action="/protect/breaches/{{ found.id }}/dealt">
+        <form data-done="Saved" class="row-end" method="post" action="/protect/breaches/{{ found.id }}/dealt">
           {{ csrf_field(csrf) }}
           {% if found.dealt_with %}
           <input type="hidden" name="dealt" value="no">
@@ -96,7 +96,7 @@
       <select id="breach-every" name="every" class="compact">
         {% for days, label in breach_every %}<option value="{{ days }}"{% if days == bs.breach_every_days %} selected{% endif %}>{{ label }}</option>{% endfor %}
       </select>
-      <button class="button secondary small" type="submit">Save</button>
+      <button class="button secondary small" type="submit">Save<span class="visually-hidden"> breach check settings</span></button>
     </div>
   </form>
 
@@ -117,7 +117,7 @@
     </form>
   </div>
   {% else %}
-  <form class="remind-row" method="post" action="/protect/breaches/key">
+  <form data-done="Saved" class="remind-row" method="post" action="/protect/breaches/key">
     {{ csrf_field(csrf) }}
     <label for="breach-key">API key</label>
     <input id="breach-key" name="api_key" type="password" autocomplete="off" spellcheck="false">
@@ -185,22 +185,22 @@
         </span>
         <span class="row-end"><a href="{{ s.agency.report.url }}" target="_blank" rel="noopener noreferrer">Get your free report<span class="visually-hidden"> from {{ s.agency.name }}</span></a></span>
       </div>
-      <form class="remind-row" method="post" action="/protect/credit/{{ s.agency.id }}/checked">
+      <form data-done="Saved" class="remind-row" method="post" action="/protect/credit/{{ s.agency.id }}/checked">
         {{ csrf_field(csrf) }}
-        <label for="every-{{ s.agency.id }}">Remind me again</label>
+        <label for="every-{{ s.agency.id }}">Remind me again<span class="visually-hidden"> ({{ s.agency.name }})</span></label>
         <select id="every-{{ s.agency.id }}" name="every" class="compact">
           {% for days, label in credit_every %}<option value="{{ days }}"{% if days == ((s.reminder.every_days if s.reminder else none) or credit_default) %} selected{% endif %}>{{ label }}</option>{% endfor %}
         </select>
         <button class="button small" type="submit">{{ icon("check") }} I've checked it today<span class="visually-hidden">: {{ s.agency.name }}</span></button>
       </form>
       {% if s.reminder %}
-      <form class="remind-row" method="post" action="/protect/credit/{{ s.agency.id }}/remind">
+      <form data-done="Saved" class="remind-row" method="post" action="/protect/credit/{{ s.agency.id }}/remind">
         {{ csrf_field(csrf) }}<input type="hidden" name="every" value="off">
         <button class="button secondary small" type="submit">Stop reminders<span class="visually-hidden"> for {{ s.agency.name }}</span></button>
       </form>
       {% endif %}
       <details class="credit-note"{% if s.note %} open{% endif %}>
-        <summary>Something looked wrong?</summary>
+        <summary>Something looked wrong?<span class="visually-hidden"> ({{ s.agency.name }})</span></summary>
         <p>Write down what you found, so you have it when you contact them. It stays in your
         encrypted profile on this computer.</p>
         <form data-done="Saved" method="post" action="/protect/credit/{{ s.agency.id }}/note">
@@ -246,14 +246,14 @@
     <li><a href="{{ cifas_about.url }}" target="_blank" rel="noopener noreferrer">About Protective Registration (Cifas)</a></li>
     <li><a href="{{ cifas_apply.url }}" target="_blank" rel="noopener noreferrer">{% if cifas.recorded %}Apply again{% else %}Apply{% endif %} on Cifas's website</a></li>
   </ul>
-  <form class="remind-row" method="post" action="/protect/cifas/record">
+  <form data-done="Saved" class="remind-row" method="post" action="/protect/cifas/record">
     {{ csrf_field(csrf) }}
     <label for="cifas-started">{% if cifas.recorded %}I've renewed it. The new registration started on{% else %}I've registered. It started on{% endif %}</label>
     <input id="cifas-started" name="started" type="date" value="{{ today.isoformat() }}" max="{{ today.isoformat() }}">
-    <button class="button small" type="submit">{{ icon("check") }} Save</button>
+    <button class="button small" type="submit">{{ icon("check") }} Save<span class="visually-hidden"> the Cifas registration date</span></button>
   </form>
   {% if cifas.recorded %}
-  <form class="remind-row" method="post" action="/protect/cifas/forget">
+  <form data-done="Saved" class="remind-row" method="post" action="/protect/cifas/forget">
     {{ csrf_field(csrf) }}
     <button class="button secondary small" type="submit">Stop tracking it</button>
     <span class="small muted">If you've asked Cifas to remove it, or let it end and don't need it.</span>
@@ -311,7 +311,7 @@
     {% elif entry.done and item.recheck_text %}
     <p class="small muted">{{ item.recheck_text }}</p>
     {% endif %}
-    <form class="remind-row" method="post" action="/protect/{{ item.id }}/remind">
+    <form data-done="Saved" class="remind-row" method="post" action="/protect/{{ item.id }}/remind">
       {{ csrf_field(csrf) }}
       <label for="remind-{{ item.id }}">Remind me</label>
       <select id="remind-{{ item.id }}" name="days" class="compact">

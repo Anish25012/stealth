@@ -139,9 +139,12 @@ with proof and status for every problem, is `C:\Users\anish\projects\stealth-red
   the double-click route only. Also reported: December's monthly report status for a late
   company, "Next check" dates in the past, totals that differ between pages, a web form done
   shown as "Letter sent", no way to un-skip a company.
-- Round 3: next. Six fresh testers who have not seen the list (briefs as in the skill), then
-  merge, fix, test, commit. Stop when a round finds nothing a normal user would notice, or after
-  round 5.
+- Round 3 (done): six fresh testers, no blockers, 25 fixes (live updates rebuilt rows after a
+  new one; one-by-one lost its place; sheets shut on a double-click; code names in history;
+  skipping letters now asks first). Whole suite, ruff and mypy pass.
+- Round 4: next. Six fresh testers who have not seen the list (tell them not to read
+  `stealth-redesign-shots`), then merge, fix, test, commit. Stop when a round finds nothing a
+  normal user would notice, or after round 5.
 - At the end: push `polish`, open a draft PR based on `needs-you` with what each round found and
   fixed, the clips, decisions made, and anything left. Ask "push to sync/wip?" once.
 

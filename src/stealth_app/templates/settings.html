@@ -78,7 +78,8 @@
       <input type="checkbox" class="switch" role="switch" id="f-autostart" name="autostart" value="yes"{% if autostart_on %} checked{% endif %}{% if not autostart_available %} disabled{% endif %}>
     </div>
     <p class="muted small">If your computer is off at that time, Stealth catches up shortly after it's next on.</p>
-    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save daily check settings"{% if demo %} disabled{% endif %}>Save</button>{{ saved_note("auto") }}</div>
+    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save daily check settings"{% if demo %} disabled aria-describedby="auto-demo"{% endif %}>Save</button>{{ saved_note("auto") }}</div>
+    {% if demo %}<p class="muted small" id="auto-demo">The demo doesn't run a daily check, so there's nothing to save here.</p>{% endif %}
   </form>
   <div class="notice{{ ' good' if last_run.when and 'Couldn' not in last_run.result else (' problem' if last_run.when else '') }}">
     {{ icon("refresh-cw") }}

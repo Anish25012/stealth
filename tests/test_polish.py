@@ -273,11 +273,139 @@ def test_an_email_shows_its_date_the_way_the_app_writes_dates(page):  # noqa: F8
     assert "+0000" not in head and "December 2026" in head
 
 
-def test_one_by_one_carries_on(page):  # noqa: F811
-    page.goto(page.base + "/needs/one")
+def test_one_by_one_keeps_its_place(page):  # noqa: F811
+    """Things skipped stay skipped: what's done leads to the same place in the run, which is
+    then the next thing."""
+    page.goto(page.base + "/needs/one?at=2")
     link = page.locator('.task a[href^="/cases/"]').first
     if link.count() == 0:
-        pytest.skip("the first thing isn't a company page")
-    assert link.get_attribute("href").endswith("from=one")
+        pytest.skip("the third thing isn't a company page")
+    assert link.get_attribute("href").endswith("from=one-2")
     link.click()
-    assert page.get_attribute("a.back", "href") == "/needs/one"
+    assert page.get_attribute("a.back", "href") == "/needs/one?at=2"
+    assert page.get_attribute('main input[name="from"]', "value") == "one-2"
+    assert dashboard.after({"from": ["one-2"]}, "x") == "/needs/one?at=2"
+    assert dashboard.after({"from": ["one-2/../x"]}, "x") == "/cases/x"
+    page.goto(page.base + "/needs/one")
+    approve = page.locator('.task a[href^="/approve"]')
+    if approve.count():
+        approve.click()
+        assert page.get_attribute("a.back", "href") == "/needs/one?at=0"
+
+
+ROWS = """<!doctype html><html lang="en-GB"><head><title>{title}</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/first.js"></script><script src="/static/app.js" defer></script>{meta}</head>
+<body><main id="main"><h1>Working</h1>
+{card}
+<section class="card" aria-labelledby="needs-h"><h2 id="needs-h">Needs you</h2>
+<ul class="rows">
+{rows}
+</ul>
+</section>
+<details id="help"><summary>Help</summary><p>Words</p></details>
+</main></body></html>"""
+
+
+def test_a_new_row_or_card_leaves_the_rest_alone(page):  # noqa: F811
+    """A row added above others, and a card added above a card, rebuild nothing below them."""
+    step = {"n": 1}
+
+    def row(name: str) -> str:
+        return f'  <li><a href="/cases/{name}" id="{name}">{name}</a></li>'
+
+    def answer(route):
+        late = step["n"] > 1
+        body = ROWS.format(
+            title=f"Step {step['n']}",
+            meta='<meta name="stealth-live" content="1">' if step["n"] < 3 else "",
+            card='<section class="card" aria-labelledby="new-h"><h2 id="new-h">Reminders</h2>'
+            "</section>"
+            if late
+            else "",
+            rows="\n".join(row(n) for n in (["form-only"] if late else []) + ["orbit", "refusing"]),
+        )
+        step["n"] = min(step["n"] + 1, 3)
+        route.fulfill(status=200, content_type="text/html", body=body)
+
+    page.route("**/jobs/rows", answer)
+    page.goto(page.base + "/jobs/rows")
+    page.click("#help summary")
+    page.evaluate("() => { document.getElementById('orbit').mine = 1; }")
+    page.focus("#orbit")
+    page.wait_for_function("() => document.title === 'Step 3'")
+    assert page.evaluate("() => document.getElementById('orbit').mine") == 1  # not rebuilt
+    assert page.evaluate("() => document.activeElement.id") == "orbit"
+    assert page.evaluate("() => document.getElementById('help').open") is True
+    names = page.evaluate("() => [...document.querySelectorAll('.rows a')].map((a) => a.id)")
+    assert names == ["form-only", "orbit", "refusing"]
+    fresh = page.evaluate("() => [...document.querySelectorAll('.rows li.fresh a')].map(a => a.id)")
+    assert "orbit" not in fresh and "refusing" not in fresh  # they don't arrive again
+    assert page.locator("#new-h").count() == 1
+
+
+def test_a_double_click_leaves_the_sheet_open(page):  # noqa: F811
+    page.goto(page.base + "/details")
+    page.locator("[data-open^='edit-']").first.dblclick()
+    page.wait_for_timeout(300)
+    assert page.locator("dialog[open]").count() == 1
+    page.wait_for_timeout(400)
+    page.mouse.click(5, 5)  # a click on the dimmed area still closes it
+    assert page.locator("dialog[open]").count() == 0
+
+
+def test_skipping_letters_asks_first(page):  # noqa: F811
+    page.goto(page.base + "/approve")
+    if page.locator("[data-open='skip-sheet']").count() == 0:
+        pytest.skip("no letters are waiting")
+    waiting = page.locator("article.letter").count()
+    page.click("[data-open='skip-sheet']")
+    assert "can't be brought back" in page.inner_text("dialog[open]")
+    page.click("dialog[open] [data-close]")
+    assert page.locator("article.letter").count() == waiting
+
+
+def test_history_never_shows_a_code_name():
+    """Every kind of event a company's history can hold has words."""
+    import re
+    from pathlib import Path
+
+    from stealth import addresses, reach
+    from stealth_app import views
+
+    kinds = {addresses.SEARCH_EVENT, addresses.REDIRECT_EVENT, reach.EVENT}
+    for state in ("queued", "sent", "skipped"):
+        kinds |= {f"email_followup_{state}", f"sender_request_{state}"}
+    for source in Path("src/stealth").rglob("*.py"):
+        text = source.read_text(encoding="utf-8")
+        said = r"events\.append\(\s*[\w.]+,\s*\"([a-z_]+)\",\s*case_id"
+        kinds |= {call.group(1) for call in re.finditer(said, text)}
+    told_otherwise = {"status_changed", "reply_received"}  # worded by `views.timeline` itself
+    assert sorted(kinds - told_otherwise - set(views.EVENT_TEXT)) == []
+
+
+@pytest.mark.parametrize(
+    ("path", "button"),
+    [("/old-accounts", "Scan my Gmail"), ("/protect", "Add breach")],
+)
+def test_small_print_never_touches_the_button_above_it(page, path, button):  # noqa: F811
+    page.goto(page.base + path)
+    gap = page.evaluate(
+        """(name) => {
+          const all = [...document.querySelectorAll("main button")];
+          const b = all.find((e) => e.textContent.trim() === name);
+          if (!b) return null;
+          let row = b.closest(".button-row") || b.closest("form") || b;
+          let next = row.nextElementSibling;
+          while (!next && row.parentElement) {
+            row = row.parentElement;
+            next = row.nextElementSibling;
+          }
+          if (!next || next.localName !== "p") return null;
+          return next.getBoundingClientRect().top - b.getBoundingClientRect().bottom;
+        }""",
+        button,
+    )
+    if gap is None:
+        pytest.skip("that button isn't followed by small print here")
+    assert gap >= 8

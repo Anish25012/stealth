@@ -72,7 +72,7 @@ def test_filters(client: TestClient, demo: DemoWorkspace) -> None:
         assert counts["needs"] == views.nav_counts(views.grouped(rows))["/needs"] == 7
         refused = next(r.case.id for r in rows if r.case.status == Status.REFUSED)
         assert ids.count(refused) == 2
-    assert 'Needs you <span class="count">7</span>' in page
+    assert 'Waiting on you <span class="count">7</span>' in page
 
 
 def test_the_chart_leads_the_dashboard_once_autopilot_is_answered(

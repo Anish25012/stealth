@@ -7,7 +7,7 @@
     <span class="glyph l">{{ icon("mail-open", "l") }}</span>
     <div>
       <h1>{{ message.subject or "(no subject)" }}</h1>
-      <p>{{ message.date|mail_date }}</p>
+      <p>Dated {{ message.date|mail_date }}</p>
     </div>
   </div>
 </div>

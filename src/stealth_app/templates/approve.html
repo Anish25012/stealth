@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import help, csrf_field, icon, avatar %}
-{% block toolbar_start %}<a class="back" href="/needs">{{ icon("arrow-left", "s") }} Needs you</a>{% endblock %}
+{% block toolbar_start %}<a class="back" href="{{ back or "/needs" }}">{{ icon("arrow-left", "s") }} Needs you</a>{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
@@ -24,7 +24,7 @@
 {% endif %}
 {% if letters %}
 <form method="post" action="/approve">
-  {{ csrf_field(csrf) }}
+  {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
   <fieldset class="card flush letters">
     <legend class="visually-hidden">Letters to approve</legend>
     {% for case, letter in letters %}
@@ -50,10 +50,23 @@
   <div class="action-bar">
     <p class="muted small">{{ icon("info", "s") }} Up to {{ daily_limit }} emails go out each day. The rest wait for the next day.</p>
     <div class="button-row">
-      <button class="button secondary" type="submit" name="action" value="skip">Skip ticked companies</button>
+      <button class="button secondary" type="button" data-open="skip-sheet">Skip ticked companies</button>
       <button class="button" type="submit" name="action" value="approve">{{ icon("send") }} Approve and send</button>
     </div>
   </div>
+  <dialog class="sheet" id="skip-sheet" aria-labelledby="skip-h">
+    <div class="sheet-body">
+      <span class="glyph l tone-action">{{ icon("triangle-alert", "l") }}</span>
+      <h2 id="skip-h">Skip the ticked companies?</h2>
+      <p>Stealth won't write to them, and their letters are thrown away.</p>
+      <p><strong>A skipped company can't be brought back from the app yet.</strong> To keep a
+      letter for later, untick it instead: it waits here.</p>
+      <div class="button-row">
+        <button class="button secondary" type="button" data-close>Cancel</button>
+        <button class="button destructive" type="submit" name="action" value="skip" data-done="Skipped">Skip them</button>
+      </div>
+    </div>
+  </dialog>
 </form>
 {% else %}
 <section class="card">

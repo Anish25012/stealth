@@ -124,7 +124,7 @@
   /* Tabbing backwards must not park the focused control under the sticky toolbar. */
   html { -webkit-text-size-adjust: 100%; scroll-padding-top: 4.5rem; }
   /* The same at the other end, where a page has a bar fixed to the bottom of the window. */
-  html:has(.action-bar) { scroll-padding-bottom: 6.5rem; }
+  html:has(.action-bar) { scroll-padding-bottom: 8.5rem; }
   body {
     margin: 0;
     font: var(--text-body)/1.55 var(--font);
@@ -352,7 +352,8 @@
   .row-end { display: flex; align-items: center; gap: var(--space-3); flex: none; }
   .row .chevron { color: var(--text-2); }
   .month-events { display: flex; flex-direction: column; gap: .15rem; color: var(--text); }
-  .month-events .muted { display: inline-block; min-width: 3.25rem; font-variant-numeric: tabular-nums; }
+  .month-events > span { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); }
+  .month-events .muted { font-variant-numeric: tabular-nums; }
   .month-nav { justify-content: space-between; margin-top: var(--space-5); }
   .month-nav .next { margin-left: auto; }
   .stats.five { grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); }
@@ -375,7 +376,7 @@
   }
   tbody th { font-weight: 600; }
   tbody tr { transition: background-color var(--dur-1) ease; }
-  tbody tr:hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
+  tbody tr:has(a[href]):hover { background: color-mix(in srgb, var(--fill) 60%, transparent); }
   tbody tr:last-child > * { border-bottom: 0; }
   td.explain { color: var(--text-2); font-size: var(--text-callout); min-width: 14rem; }
   .company { min-width: 14rem; }
@@ -431,7 +432,7 @@
     padding: 0 var(--space-3); margin: 0 calc(-1 * var(--space-3)); border-radius: var(--radius-m);
     transition: background-color var(--dur-1) ease;
   }
-  .choice:hover { background: var(--fill); }
+  .choice:hover:not(:has(input:disabled)) { background: var(--fill); }
   .choice label { cursor: pointer; flex: 1; padding: var(--space-2) 0; }
   .choice.has-error label { color: var(--problem-fg); }
   /* Drawn here, not by the system: its unticked boxes come out a muddy brown on navy. */
@@ -519,7 +520,8 @@
 .remind-row input[type="password"] { width: auto; min-width: 18rem; }
 .situations { display: grid; gap: var(--space-2); margin: 0; }
 .situation { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--separator); border-radius: var(--radius-m); cursor: pointer; font-weight: 400; }
-.situation:has(input:checked) { border-color: var(--accent); background: var(--inset); }
+.situation:hover:not(:has(input:checked)) { background: var(--fill); }
+.situation:has(input:checked) { border-color: var(--accent-vivid); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); box-shadow: inset 0 0 0 .5px var(--accent-vivid); }
 .situation input[type="radio"] { margin: .2rem 0 0; }
 .situation strong { display: block; }
 .situation .small { display: block; }
@@ -537,6 +539,8 @@
 .log-table { width: 100%; border-collapse: collapse; margin-bottom: var(--space-4); font-size: .875rem; }
 .log-table th { text-align: left; font-weight: 500; color: var(--text-2); padding: var(--space-2) var(--space-2) var(--space-2) 0; }
 .log-table td { padding: var(--space-2) var(--space-2) var(--space-2) 0; vertical-align: top; }
+.log-table td:last-child { padding: var(--space-1) 0; text-align: right; }
+.log-table td:last-child .button { margin-top: -.25rem; }
 .log-table td:first-child { white-space: nowrap; }
 .log-table .log-text { white-space: pre-wrap; }
 .log-table tr + tr { border-top: 1px solid var(--separator); }
@@ -718,7 +722,7 @@
   .task-why { grid-column: 1 / -1; font-size: var(--text-footnote); color: var(--text-2); }
   .task-why summary { cursor: pointer; width: fit-content; border-radius: var(--radius-s); }
   summary:hover { text-decoration: underline; text-underline-offset: .15em; }
-  .choices.tiles .choice:hover:not(:has(input:checked)) { background: var(--fill); }
+  .choices.tiles .choice:hover:not(:has(input:checked, input:disabled)) { background: var(--fill); }
   .task-why p { margin: var(--space-2) 0 0; max-width: 60ch; overflow-wrap: anywhere; }
   .task.big { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .task.big .task-text { font-size: var(--text-title-3); }
@@ -977,7 +981,8 @@
     .badge { box-shadow: inset 0 0 0 1px currentColor; }
   }
   @media (forced-colors: active) {
-    .badge, .button, .card, .nav a[aria-current="page"] { border: 1px solid; }
+    .badge, .button, .card, dialog.sheet, .nav a[aria-current="page"] { border: 1px solid; }
+    .key { forced-color-adjust: none; }
     .ring .ring-value { stroke: Highlight; }
     .chips a[aria-current="page"], .chips a[aria-current="page"] .count {
       forced-color-adjust: none; background: Highlight; color: HighlightText; border-color: Highlight;
@@ -1459,3 +1464,18 @@ body.phone { margin: 0; }
 .phone-code { font-size: 2rem; font-variant-numeric: tabular-nums; letter-spacing: .2em; font-weight: 600; }
 .fingerprint { font-family: ui-monospace, monospace; font-size: .75rem; word-break: break-all; }
 .form-picture { max-width: 100%; height: auto; border: 1px solid var(--separator); border-radius: var(--radius-m); }
+
+/* Small corrections that must come after the rules above. */
+@layer components {
+  /* Small print straight after a button, a field or a row of links: never touching it. */
+  :is(.button-row, .link-list, form, input, select, .field, details) + p:is(.muted, .small) { margin-top: var(--space-3); }
+  .hero-text .button-row + p { margin-top: var(--space-3); }
+  /* The totals strip sits on the card's own edge line: draw it again on top. */
+  .strip { box-shadow: inset 1px 0 var(--separator), inset -1px 0 var(--separator), inset 0 -1px var(--separator); }
+  .card > .strip:last-child { border-radius: 0 0 var(--radius-l) var(--radius-l); }
+  .strip.flush { box-shadow: inset 0 0 0 1px var(--separator); }
+  /* A label above a value is in the page's own lettering, whatever the value is set in. */
+  td.mono[data-label]::before { font-family: var(--font); letter-spacing: 0; }
+  input.switch { margin: 0; }
+  .notice { max-width: none; }
+}

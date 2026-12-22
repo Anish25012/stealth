@@ -8,8 +8,9 @@ a batch of sends) runs as a background job with a progress page that refreshes i
 from __future__ import annotations
 
 import hashlib
+import re
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
@@ -284,11 +285,22 @@ def start_job(state: State, title: str, work: Callable[[Profile, Job], None], ne
     return state.jobs.start(state.workspace, title, run, next_url=next_url)
 
 
+def back_to(origin: str | None) -> str:
+    """The to-do page someone came from ("needs", or "one-2" for the third of the one-by-one
+    run), or "" if they came from elsewhere. In the run, the same place is the next thing once
+    this one is done, and anything skipped earlier stays skipped."""
+    found = re.fullmatch(r"needs|one(?:-(\d{1,4}))?", origin or "")
+    if not found:
+        return ""
+    if origin == "needs":
+        return "/needs"
+    return f"/needs/one?at={found.group(1) or 0}"
+
+
 def after(form: dict[str, list[str]], broker_id: str) -> str:
     """Where to go once it's done: back to the to-do list if that's where the person came from,
     and on to the next thing if they were doing them one by one."""
-    origin = first(form, "from")
-    return {"needs": "/needs", "one": "/needs/one"}.get(origin, f"/cases/{quote(broker_id)}")
+    return back_to(first(form, "from")) or f"/cases/{quote(broker_id)}"
 
 
 def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage | None:
@@ -408,6 +420,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             draft = responses.response_message(profile, case, asked) if asked else None
             today = views.today_for(profile)
             settings = profile.settings()
+            origin = request.query_params.get("from")
             confirmed = state.form_confirmation == (profile.id, broker_id)
             if confirmed:
                 state.form_confirmation = None
@@ -416,9 +429,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 "case.html",
                 profile=profile,
                 title=case.broker_name,
-                came_from=request.query_params.get("from")
-                if request.query_params.get("from") in ("needs", "one")
-                else "",
+                came_from=origin if back_to(origin) else "",
+                back=back_to(origin),
                 complaint=_complaint_draft(profile, case, today),
                 case=case,
                 info=views.status_info(case, today, settings),
@@ -492,6 +504,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
     @app.get("/approve", response_class=HTMLResponse)
     def approve_page(request: Request, start: str = "") -> Response:
+        origin = request.query_params.get("from")
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
@@ -508,6 +521,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Waiting for your OK",
                 letters=letters,
+                came_from=origin if back_to(origin) else "",
+                back=back_to(origin),
                 started=bool(start),
                 account=profile.mail_account(),
                 daily_limit=settings.daily_send_limit,
@@ -851,13 +866,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         form = await read_form(request)
         chosen = form.get("broker", [])
         action = first(form, "action", "approve")
+        back = back_to(first(form, "from"))
         if not chosen:
             raise ProfileError("No letters were ticked.", hint="Tick the letters you want first.")
         if action == "skip":
             with changing(state) as profile:
                 for broker_id in chosen:
                     engine.skip(profile, broker_id)
-            return redirect("/approve")
+            return redirect(back or "/approve")
         with changing(state) as profile:
             engine.approve(profile, chosen)
 
@@ -873,7 +889,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             )
             job.lines += _send_summary(report)
 
-        return redirect(f"/jobs/{start_job(state, 'Sending your letters', work, '/').id}")
+        return redirect(f"/jobs/{start_job(state, 'Sending your letters', work, back or '/').id}")
 
     @app.post("/cases/{broker_id}/outcome")
     async def outcome(request: Request, broker_id: str) -> Response:
@@ -1072,14 +1088,16 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
         lines.append(f"Needs you: {_names(report.needs_you)}.")
     if report.resends:
         lines.append(f"Due a repeat request: {_names(report.resends)}.")
-    lines += _send_summary(report.send)
+    lines += _send_summary(report.send, said=set(report.autopilot_sent))
     return lines
 
 
-def _send_summary(report: engine.SendReport) -> list[str]:
+def _send_summary(report: engine.SendReport, said: Collection[str] = ()) -> list[str]:
+    """`said`: companies an earlier line has already named as written to."""
     lines = []
-    if report.sent:
-        lines.append(f"Letters sent to: {_names(report.sent)}.")
+    sent = [name for name in report.sent if name not in said]
+    if sent:
+        lines.append(f"Letters sent to: {_names(sent)}.")
     if report.failed:
         lines.append(f"Couldn't send to: {_names(report.failed)}. Stealth will try again.")
     if report.held_back:

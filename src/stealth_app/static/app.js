@@ -24,18 +24,37 @@ document.addEventListener("submit", (event) => {
     form.dataset.sent = "1";
     form.setAttribute("aria-busy", "true");
     try {
-      if (form.dataset.done) sessionStorage.setItem("stealth-done", form.dataset.done);
+      // Where the person was, in case the answer is "that didn't work" and they come back.
+      const place = [...document.forms].indexOf(form);
+      sessionStorage.setItem("stealth-place", `${location.pathname} ${place}`);
+      const done = event.submitter?.dataset.done || form.dataset.done;
+      if (done) sessionStorage.setItem("stealth-done", done);
     } catch {
       // no storage: the page that follows still shows the change
     }
   });
 });
-addEventListener("pageshow", () => {
+addEventListener("pageshow", (event) => {
   // Back to a page kept in memory: its forms may be used again.
   document.querySelectorAll("form[data-sent]").forEach((form) => {
     delete form.dataset.sent;
     form.removeAttribute("aria-busy");
   });
+  // Back from "that didn't work": the keyboard is where it was, in the form to put right.
+  let place = "";
+  try {
+    place = sessionStorage.getItem("stealth-place") || "";
+    if (!document.querySelector("main [role='alert'] .empty")) sessionStorage.removeItem("stealth-place");
+  } catch {
+    // no storage
+  }
+  const back = event.persisted || performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+  const [path, index] = place.split(" ");
+  if (!back || path !== location.pathname || document.activeElement !== document.body) return;
+  const field = document.forms[Number(index)]?.querySelector(
+    "input:not([type=hidden], [type=radio], [type=checkbox]), textarea, select, input, button",
+  );
+  if (field && field.offsetParent !== null) field.focus({ preventScroll: true });
 });
 
 // Copy an error report. Without this, the details are still in a selectable text box.
@@ -64,7 +83,9 @@ document.querySelectorAll("[data-print]").forEach((button) => {
 document.querySelectorAll("[data-open]").forEach((button) => {
   button.addEventListener("click", () => {
     const dialog = document.getElementById(button.dataset.open);
-    if (dialog && dialog.showModal) dialog.showModal();
+    if (!dialog || !dialog.showModal || dialog.open) return;
+    dialog.showModal();
+    dialog.dataset.opened = String(performance.now());
   });
 });
 document.querySelectorAll("dialog [data-close]").forEach((button) => {
@@ -73,7 +94,9 @@ document.querySelectorAll("dialog [data-close]").forEach((button) => {
 document.querySelectorAll("dialog.sheet").forEach((dialog) => {
   // A click on the dimmed area outside the sheet closes it, as on macOS and iOS.
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
+    // (Not the second half of a double-click on the button that opened it.)
+    if (event.target !== dialog || performance.now() - Number(dialog.dataset.opened) < 500) return;
+    dialog.close();
   });
 });
 
@@ -303,8 +326,15 @@ document.documentElement.classList.add("counted");
     const before = [...old.childNodes];
     let at = 0;
     for (const next of fresh.childNodes) {
+      // Only an element is looked for further on. The blank text between blocks is all alike:
+      // looking ahead for it would pair with the blank after the next block, and so throw that
+      // block away and build it again (shut, unfocused and faded in as if new).
       let found = at;
-      while (found < before.length && !same(before[found], next)) found++;
+      if (next.nodeType !== Node.ELEMENT_NODE) {
+        if (!before[at] || before[at].nodeType !== next.nodeType) found = before.length;
+      } else {
+        while (found < before.length && !same(before[found], next)) found++;
+      }
       if (found < before.length) {
         for (; at < found; at++) before[at].remove();
         morph(before[at++], next);
@@ -348,7 +378,7 @@ document.documentElement.classList.add("counted");
     // whatever came or went above it.
     // (Several candidates, in case the first is one of the blocks that goes; hidden ones have
     // no place on screen and can't be held on to.)
-    const seen = [...document.querySelectorAll("main > *, main > * > *")]
+    const seen = [...document.querySelectorAll("main > *, main > * > *, main li, main tr")]
       .filter((el) => el.offsetParent !== null && el.getBoundingClientRect().top >= 0)
       .slice(0, 12)
       .map((el) => [el, el.getBoundingClientRect().top]);

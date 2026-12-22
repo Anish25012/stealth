@@ -10,7 +10,7 @@
   </div>
 </div>
 {% if note %}
-<div class="notice {{ note[0] }}" role="status"><p>{{ icon("circle-check" if note[0] == "good" else "info") }} {{ note[1] }}</p></div>
+<div class="notice {{ note[0] }}" role="status">{{ icon("circle-check" if note[0] == "good" else "info") }}<p>{{ note[1] }}</p></div>
 {% endif %}
 {% if missing_cases %}
 <div class="notice action">

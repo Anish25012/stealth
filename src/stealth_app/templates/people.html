@@ -9,6 +9,7 @@
   </div>
   {% if not demo %}<a class="button" href="/setup">{{ icon("user") }} Add someone</a>{% endif %}
 </div>
+{% if demo %}<p class="muted">The demo has one made-up person. In your own Stealth, this is where you add someone or switch between people.</p>{% endif %}
 {% if people %}
 <section class="card" aria-label="People">
   <ul class="rows">
