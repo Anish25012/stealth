@@ -24,7 +24,7 @@ from stealth import relevance
 from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
-from stealth.inbox import classifier, responses
+from stealth.inbox import classifier, responses, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import load_registry
 from stealth_app import views
@@ -72,16 +72,28 @@ def _case_url(case: Case) -> str:
     return f"/cases/{quote(case.broker_id)}"
 
 
-def _link_left(profile: Profile, case: Case) -> str | None:
-    """A confirmation link Autopilot left for the person, if it's the latest word on the case."""
+def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) -> str | None:
+    """The confirmation link Autopilot left for the person, if that's the latest word on the
+    case. It comes from the reply itself (the audit trail keeps no link, since links carry
+    tokens), and only when there is exactly one candidate, over HTTPS."""
+    if reading is None:
+        return None
     for event in reversed(events.for_case(profile.conn, case.id)):
         if event["type"] == "verify_skipped":
-            url = str(event["payload"].get("url") or "")
-            parts = urlsplit(url)
-            return url if parts.scheme == "https" and parts.hostname else None
+            break
         if event["type"] in ("reply_received", "status_changed", "autopilot"):
             return None
-    return None
+    else:
+        return None
+    domains = {case.broker_domain.lower()} if case.broker_domain else set()
+    try:
+        links = verify._candidates(reading.urls, domains, confident=True)
+    except ValueError:
+        return None
+    if len(links) != 1:
+        return None
+    parts = urlsplit(links[0])
+    return links[0] if parts.scheme == "https" and parts.hostname else None
 
 
 def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
@@ -102,7 +114,7 @@ def _reply(profile: Profile, row: views.Row) -> Task:
     case, name = row.case, row.case.broker_name
     reading = responses.latest_reading(profile, case)
     why = _why(row, reading)
-    link = _link_left(profile, case)
+    link = _link_left(profile, case, reading)
     if link:
         host = urlsplit(link).hostname or "their website"
         return Task(

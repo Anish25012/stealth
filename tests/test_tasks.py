@@ -57,32 +57,55 @@ def test_a_confident_reading_is_one_click_to_confirm(client, demo):  # noqa: F81
         assert task.key not in {t.key for t in _tasks(demo)}
 
 
+def _reply_with(profile, case, urls):
+    """A stored reply whose reading holds these links, then Autopilot leaving it alone."""
+    import json
+
+    from stealth.cases.engine import save_message
+
+    reading = {"kind": "verify_link", "confident": True, "quote": "", "urls": urls, "proven": True}
+    save_message(
+        profile,
+        case,
+        direction="in",
+        kind="reply",
+        raw=b"Subject: Confirm\r\n\r\nPlease confirm.",
+        rfc_message_id=f"<{len(urls)}-{case.id}-{urls[:1]}@company.test>",
+        sender="privacy@company.test",
+        subject="Confirm",
+        classification=json.dumps(reading),
+    )
+    events.append(profile.conn, "verify_skipped", case_id=case.id, reason="x", hops=[])
+
+
 def test_a_link_left_for_the_person_is_a_quick_click(client, demo):  # noqa: F811
     with opened(demo) as profile:
         case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
-        transition(profile.conn, case, Status.REPLIED, reason="test")
-        events.append(
-            profile.conn,
-            "verify_skipped",
-            case_id=case.id,
-            reason="the link isn't on the company's own website over HTTPS",
-            url="https://links.mailer.test/c/abc?token=1",
-        )
+        case = transition(profile.conn, case, Status.REPLIED, reason="test")
+        _reply_with(profile, case, ["https://links.mailer.example.com/c/abc?token=1"])
         name = case.broker_name
     task = next(t for t in _tasks(demo) if t.key == f"link-{case.id}")
     assert task.text == f"{name} emailed you a link. Click it to finish."
     assert (task.group, task.time, task.external) == (tasks.QUICK, "1 minute", True)
     page = client.get("/needs").text
-    assert 'href="https://links.mailer.test/c/abc?token=1" target="_blank" rel="noopener' in page
+    assert (
+        'href="https://links.mailer.example.com/c/abc?token=1" target="_blank" rel="noopener'
+        in page
+    )
 
 
-def test_a_link_that_is_not_https_is_never_a_button(client, demo):  # noqa: F811
+def test_a_doubtful_link_is_never_a_button(client, demo):  # noqa: F811
     with opened(demo) as profile:
         case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
-        transition(profile.conn, case, Status.REPLIED, reason="test")
-        for url in ("http://links.mailer.test/c", "javascript:alert(1)", ""):
-            events.append(profile.conn, "verify_skipped", case_id=case.id, reason="x", url=url)
-            assert not any(t.key.startswith("link-") for t in tasks.for_profile(profile))
+        case = transition(profile.conn, case, Status.REPLIED, reason="test")
+        for urls in (
+            ["http://links.mailer.example.com/c"],
+            ["javascript:alert(1)"],
+            [],
+            ["https://a.example.com/confirm/1", "https://b.example.com/confirm/2"],
+        ):
+            _reply_with(profile, case, urls)
+            assert not any(t.key.startswith("link-") for t in tasks.for_profile(profile)), urls
 
 
 def test_one_by_one_walks_the_list_and_ends(client, demo):  # noqa: F811
