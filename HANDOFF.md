@@ -1,29 +1,31 @@
 # Handoff
 
-**Goal:** release Stealth 0.3.5, the first version with in-app updates (ask, download from GitHub,
-check a signed `SHA256SUMS`, open the normal installer) and a signing key each for updates and the
-broker list.
+**Goal:** Stealth 0.3.5, the first version with in-app updates (ask, download from GitHub, check a
+signed `SHA256SUMS`, open the normal installer) and a signing key each for updates and the broker
+list. This is finished.
 
 **Done**
-- In-app updates (#30) and separate signing keys (#31) are on `main`. Reviewed by Codex; its
-  findings are fixed.
-- The secrets `UPDATE_SIGNING_KEY` and `BROKER_LIST_SIGNING_KEY` exist in the GitHub environments
-  `release-signing` and `broker-list`. The **Test signing** workflow passed on `main` with both.
-- `brokers-2.json` and its signature are published on the `broker-list` release and verify with
-  the app's broker-list key. `brokers.json` and `brokers.json.sig` there are unchanged, for copies
-  up to 0.3.4.
-- This change: version 0.3.5, its notes in `packaging/release-notes.md` (the release job now uses
-  that file), and the same wording about automatic checks in the privacy page, README, Settings
-  and guides.
+- In-app updates (#30), separate signing keys (#31) and version 0.3.5 (#32) are on `main`.
+- **0.3.5 is published** (22 December 2026). Its `SHA256SUMS.sig` verifies with
+  `UPDATE_PUBLIC_KEY`, the Windows installer matches it and has a build attestation, and the
+  maintainer installed it by hand first. A 0.3.4 copy's update check reports 0.3.5.
+- `brokers-2.json` and its signature are on the `broker-list` release and verify with
+  `BROKER_LIST_PUBLIC_KEY`. `brokers.json` and `brokers.json.sig` there are left as they were, for
+  copies up to 0.3.4; nothing can sign them again.
+- Secrets: `UPDATE_SIGNING_KEY` (environment `release-signing`) and `BROKER_LIST_SIGNING_KEY`
+  (environment `broker-list`). The old `BROKER_LIST_KEY` repository secret is deleted.
 
-**Next steps, in order.** Don't publish or delete anything without the maintainer's go-ahead.
-1. After this is merged: `git tag v0.3.5` on `main` and push the tag. CI makes a **draft** release.
-2. Check the draft has `SHA256SUMS.sig`, and that it verifies with `UPDATE_PUBLIC_KEY` in
-   `src/stealth/registry/signing.py` and covers the Windows installer.
-3. The maintainer installs the draft's Windows installer by hand, then publishes the release.
-4. Once 0.3.5 is out and confirmed working, the maintainer decides on deleting the old
-   `BROKER_LIST_KEY` repository secret. Leave `brokers.json` and its signature as they are.
+**In progress:** nothing.
 
-**Known limits:** the first real in-app update is 0.3.5 to 0.3.6, so the whole journey can only be
-tried for real then. macOS jobs in CI are often cancelled for lack of a runner: rerun the failed
-jobs. No known errors.
+**Next steps**
+1. The next release (0.3.6) is the first real in-app update. Before publishing it, install the
+   draft over 0.3.5 by hand as usual; after publishing, check that a 0.3.5 copy offers
+   "Install now?" and that the installer opens and updates it.
+2. To release: follow "For maintainers: making a release" in `docs/installing.md` (version,
+   `packaging/release-notes.md`, tag). Run **Publish broker list** by hand whenever
+   `brokers.json` in the repo changes.
+3. Phase 4 is plan-only: ask the maintainer before building.
+
+**Known limits:** in-app updates are Windows only and have never run for real from an installed
+copy. macOS jobs in CI are often cancelled for lack of a runner: rerun the failed jobs. No known
+errors.
