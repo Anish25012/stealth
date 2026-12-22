@@ -1,6 +1,8 @@
 """Guard the signing jobs and the packages they install."""
 
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -113,30 +115,131 @@ def test_the_release_notes_and_package_are_for_this_version():
 
 def test_macos_is_optional_and_the_required_jobs_never_run_on_it():
     jobs = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]
+    assert jobs["test"]["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]
+    assert jobs["package"]["strategy"]["matrix"]["include"] == [
+        {"os": "windows-latest"},
+        {"os": "ubuntu-latest"},
+    ]
     for name in ("test", "package"):
-        assert "macos" not in str(jobs[name]["strategy"]).lower(), name
-        assert "macos" not in str(jobs[name]["runs-on"]).lower(), name
+        assert jobs[name]["runs-on"] == "${{ matrix.os }}"
+        assert "if" not in jobs[name]
         assert not jobs[name].get("continue-on-error"), name
         assert all(not step.get("continue-on-error") for step in jobs[name]["steps"]), name
+    assert jobs["package"]["needs"] == "test"
     for name in ("test-macos", "package-macos"):
         assert jobs[name]["runs-on"] == "macos-latest"
         assert jobs[name]["continue-on-error"] is True
-    assert jobs["package"]["needs"] == "test"
-    # A Mac build is only made from code whose macOS tests passed.
-    assert "needs.test-macos.result == 'success'" in jobs["package-macos"]["if"]
+        assert jobs[name]["timeout-minutes"] <= 60
+
+
+def test_a_mac_build_is_only_made_and_released_after_every_macos_check_passed():
+    jobs = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]
+    # continue-on-error hides a failed job's result from later jobs, so each job says it
+    # finished through an output its very last step sets.
+    for name, output in (("test-macos", "passed"), ("package-macos", "built")):
+        job = jobs[name]
+        last = job["steps"][-1]
+        assert job["outputs"] == {output: f"${{{{ steps.{last['id']}.outputs.{output} }}}}"}
+        assert last["run"] == f'echo "{output}=true" >> "$GITHUB_OUTPUT"'
+        assert "if" not in last
+        assert sum("GITHUB_OUTPUT" in step.get("run", "") for step in job["steps"]) == 1
+    assert jobs["test-macos"]["steps"][-2]["run"].startswith("pytest")
+    assert jobs["package-macos"]["steps"][-2]["uses"].startswith("actions/upload-artifact@")
+    assert jobs["package-macos"]["needs"] == ["test", "test-macos"]
+    assert jobs["package-macos"]["if"] == (
+        "${{ !cancelled() && needs.test.result == 'success' "
+        "&& needs.test-macos.outputs.passed == 'true' }}"
+    )
+    downloads = [
+        step for step in jobs["release"]["steps"] if "download-artifact" in step.get("uses", "")
+    ]
+    assert [step["with"]["name"] for step in downloads] == [
+        "stealth-Windows",
+        "stealth-Linux",
+        "stealth-macOS",
+    ]
+    assert [step.get("if") for step in downloads] == [
+        None,
+        None,
+        "needs.package-macos.outputs.built == 'true'",
+    ]
+    assert all("pattern" not in step["with"] for step in downloads)
 
 
 def test_a_release_needs_windows_and_linux_but_not_a_mac_build():
     release = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]["release"]
-    assert set(release["needs"]) == {"test", "package", "package-macos"}
-    for needed in ("needs.test.result == 'success'", "needs.package.result == 'success'"):
-        assert needed in release["if"]
-    assert "package-macos.result" not in release["if"]
+    assert release["needs"] == ["test", "package", "package-macos"]
+    assert release["if"] == (
+        "${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') "
+        "&& needs.test.result == 'success' && needs.package.result == 'success' }}"
+    )
     assert release["environment"] == "release-signing"
-    runs = "\n".join(step.get("run", "") for step in release["steps"])
-    assert "artifacts/*-windows-setup.exe" in runs
-    # The checksums are made from the files in hand, after the download and before signing.
-    names = [step.get("name", step.get("uses", "")) for step in release["steps"]]
-    assert names.index("Checksums") < names.index("Sign the checksums")
-    assert "sha256sum * > SHA256SUMS" in runs
-    assert "--draft" in runs
+    names = [step.get("name") or step.get("uses", "").split("@")[0] for step in release["steps"]]
+    order = [
+        "actions/download-artifact",
+        "Collect the installers",
+        "Checksums",
+        "Sign the checksums",
+        "actions/attest-build-provenance",
+        "Draft release",
+    ]
+    places = [max(i for i, name in enumerate(names) if name == wanted) for wanted in order]
+    assert places == sorted(places)
+    assert names.index("actions/download-artifact") < names.index("Collect the installers")
+    runs = {step["name"]: step["run"] for step in release["steps"] if "name" in step}
+    assert "sha256sum * > SHA256SUMS" in runs["Checksums"]
+    draft = runs["Draft release"]
+    assert "artifacts/* --draft --verify-tag" in draft
+    assert '--notes-file "$RUNNER_TEMP/notes.md"' in draft
+    assert draft.count("macOS") == 2  # one line for a build that's there, one warning if not
+
+
+def collect(tmp_path, files, version="1.2.3"):
+    """Run the release job's own "Collect the installers" script on made-up builds."""
+    release = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]["release"]
+    script = next(s["run"] for s in release["steps"] if s.get("name") == "Collect the installers")
+    code = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
+    for folder in ("windows", "linux", "macos"):
+        (tmp_path / "staging" / folder).mkdir(parents=True)
+    (tmp_path / "artifacts").mkdir()
+    for name in files:
+        (tmp_path / "staging" / name).write_bytes(b"x")
+    done = subprocess.run(
+        [sys.executable, "-", version], input=code, cwd=tmp_path, capture_output=True, text=True
+    )
+    return done, sorted(p.name for p in (tmp_path / "artifacts").iterdir())
+
+
+WINDOWS = "windows/Stealth-1.2.3-windows-setup.exe"
+LINUX = "linux/Stealth-1.2.3-linux-x86_64.tar.gz"
+MAC = "macos/Stealth-1.2.3-macos-arm64.dmg"
+
+
+def test_a_release_takes_exactly_this_versions_installers(tmp_path):
+    done, files = collect(tmp_path, [WINDOWS, LINUX])
+    assert done.returncode == 0, done.stderr
+    assert files == ["Stealth-1.2.3-linux-x86_64.tar.gz", "Stealth-1.2.3-windows-setup.exe"]
+
+
+def test_a_release_takes_the_mac_build_when_there_is_one(tmp_path):
+    done, files = collect(tmp_path, [WINDOWS, LINUX, MAC])
+    assert done.returncode == 0, done.stderr
+    assert "Stealth-1.2.3-macos-arm64.dmg" in files
+    assert len(files) == 3
+
+
+@pytest.mark.parametrize(
+    "files",
+    [
+        [LINUX],
+        [WINDOWS],
+        [WINDOWS, LINUX, "windows/extra.exe"],
+        [WINDOWS, LINUX, "macos/Stealth-1.2.3-windows-setup.exe"],
+        [WINDOWS, LINUX, "linux/Stealth-1.2.2-linux-x86_64.tar.gz"],
+        ["windows/Stealth-1.2.2-windows-setup.exe", LINUX],
+        [WINDOWS, LINUX, MAC, "macos/Stealth-1.2.3-macos-x86_64.dmg"],
+    ],
+)
+def test_a_release_stops_on_a_missing_or_unexpected_file(tmp_path, files):
+    done, _ = collect(tmp_path, files)
+    assert done.returncode != 0

@@ -10,7 +10,7 @@ app downloads by itself.
 | `Stealth-<version>-windows-setup.exe` | Windows 10 and 11. This is the one to use |
 | `Stealth-<version>-macos-<arch>.dmg` | Mac. Not in every release: it's built only when GitHub has a Mac free. Checked in CI, but untested on a real Mac ([#1](https://github.com/Anish25012/stealth/issues/1)) |
 | `Stealth-<version>-linux-<arch>.tar.gz` | Linux. Best effort |
-| `SHA256SUMS` | The checksum of every file on the release |
+| `SHA256SUMS` | The SHA-256 checksum of every installer on the release |
 | `SHA256SUMS.sig` | The project's signature on that list, which Stealth checks before updating itself |
 
 The installer doesn't need administrator rights. It installs to

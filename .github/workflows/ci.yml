@@ -23,12 +23,18 @@ jobs:
       - run: pytest --cov --cov-report=term-missing
 
   # macOS is optional: GitHub sometimes has no Mac runner free and cancels the job after a
-  # quarter of an hour in the queue. Nothing else waits for this job's result, so that can't hold
-  # up a merge, the Windows installer or a release. A real test failure still shows as a failed
-  # job on the commit and the pull request.
+  # quarter of an hour in the queue. Only the optional Mac build waits for this job, so that can't
+  # hold up a merge or the Windows installer; a release waits for the Mac jobs to finish or give
+  # up (the time limits below), then goes ahead with or without a Mac build. A real test failure
+  # still shows as a failed job on the commit and the pull request.
   test-macos:
     runs-on: macos-latest
     continue-on-error: true
+    timeout-minutes: 45
+    # Set only by the last step, so it means every check ran and passed. The job's own result
+    # can't say that: continue-on-error reports a failed job as a success to the jobs after it.
+    outputs:
+      passed: ${{ steps.verified.outputs.passed }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,6 +45,8 @@ jobs:
       - run: ruff format --check .
       - run: mypy
       - run: pytest --cov --cov-report=term-missing
+      - id: verified
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
 
   # Builds the installer, installs it the way a person would, and runs the smoke test against the
   # installed copy. These runners aren't clean machines, so a real clean install is still manual.
@@ -176,9 +184,13 @@ jobs:
   # passed, and a release goes out without a Mac build if this job didn't finish.
   package-macos:
     needs: [test, test-macos]
-    if: ${{ !cancelled() && needs.test.result == 'success' && needs.test-macos.result == 'success' }}
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.test-macos.outputs.passed == 'true' }}
     runs-on: macos-latest
     continue-on-error: true
+    timeout-minutes: 60
+    # Set only after the upload, once every check before it has passed.
+    outputs:
+      built: ${{ steps.done.outputs.built }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -227,6 +239,8 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
           retention-days: 14
+      - id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
 
   # Pushing a tag like v0.2.0 builds everything as usual, then puts the installers on a draft
   # release. Nothing is public until the draft is published by hand on GitHub.
@@ -251,16 +265,48 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} doesn't match __version__ ${version}" >&2
             exit 1
           fi
-      # Only this run's installers: the Windows and Linux ones must be there, the macOS one may not.
+      # Each build is fetched by name. The Windows and Linux ones must be there; the macOS one is
+      # taken only if its job finished every step.
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          pattern: stealth-*
-          merge-multiple: true
-      - name: The Windows and Linux builds must be there
+          name: stealth-Windows
+          path: staging/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: stealth-Linux
+          path: staging/linux
+      - uses: actions/download-artifact@v4
+        if: needs.package-macos.outputs.built == 'true'
+        with:
+          name: stealth-macOS
+          path: staging/macos
+      # Only installers named for this version go on the release: exactly one each for Windows
+      # and Linux, at most one for macOS, and nothing else.
+      - name: Collect the installers
         run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p staging/macos artifacts
+          python3 - "$version" <<'PY'
+          import re, shutil, sys
+          from pathlib import Path
+
+          version = re.escape(sys.argv[1])
+          wanted = {
+              "windows": (rf"Stealth-{version}-windows-setup\.exe", 1, 1),
+              "linux": (rf"Stealth-{version}-linux-[A-Za-z0-9_]+\.tar\.gz", 1, 1),
+              "macos": (rf"Stealth-{version}-macos-[A-Za-z0-9_]+\.dmg", 0, 1),
+          }
+          for folder, (pattern, fewest, most) in wanted.items():
+              found = sorted(p for p in Path("staging", folder).rglob("*") if p.is_file())
+              odd = [p.name for p in found if not re.fullmatch(pattern, p.name)]
+              if odd:
+                  sys.exit(f"unexpected file in the {folder} build: {odd}")
+              if not fewest <= len(found) <= most:
+                  sys.exit(f"the {folder} build has {len(found)} files")
+              for path in found:
+                  shutil.copy2(path, Path("artifacts", path.name))
+          PY
           ls -l artifacts
-          ls artifacts/*-windows-setup.exe artifacts/*.tar.gz
       # SHA256SUMS lists exactly the files that go on the release.
       - name: Checksums
         run: cd artifacts && sha256sum * > SHA256SUMS && cat SHA256SUMS
