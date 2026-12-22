@@ -149,7 +149,7 @@
     </div>
     <p class="muted small">Letters not yet sent use the new one. Letters already sent don't change.{% if key == "email" %} A changed address needs verifying again.{% endif %}</p>
     <div class="button-row">
-      <button class="button secondary" type="submit" formmethod="dialog" formnovalidate>Cancel</button>
+      <button class="button secondary" type="button" data-close>Cancel</button>
       <button class="button" type="submit">Save</button>
     </div>
   </form>
@@ -163,7 +163,7 @@
     <p><strong>Letters already sent can't be unsent.</strong> Companies Stealth has written to
     still have it in those letters, and your history here keeps them as they were.</p>
     <div class="button-row">
-      <button class="button secondary" type="submit" formmethod="dialog" formnovalidate>Cancel</button>
+      <button class="button secondary" type="button" data-close>Cancel</button>
       <button class="button destructive" type="submit">Remove</button>
     </div>
   </form>

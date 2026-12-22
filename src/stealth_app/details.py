@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
@@ -144,7 +145,9 @@ def _kind(form: dict[str, list[str]]) -> Kind:
 
 def _sensible(kind: str, value: str) -> None:
     """Catch a slip of the keyboard before it reaches a letter. Not a check that it's real."""
-    if kind == "phone" and not 7 <= sum(c.isdigit() for c in value) <= 15:
+    if kind == "phone" and not (
+        7 <= sum(c.isdigit() for c in value) <= 15 and re.fullmatch(r"[+()\d\s.-]+", value)
+    ):
         raise ProfileError(
             "That doesn't look like a phone number.",
             hint="Enter the whole number, for example 07700 900123.",
@@ -179,6 +182,12 @@ def _to_offer(profile: Profile) -> list[emails.Missing]:
         if left:
             offer.append(emails.Missing(item.case, left))
     return offer
+
+
+def _digits(phone: str) -> str:
+    """A number however it was typed: "07700 900123" and "+44 7700 900123" are one number."""
+    digits = "".join(c for c in phone if c.isdigit())
+    return digits[2:] if digits.startswith("44") else digits.lstrip("0")
 
 
 def _same(a: str, b: str) -> bool:
@@ -308,7 +317,9 @@ def install(app: FastAPI, state: State) -> None:
         with changing(state) as profile:
             person = profile.person()
             current = _values(person, kind.key)
-            if any(_same(value, v) for v in current):
+            if any(_same(value, v) for v in current) or (
+                kind.key == "phone" and any(_digits(value) == _digits(v) for v in current)
+            ):
                 raise ProfileError("That's already in your details.")
             _save(profile, _with(person, kind.key, [*current, value]))
             if kind.key == "email" and _to_offer(profile):

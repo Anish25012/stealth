@@ -17,7 +17,7 @@
     {% elif task.external %}
     <a class="{{ style }}" href="{{ task.href }}" target="_blank" rel="noopener noreferrer">{{ task.button }}<span class="visually-hidden"> (opens in your web browser)</span></a>
     {% else %}
-    <a class="{{ style }}" href="{{ task.href }}{{ "?from=needs" if task.href.startswith("/cases/") }}">{{ task.button }}</a>
+    <a class="{{ style }}" href="{{ task.href }}{{ ("?from=one" if big else "?from=needs") if task.href.startswith("/cases/") }}">{{ task.button }}</a>
     {% endif %}
   </div>
   <details class="task-why">

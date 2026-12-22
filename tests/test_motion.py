@@ -160,6 +160,8 @@ def test_a_page_following_work_changes_in_place(page):
     page.evaluate("window.scrollTo(0, 900); window.stamp = 1")
     page.evaluate("document.getElementById('more').mine = 1")
     place = "document.querySelector('.tall p:nth-child(40)').getBoundingClientRect().top"
+    # This is the session's first page, so its blocks rise 8px into place: measure after that.
+    page.wait_for_function("() => document.getAnimations().length === 0")
     before = page.evaluate(place)
     page.wait_for_function("() => document.title === 'Step 3'")
     assert page.evaluate("window.stamp") == 1  # never reloaded

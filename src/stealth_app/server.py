@@ -77,12 +77,16 @@ class GuardMiddleware(BaseHTTPMiddleware):
 
     async def dispatch(self, request: Request, call_next: RequestResponseEndpoint) -> Response:
         if request.headers.get("host", "") not in self.allowed_hosts:
-            return PlainTextResponse("Wrong host.", status_code=421)
+            return PlainTextResponse(
+                "Wrong host.", status_code=421, headers={"Cache-Control": "no-store"}
+            )
         if request.url.path not in OPEN_PATHS:
             cookie = request.cookies.get(COOKIE, "")
             if not secrets.compare_digest(cookie, self.token):
                 return PlainTextResponse(
-                    "Open Stealth from its tray icon or Start menu entry.", status_code=401
+                    "Open Stealth from its tray icon or Start menu entry.",
+                    status_code=401,
+                    headers={"Cache-Control": "no-store"},
                 )
         try:
             response = await call_next(request)

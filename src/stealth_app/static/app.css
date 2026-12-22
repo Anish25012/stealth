@@ -123,6 +123,8 @@
 
   /* Tabbing backwards must not park the focused control under the sticky toolbar. */
   html { -webkit-text-size-adjust: 100%; scroll-padding-top: 4.5rem; }
+  /* The same at the other end, where a page has a bar fixed to the bottom of the window. */
+  html:has(.action-bar) { scroll-padding-bottom: 6.5rem; }
   body {
     margin: 0;
     font: var(--text-body)/1.55 var(--font);
@@ -327,7 +329,8 @@
   }
   .eyebrow.tone-action { color: var(--action-fg); }
   .hero-title { font-size: 1.875rem; line-height: 1.15; font-weight: 700; letter-spacing: -.02em; margin-bottom: var(--space-2); }
-  .hero-text p { color: var(--text-2); font-size: 1.0625rem; margin-bottom: 0; }
+  .hero-text p:not(.eyebrow) { color: var(--text-2); font-size: 1.0625rem; margin-bottom: 0; }
+  .hero-text p.eyebrow { margin-bottom: 0; }
 
   /* Lists of rows inside a card (needs-you, settings) ------------------------------------------ */
   .rows { list-style: none; margin: 0; padding: 0; }
@@ -458,6 +461,12 @@
     input.switch::before { background: ButtonText; box-shadow: none; top: .125rem; left: .125rem; }
     input.switch:checked { background: Highlight; border-color: Highlight; }
     input.switch:checked::before { background: HighlightText; }
+    /* Shadows and tints are dropped in this mode: what's chosen and what has focus get a line. */
+    .segmented input:checked + label, .segmented a[aria-current], .theme-switch button[aria-pressed="true"] {
+      outline: 2px solid Highlight; outline-offset: -2px;
+    }
+    input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 2px solid Highlight; outline-offset: 1px; }
+    .legend-dot, .journey li { forced-color-adjust: none; }
   }
   /* Choices laid out as selectable tiles. */
   .choices.tiles { display: grid; gap: var(--space-2); }
@@ -550,7 +559,7 @@
   .segmented label:hover, .segmented a:hover { background: var(--fill); }
   .segmented label:active, .segmented a:active { transform: scale(.96); }
   .segmented input:checked + label, .segmented a[aria-current] {
-    background: var(--surface-raised); font-weight: 600; box-shadow: var(--shadow-1), inset 0 0 0 .5px var(--separator);
+    background: light-dark(#ffffff, #33508c); font-weight: 600; box-shadow: var(--shadow-1), inset 0 0 0 .5px var(--separator);
   }
   .segmented input:focus-visible + label { outline: 2px solid var(--accent-vivid); outline-offset: 1px; }
   .segmented .num { color: var(--text-2); font-variant-numeric: tabular-nums; font-weight: 500; }
@@ -708,7 +717,8 @@
   .task-do form { margin: 0; }
   .task-why { grid-column: 1 / -1; font-size: var(--text-footnote); color: var(--text-2); }
   .task-why summary { cursor: pointer; width: fit-content; border-radius: var(--radius-s); }
-  .task-why summary:hover { color: var(--text); }
+  summary:hover { text-decoration: underline; text-underline-offset: .15em; }
+  .choices.tiles .choice:hover:not(:has(input:checked)) { background: var(--fill); }
   .task-why p { margin: var(--space-2) 0 0; max-width: 60ch; overflow-wrap: anywhere; }
   .task.big { grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .task.big .task-text { font-size: var(--text-title-3); }
@@ -750,7 +760,7 @@
     transform: rotate(45deg) translate(-2px, -2px); transition: transform var(--dur-3) var(--ease-out);
   }
   details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
-  details > :not(summary) { animation: reveal var(--dur-3) var(--ease-out); }
+  details[open] > :not(summary) { animation: reveal var(--dur-3) var(--ease-out); }
   .auto-checks { padding: 0 var(--space-4) var(--space-3); }
   .auto-checks ul { list-style: none; padding: 0; margin: 0; font-size: var(--text-footnote); }
   .auto-checks li { display: flex; gap: var(--space-2); align-items: baseline; }
@@ -792,7 +802,7 @@
     border-right: 1px solid var(--separator);
   }
   .sidebar-inner {
-    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    position: sticky; top: 0; height: 100vh; overflow: hidden auto; scrollbar-width: thin;
     display: flex; flex-direction: column; gap: var(--space-5);
     padding: var(--space-5) var(--space-3) var(--space-4);
   }
@@ -895,13 +905,18 @@
     .nav .count { position: absolute; top: .125rem; right: .125rem; min-width: 1.125rem; line-height: 1.125rem; font-size: .6875rem; padding: 0 .25rem; }
     .hero { gap: var(--space-5); padding: var(--space-5); }
   }
+  /* A short window: the icon rail tightens so every page is still one click away. */
+  @media (max-width: 56rem) and (max-height: 36rem) {
+    .sidebar-inner { gap: var(--space-3); padding-block: var(--space-3); }
+    .nav a { height: 2.625rem; }
+  }
   @media (max-width: 44rem) {
     .toolbar { padding: var(--space-2) var(--space-4); }
     main { padding: var(--space-2) var(--space-4) var(--space-6); }
     h1 { font-size: 1.75rem; }
     .hero { flex-direction: column; align-items: flex-start; }
     .hero-title { font-size: 1.5rem; }
-    .card:not(.flush) { padding: var(--space-4); }
+    .card:not(.flush, .band) { padding: var(--space-4); }
     .card .rows { margin-left: calc(-1 * var(--space-4)); margin-right: calc(-1 * var(--space-4)); }
     .card .rows:last-child { margin-bottom: calc(-1 * var(--space-4)); }
     .card .rows:first-child { margin-top: calc(-1 * var(--space-4)); }
@@ -946,7 +961,7 @@
 
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after {
-      animation-duration: 1ms !important; animation-iteration-count: 1 !important;
+      animation-duration: 1ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important;
       transition-duration: 1ms !important; scroll-behavior: auto !important;
     }
     .toast, dialog.sheet { transition: opacity 150ms ease !important; }
@@ -1185,7 +1200,7 @@
     transition: background-color var(--dur-1) ease, color var(--dur-1) ease;
   }
   .theme-switch button:hover { color: var(--text); }
-  .theme-switch button[aria-pressed="true"] { background: var(--surface-raised); color: var(--accent-text); box-shadow: var(--shadow-1); }
+  .theme-switch button[aria-pressed="true"] { background: light-dark(#ffffff, #33508c); color: light-dark(var(--accent-text), #ffffff); box-shadow: var(--shadow-1); }
   .theme-switch button:focus-visible { outline: 2px solid var(--accent-vivid); outline-offset: 1px; }
 
   .page-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -1198,7 +1213,7 @@
   .banner-more { margin-top: var(--space-3); }
   .banner-more summary { cursor: pointer; color: var(--accent-text); font-weight: 600; font-size: var(--text-callout); }
   .banner-more[open] summary { margin-bottom: var(--space-3); }
-  .banner-actions { margin: 0; align-self: center; flex-wrap: nowrap; }
+  .banner-actions { margin: 0; align-self: start; flex-wrap: nowrap; }
   .banner-more .field { margin: var(--space-4) 0 0; max-width: 22rem; }
   .panel-side { display: grid; gap: var(--space-3); justify-items: end; }
   .score-chip { display: inline-flex; align-items: center; gap: var(--space-2); padding: .375rem .75rem; border-radius: var(--radius-pill); background: var(--fill); color: var(--text); text-decoration: none; font-size: var(--text-footnote); font-weight: 600; }
@@ -1208,13 +1223,16 @@
 
   /* The chart. The server draws the shapes; these rules only colour them. */
   .chart { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: var(--space-2) var(--space-3); margin: 0; }
-  .chart svg { grid-column: 2; grid-row: 1; width: 100%; height: 11.5rem; display: block; overflow: visible; }
+  .chart { --chart-h: 11.5rem; }
+  .chart svg { grid-column: 2; grid-row: 1; width: 100%; height: var(--chart-h); display: block; overflow: visible; }
   .chart-grid { stroke: var(--separator); stroke-width: 1; vector-effect: non-scaling-stroke; }
   .chart-written { fill: none; stroke: var(--accent-vivid); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
   .chart-deleted { fill: var(--good-dot); opacity: .9; }
   .chart-held { fill: var(--held-dot); }
   .chart-y, .chart-x { display: flex; justify-content: space-between; font-size: var(--text-footnote); color: var(--text-2); font-variant-numeric: tabular-nums; }
-  .chart-y { grid-column: 1; grid-row: 1; flex-direction: column; text-align: right; padding: .25rem 0; }
+  /* Each number sits on its gridline: the drawing keeps 8 of its 220 units clear at top and
+     bottom, and a number is half a line tall either side of its line. */
+  .chart-y { grid-column: 1; grid-row: 1; flex-direction: column; text-align: right; line-height: 1; margin-block: calc(var(--chart-h) * 8 / 220 - .5lh); }
   .chart-x { grid-column: 2; grid-row: 2; }
   .chart-empty { padding-block: var(--space-6); }
 
@@ -1240,13 +1258,14 @@
   .strip.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .strip.six { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .strip.six .strip-cell { padding-inline: var(--space-3); }
-  /* A label that wraps pushes nothing out of line: the numbers share one baseline. */
-  .strip-cell { display: flex; flex-direction: column; padding: var(--space-4) var(--space-5); color: inherit; text-decoration: none; min-width: 0; }
+  /* Every cell shares the strip's rows (label, figure, note), so a label or a note that wraps
+     in one cell pushes nothing out of line in the others. */
+  .strip-cell { display: grid; grid-template-rows: subgrid; grid-row: span 3; align-content: start; padding: var(--space-4) var(--space-5); color: inherit; text-decoration: none; min-width: 0; }
   .strip-cell + .strip-cell { border-left: 1px solid var(--separator); }
   a.strip-cell { transition: background-color var(--dur-1) ease; }
   a.strip-cell:hover { background: var(--fill); }
   a.strip-cell:focus-visible { outline: 2px solid var(--accent-vivid); outline-offset: -2px; }
-  .strip dt, .strip-label { flex: 1 0 auto; display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
+  .strip dt, .strip-label { display: flex; align-items: flex-start; gap: var(--space-2); font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
   .strip dd { margin: var(--space-2) 0 0; }
   .strip-label + .strip-number { margin-top: var(--space-2); }
   .strip.flush { border-top: 0; border-radius: inherit; }
@@ -1294,6 +1313,9 @@
   /* Bars: one group a month. Fixed proportions so the figures on the bars stay readable. */
   .bars { margin: 0; padding: var(--space-2) var(--space-5) var(--space-4); }
   .bars svg { display: block; width: 100%; max-width: 46rem; height: auto; }
+  /* The drawing shrinks with the window; its words mustn't shrink below reading size. */
+  @media (max-width: 66rem) { .bars svg text { font-size: 13px; } }
+  @media (max-width: 50rem) { .bars svg text { font-size: 16px; } }
   .bar-letters { fill: var(--accent-vivid); background: var(--accent-vivid); }
   .bar-replies { fill: var(--bar-2); background: var(--bar-2); }
   .bar-deleted { fill: var(--good-dot); background: var(--good-dot); }
@@ -1376,7 +1398,7 @@
   /* A big window gets a wider page and a taller chart, not wider margins. */
   @media (min-width: 100rem) {
     :root { --content-max: 82rem; }
-    .chart svg { height: 14rem; }
+    .chart { --chart-h: 14rem; }
     .bars svg { max-width: 56rem; }
   }
   /* The company page's cards in two columns of about the same height, in reading order. */

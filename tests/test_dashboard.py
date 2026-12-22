@@ -240,7 +240,7 @@ def test_run_cycle_holds_complaints_and_new_letters_for_your_ok(client, demo):
     assert job.state == "done", job.error
     assert "Deadline passed, complaint waiting for your OK: Silent Lists Ltd." in page.text
     assert "Formal complaints sent to" not in page.text
-    assert "Need you: Form Only Ltd." in page.text
+    assert "Needs you: Form Only Ltd." in page.text
     assert "2 letters are waiting for your OK" in page.text
     assert demo.smtp.delivered[before:] == []  # nothing went without approval
     assert statuses(demo)["silent-lists"] is Status.SENT

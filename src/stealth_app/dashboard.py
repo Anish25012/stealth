@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
 from importlib import resources
 from typing import Any
 from urllib.parse import parse_qs, quote
@@ -60,6 +61,18 @@ def _static_version() -> str:
 
 STATIC_VERSION = _static_version()
 TEMPLATES.globals["static_v"] = STATIC_VERSION
+
+
+def _mail_date(raw: str) -> str:
+    """An email's Date header ("Mon, 21 Dec 2026 09:00:00 +0000") as the app writes dates."""
+    try:
+        sent = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return raw
+    return f"{format_date(sent.date())}, {sent:%H:%M}"
+
+
+TEMPLATES.filters["mail_date"] = _mail_date
 TEMPLATES.filters["day"] = lambda d: format_date(d) if d else ""
 TEMPLATES.filters["score_words"] = views.score_words
 TEMPLATES.filters["when"] = lambda dt: f"{format_date(dt.date())}, {dt:%H:%M} UTC"
@@ -271,9 +284,11 @@ def start_job(state: State, title: str, work: Callable[[Profile, Job], None], ne
     return state.jobs.start(state.workspace, title, run, next_url=next_url)
 
 
-def _after(form: dict[str, list[str]], broker_id: str) -> str:
-    """Where to go once it's done: back to the to-do list if that's where the person came from."""
-    return "/needs" if first(form, "from") == "needs" else f"/cases/{quote(broker_id)}"
+def after(form: dict[str, list[str]], broker_id: str) -> str:
+    """Where to go once it's done: back to the to-do list if that's where the person came from,
+    and on to the next thing if they were doing them one by one."""
+    origin = first(form, "from")
+    return {"needs": "/needs", "one": "/needs/one"}.get(origin, f"/cases/{quote(broker_id)}")
 
 
 def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage | None:
@@ -401,7 +416,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 "case.html",
                 profile=profile,
                 title=case.broker_name,
-                from_needs=request.query_params.get("from") == "needs",
+                came_from=request.query_params.get("from")
+                if request.query_params.get("from") in ("needs", "one")
+                else "",
                 complaint=_complaint_draft(profile, case, today),
                 case=case,
                 info=views.status_info(case, today, settings),
@@ -505,7 +522,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         title = {"running": job.title, "done": f"Finished: {job.title}"}.get(
             job.state, f"Didn't finish: {job.title}"
         )
-        return render(request, "job.html", title=title, job=job)
+        if job.state == "running":
+            return render(request, "job.html", title=title, job=job)
+        with opened(state) as profile:  # finished: the sidebar's numbers may have changed
+            return render(request, "job.html", title=title, job=job, profile=profile)
 
     @app.get("/needs", response_class=HTMLResponse)
     def needs(request: Request) -> Response:
@@ -864,11 +884,11 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if choice not in {value for value, _label in views.outcomes_for(case)}:
                 raise ProfileError("Choose one of the answers listed.")
             engine.confirm(profile, case.broker_id, choice)
-        return redirect(_after(form, broker_id))
+        return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/form-done")
     async def form_done(request: Request, broker_id: str) -> Response:
-        await read_form(request)
+        form = await read_form(request)
         with changing(state) as profile:
             engine.form_done(profile, _case(profile, broker_id).broker_id)
             ws = state.workspace
@@ -879,18 +899,18 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             ):
                 ws.review.item.window.close()
                 ws.review = None
-        return redirect(f"/cases/{quote(broker_id)}")
+        return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/skip")
     async def skip(request: Request, broker_id: str) -> Response:
         form = await read_form(request)
         with changing(state) as profile:
             engine.skip(profile, _case(profile, broker_id).broker_id)
-        return redirect(_after(form, broker_id))
+        return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/complain")
     async def complain(request: Request, broker_id: str) -> Response:
-        target = _after(await read_form(request), broker_id)
+        target = after(await read_form(request), broker_id)
 
         def work(profile: Profile, job: Job) -> None:
             case = _case(profile, broker_id)
@@ -904,7 +924,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
     @app.post("/cases/{broker_id}/respond")
     async def respond(request: Request, broker_id: str) -> Response:
-        target = _after(await read_form(request), broker_id)
+        target = after(await read_form(request), broker_id)
         with opened(state) as profile:
             if profile is None or views.can_respond(profile, _case(profile, broker_id)) is None:
                 raise ProfileError("There's nothing for Stealth to answer here.")
@@ -1049,7 +1069,7 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
     if report.ico_ready:
         lines.append(f"Ready for the ICO: {_names(report.ico_ready)}.")
     if report.needs_you:
-        lines.append(f"Need you: {_names(report.needs_you)}.")
+        lines.append(f"Needs you: {_names(report.needs_you)}.")
     if report.resends:
         lines.append(f"Due a repeat request: {_names(report.resends)}.")
     lines += _send_summary(report.send)

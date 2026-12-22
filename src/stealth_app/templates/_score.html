@@ -9,6 +9,7 @@
   <p class="score-words">{{ score|score_words }}.</p>
   <p class="muted small">Higher is better. It starts at 100 and loses points for what's still out there:</p>
   <table class="score-table">
+    <thead class="visually-hidden"><tr><th scope="col">What counts</th><th scope="col">How many</th><th scope="col">Points lost</th></tr></thead>
     <tbody>
       {% for part in score.parts %}
       <tr>

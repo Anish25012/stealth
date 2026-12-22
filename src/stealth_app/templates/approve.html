@@ -7,7 +7,7 @@
     <h1>Waiting for your OK</h1>
     {% if letters %}
     <p>Stealth has written {{ letters|length }} letter{{ "" if letters|length == 1 else "s" }}.
-    Read them, untick any you don't want to send, then approve.</p>
+    {{ "Read it, untick it if you don't want to send it" if letters|length == 1 else "Read them, untick any you don't want to send" }}, then approve.</p>
     {% else %}
     <p>{% if settings and settings.autopilot %}No letters are waiting. Autopilot sends first letters to the companies on your main list by itself; any other letter waits here for your OK.{% else %}Nothing is ever sent without your OK.{% endif %}</p>
     {% endif %}
@@ -70,7 +70,7 @@
 your personal data and stop using it. It gives them one calendar month to reply, which is the legal
 limit.</p>
 <p><strong>Approve and send</strong> sends the ticked letters from your email account. A copy of
-each is kept as evidence. <strong>Skip</strong> means Stealth won't contact those companies; you
-can change your mind later from the company's page.</p>
+each is kept as evidence. <strong>Skip</strong> means Stealth won't contact those companies. A skipped company
+can't be brought back from the app yet, so skip only the ones you're sure about.</p>
 {% endcall %}
 {% endblock %}

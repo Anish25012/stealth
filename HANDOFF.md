@@ -132,10 +132,16 @@ with proof and status for every problem, is `C:\Users\anish\projects\stealth-red
   guards that. A screen reader user can't check the values: the maintainer decides.
   Reported, not changed (sending rules): a complaint sent after the deadline still shows the
   old "Reply due" date; history says "clock stopped until ID is supplied" for a details request.
-- Round 2: six fresh testers started 22 December 2026, plus Codex's independent read-only review
-  (output in the session scratchpad, `codex-review1.log`). Next: merge findings into the list,
-  fix worst first, add tests, run all checks, commit; then round 3 with fresh testers if round 2
-  found anything a normal user would notice.
+- Round 2 (done): six fresh testers and Codex's read-only code review. 29 fixes; see the list.
+  **Reported, not fixed (sending rules):** `engine.send_complaint` sends the email before it
+  checks the case's status, so the same request twice sends two complaints. The interface now
+  drops a second press of any button (`static/app.js`, "One press is one action"), which closes
+  the double-click route only. Also reported: December's monthly report status for a late
+  company, "Next check" dates in the past, totals that differ between pages, a web form done
+  shown as "Letter sent", no way to un-skip a company.
+- Round 3: next. Six fresh testers who have not seen the list (briefs as in the skill), then
+  merge, fix, test, commit. Stop when a round finds nothing a normal user would notice, or after
+  round 5.
 - At the end: push `polish`, open a draft PR based on `needs-you` with what each round found and
   fixed, the clips, decisions made, and anything left. Ask "push to sync/wip?" once.
 

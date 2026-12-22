@@ -55,15 +55,27 @@ def session(
         page.problems = []
         page.on(
             "console",
-            lambda m: m.type in ("error", "warning") and page.problems.append(f"console: {m.text}"),
+            lambda m: (
+                m.type in ("error", "warning")
+                and "favicon" not in (m.location or {}).get("url", "")
+                and page.problems.append(f"console: {m.text}")
+            ),
         )
         page.on("pageerror", lambda e: page.problems.append(f"script error: {e}"))
-        page.on("requestfailed", lambda r: page.problems.append(f"request failed: {r.url}"))
+        page.on(
+            "requestfailed",
+            # No page.route here: routing switches the browser's cache off, which the real
+            # window has. The missing favicon is not the app's fault.
+            lambda r: "favicon" not in r.url and page.problems.append(f"request failed: {r.url}"),
+        )
         page.on(
             "response",
-            lambda r: r.status >= 400 and page.problems.append(f"HTTP {r.status}: {r.url}"),
+            lambda r: (
+                r.status >= 400
+                and "favicon" not in r.url
+                and page.problems.append(f"HTTP {r.status}: {r.url}")
+            ),
         )
-        page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
         page.goto(server.login_url())  # type: ignore[attr-defined]
         base = server.base_url  # type: ignore[attr-defined]
         csrf = server.dashboard.csrf  # type: ignore[attr-defined]

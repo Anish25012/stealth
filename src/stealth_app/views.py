@@ -166,7 +166,8 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
     elif settings is not None and autopilot.is_on(settings) and case.status is Status.REFUSED:
         text = AUTOPILOT_REFUSED if case.contact else text
     elif overdue(case, today):
-        text = LATE if automatic or not case.contact else LATE_ASK
+        # With no address there is nobody to email a complaint to.
+        text = FORM_LATE if not case.contact else LATE if automatic else LATE_ASK
     elif case.status is Status.NEEDS_YOU and (case.method == "form" or not case.contact):
         text = FORM_LATE
     return text.format(deadline=_on(case.deadline_on), next=_on(case.next_action_on))
@@ -452,7 +453,7 @@ EVENT_TEXT = {
     "auto_settled": "Stealth read their reply and recorded the answer",
     "email_first": "Stealth found an email address, so no web form is needed",
     "form_filled": "Stealth filled in their web form",
-    "form_attempt": "Their web form was sent",
+    "form_attempt": "Stealth pressed send on their web form",
     "form_ready": "Their web form is filled in and waiting for you",
     "form_blocked": "Their web form needs you",
     "sender_request_queued": "A request from your other address is waiting to go",

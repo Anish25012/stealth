@@ -168,3 +168,116 @@ def test_arriving_numbers_never_show_before_they_count(page):  # noqa: F811
     page.unroute("**/static/app.js*")
     page.goto(page.base + "/reports")  # not arriving any more: there from the start
     assert "arriving" not in page.evaluate("document.documentElement.className")
+
+
+# Round 2 ---------------------------------------------------------------------------------------
+
+
+def test_a_second_press_does_nothing_more(page):  # noqa: F811
+    page.goto(page.base + "/cases/refusing-corp")
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    page.evaluate(
+        """() => {
+          const form = document.querySelector('form[action$="/complain"]');
+          const button = form.querySelector('button[type="submit"]');
+          button.click();
+          button.click();
+        }"""
+    )
+    page.wait_for_url("**/jobs/**")
+    page.wait_for_function("() => document.querySelector('h1').textContent.trim() === 'Finished'")
+    assert len([url for url in posts if url.endswith("/complain")]) == 1
+    page.goto(page.base + "/cases/refusing-corp")
+    assert page.inner_text("main").count("Formal complaint sent") == 1
+
+
+def test_enter_in_the_edit_sheet_saves(page):  # noqa: F811
+    page.goto(page.base + "/details")
+    page.locator("[data-open^='edit-']").first.click()
+    box = page.locator("dialog[open] input[name='value']")
+    old = box.input_value()
+    box.fill(old + " Changed")
+    box.press("Enter")
+    page.wait_for_url("**/details?note=changed")
+    assert (old + " Changed") in page.inner_text("main")
+    page.locator("[data-open^='edit-']").first.click()
+    page.click("dialog[open] [data-close]")
+    assert page.locator("dialog[open]").count() == 0
+
+
+@pytest.mark.parametrize("path", ["/", "/reports/monthly/2026-11"])
+def test_the_big_figures_share_a_line(page, path):  # noqa: F811
+    for width in (1024, 1280):
+        page.set_viewport_size({"width": width, "height": 800})
+        page.goto(page.base + path)
+        tops = page.evaluate(
+            "() => [...document.querySelectorAll('.strip .strip-number')]"
+            ".map((n) => Math.round(n.getBoundingClientRect().top))"
+        )
+        assert len(tops) >= 4 and len(set(tops)) == 1, (path, width, tops)
+
+
+def test_chart_numbers_sit_on_their_lines(page):  # noqa: F811
+    page.goto(page.base + "/")
+    lines = page.evaluate(
+        "() => [...document.querySelectorAll('.chart .chart-grid')]"
+        ".map((l) => l.getBoundingClientRect().top).sort((a, b) => a - b)"
+    )
+    labels = page.evaluate(
+        "() => [...document.querySelectorAll('.chart-y span')].map((s) => {"
+        " const r = s.getBoundingClientRect(); return (r.top + r.bottom) / 2; })"
+        ".sort((a, b) => a - b)"
+    )
+    assert len(lines) == len(labels) >= 3
+    assert all(abs(a - b) <= 2 for a, b in zip(lines, labels, strict=True)), (lines, labels)
+
+
+def test_the_icon_rail_fits_a_short_window(page):  # noqa: F811
+    page.set_viewport_size({"width": 853, "height": 533})
+    page.goto(page.base + "/")
+    fits = page.evaluate(
+        "() => { const s = document.querySelector('.sidebar-inner');"
+        " return s.scrollHeight <= s.clientHeight && s.scrollWidth <= s.clientWidth; }"
+    )
+    assert fits
+
+
+def test_focus_is_never_under_the_approve_bar(page):  # noqa: F811
+    page.set_viewport_size({"width": 640, "height": 430})
+    page.goto(page.base + "/approve")
+    covered = []
+    for _ in range(25):
+        page.keyboard.press("Tab")
+        hit = page.evaluate(
+            """() => {
+              const e = document.activeElement, bar = document.querySelector(".action-bar");
+              if (!e || e === document.body || !bar || bar.contains(e)) return null;
+              if (e.closest(".toolbar, .sidebar, .skip")) return null;
+              const r = e.getBoundingClientRect(), b = bar.getBoundingClientRect();
+              return r.bottom > b.top + 1 && r.top < b.bottom ? e.outerHTML.slice(0, 60) : null;
+            }"""
+        )
+        if hit:
+            covered.append(hit)
+    assert covered == []
+
+
+def test_an_email_shows_its_date_the_way_the_app_writes_dates(page):  # noqa: F811
+    page.goto(page.base + "/cases/chatty-data")
+    link = page.locator('a[href*="/messages/"], a[href*="/message"]').first
+    if link.count() == 0:
+        pytest.skip("no stored email to open")
+    link.click()
+    head = page.inner_text(".page-head")
+    assert "+0000" not in head and "December 2026" in head
+
+
+def test_one_by_one_carries_on(page):  # noqa: F811
+    page.goto(page.base + "/needs/one")
+    link = page.locator('.task a[href^="/cases/"]').first
+    if link.count() == 0:
+        pytest.skip("the first thing isn't a company page")
+    assert link.get_attribute("href").endswith("from=one")
+    link.click()
+    assert page.get_attribute("a.back", "href") == "/needs/one"

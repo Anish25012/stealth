@@ -81,8 +81,8 @@
   {% endfor %}
 </dl>
 <p>Needs you lists the same requests as the Needs you page.{% if nav_counts and nav_counts["/needs"] != counts["needs"] %} The
-sidebar's number is higher because it also counts companies you added that are waiting for you
-and have no request yet.{% endif %} A request can be under two filters: a refusal or a letter that
+sidebar counts things to do, not companies: letters waiting for your OK count once, optional things
+aren't counted, and companies you added that have no request yet are.{% endif %} A request can be under two filters: a refusal or a letter that
 didn't arrive is under Failed as well, and one that's ready for the ICO is under Escalated as
 well. So the filters can add up to more than All.</p>
 <p>Deleted and Held nothing are kept apart: a company that says it never had your data hasn't deleted anything.</p>
