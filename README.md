@@ -24,7 +24,8 @@ it's from an unknown publisher, because the app isn't code-signed: choose **More
   genuine, updating and uninstalling.
 - [Stealth and antivirus](docs/antivirus.md): if Norton, Avast or Defender blocks it.
 
-**macOS is untested for now.** The Mac build is made and checked in CI, but its window doesn't
+**macOS is untested for now.** A Mac build is made and checked in CI when GitHub has a Mac free,
+so a release may not have one. Its window doesn't
 load yet ([#1](https://github.com/Anish25012/stealth/issues/1)) and nobody has tried it on a real
 Mac. Windows is the supported platform.
 

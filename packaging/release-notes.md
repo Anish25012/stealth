@@ -1,4 +1,4 @@
-Windows: download Stealth-0.3.5-windows-setup.exe. See [Installing Stealth](https://github.com/Anish25012/stealth/blob/main/docs/installing.md). macOS and Linux builds are untested.
+Windows: download Stealth-0.3.5-windows-setup.exe. See [Installing Stealth](https://github.com/Anish25012/stealth/blob/main/docs/installing.md). The Linux build is untested.
 
 **What's new in 0.3.5**
 
