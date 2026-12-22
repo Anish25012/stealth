@@ -6,7 +6,6 @@ import csv
 import dataclasses
 import functools
 import logging
-import re
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -21,7 +20,7 @@ from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases
 from stealth.core import paths
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import StealthError
 from stealth.core.jurisdictions import for_country
 from stealth.core.logging_scrub import setup_logging
 from stealth.core.secrets import KeyringStore, SecretStore
@@ -29,6 +28,10 @@ from stealth.demo import run_demo
 from stealth.mail import gmail_api, google_oauth
 from stealth.mail.factory import open_mail
 from stealth.mail.smtp_imap import check_connection
+from stealth.profiles.details import CLEARABLE as CLEARABLE
+from stealth.profiles.details import EMAIL_RE as EMAIL_RE
+from stealth.profiles.details import _cleaned as _cleaned
+from stealth.profiles.details import changed_person as changed_person
 from stealth.profiles.models import (
     GMAIL_DEFAULTS,
     GOOGLE_PROVIDER,
@@ -116,9 +119,6 @@ def _startup(
     ] = False,
 ) -> None:
     setup_logging(paths.logs_dir())
-
-
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _ask_email(label: str, default: str | None = None) -> str:
@@ -277,9 +277,6 @@ def init() -> None:
         typer.echo("Lost an earlier profile? `stealth rebuild` puts its cases back from Gmail.")
 
 
-CLEARABLE = {"other-names": "names", "addresses": "addresses", "phones": "phones"}
-
-
 def _show_person(person: Person) -> None:
     rows = [
         ("Full name", [person.display_name]),
@@ -293,63 +290,6 @@ def _show_person(person: Person) -> None:
     ]
     for label, values in rows:
         typer.echo(f"  {label + ':':<13} {', '.join(values) if values else '(none)'}")
-
-
-def _cleaned(values: list[str]) -> list[str]:
-    """Trimmed, blanks dropped, repeats (ignoring case) dropped, order kept."""
-    seen: set[str] = set()
-    kept = []
-    for value in (" ".join(v.split()) for v in values):
-        if value and value.lower() not in seen:
-            seen.add(value.lower())
-            kept.append(value)
-    return kept
-
-
-def changed_person(
-    person: Person,
-    *,
-    name: str | None,
-    other_names: list[str] | None,
-    emails: list[str] | None,
-    addresses: list[str] | None,
-    phones: list[str] | None,
-    clear: list[str],
-) -> Person:
-    """The person's details with the given lists replaced. Anything not given stays as it was."""
-    unknown = set(clear) - set(CLEARABLE)
-    if unknown:
-        raise ProfileError(
-            f"Stealth can't clear {', '.join(sorted(unknown))}.",
-            hint="Use --clear other-names, --clear addresses or --clear phones.",
-        )
-    full_name = " ".join((name or person.display_name).split())
-    if not full_name:
-        raise ProfileError("Your full name can't be empty.")
-    current_others = [n for n in person.names if n != person.display_name]
-    others = (
-        []
-        if "other-names" in clear
-        else (other_names if other_names is not None else current_others)
-    )
-    new_emails = _cleaned(emails) if emails is not None else person.emails
-    for address in new_emails:
-        if not EMAIL_RE.fullmatch(address):
-            raise ProfileError(f"{address!r} isn't an email address.")
-    if not new_emails:
-        raise ProfileError("Keep at least one email address: companies find you by it.")
-    return dataclasses.replace(
-        person,
-        display_name=full_name,
-        names=_cleaned([full_name, *others]),
-        emails=new_emails,
-        addresses=[]
-        if "addresses" in clear
-        else (_cleaned(addresses) if addresses is not None else person.addresses),
-        phones=[]
-        if "phones" in clear
-        else (_cleaned(phones) if phones is not None else person.phones),
-    )
 
 
 @app.command()

@@ -12,7 +12,7 @@ from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
-from stealth import addresses, autopilot, followups
+from stealth import addresses, autopilot, emails, followups
 from stealth.cases import engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
@@ -34,6 +34,9 @@ class CycleReport:
     autopilot_sent: list[str] = field(default_factory=list)  # requests Autopilot sent
     followups: list[str] = field(default_factory=list)  # Autopilot answered or chased them
     followups_failed: list[str] = field(default_factory=list)
+    email_followups: list[str] = field(default_factory=list)
+    email_followups_failed: list[str] = field(default_factory=list)
+    email_followups_waiting: int = 0
     addresses: addresses.Report = field(default_factory=addresses.Report)
     ico_ready: list[str] = field(default_factory=list)
     needs_you: list[str] = field(default_factory=list)
@@ -170,6 +173,9 @@ def run_cycle(
         report.followups, report.followups_failed = followups.send_due(profile, transport, sleep)
         if lookups is not None:
             report.addresses = addresses.run(profile, brokers, lookups)
+    report.email_followups, report.email_followups_failed, report.email_followups_waiting = (
+        emails.send_queued(profile, transport, sleep)
+    )
     _update_states(profile, brokers, report, hold=hold_for_approval)
     _send_complaints(profile, transport, sleep, report)
     approved = _autopilot_batch(profile, brokers) if hold_for_approval else []
