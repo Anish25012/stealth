@@ -220,4 +220,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag \
             --title "Stealth ${GITHUB_REF_NAME#v}" \
-            --notes "Windows: download Stealth-${GITHUB_REF_NAME#v}-windows-setup.exe. See [Installing Stealth](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/installing.md). macOS and Linux builds are untested."
+            --notes-file packaging/release-notes.md

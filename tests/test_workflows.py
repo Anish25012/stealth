@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from stealth import __version__
+
 ROOT = Path(__file__).parent.parent
 WORKFLOWS = {
     path.name: path.read_text(encoding="utf-8")
@@ -98,3 +100,11 @@ def test_each_signing_requirement_has_an_exact_version_and_a_hash(filename):
     for requirement in filter(None, requirements):
         assert re.match(r"^[\w.-]+==[\w.+!-]+\s", requirement), requirement
         assert re.search(r"\s--hash=sha256:[0-9a-fA-F]{64}(?=\s|$)", requirement), requirement
+
+
+def test_the_release_notes_and_package_are_for_this_version():
+    notes = (ROOT / "packaging/release-notes.md").read_text(encoding="utf-8")
+    assert f"Stealth-{__version__}-windows-setup.exe" in notes
+    assert f"new in {__version__}" in notes
+    assert f'\nversion = "{__version__}"\n' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "--notes-file packaging/release-notes.md" in WORKFLOWS["ci.yml"]
