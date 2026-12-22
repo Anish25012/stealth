@@ -110,6 +110,8 @@ def test_the_release_notes_and_package_are_for_this_version():
     assert f"new in {__version__}" in notes
     assert f'\nversion = "{__version__}"\n' in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     assert "packaging/release-notes.md" in WORKFLOWS["ci.yml"]
+    site = (ROOT / "site/index.html").read_text(encoding="utf-8")
+    assert f"The current version is {__version__}." in site
     assert "macOS" not in notes.splitlines()[0]  # the release job adds that line with a build
 
 
