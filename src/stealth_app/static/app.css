@@ -129,7 +129,6 @@
     background: var(--bg);
     -webkit-font-smoothing: antialiased;
     font-optical-sizing: auto;
-    transition: background-color var(--dur-3) ease, color var(--dur-3) ease;
   }
 
   h1, h2, h3 { font-family: var(--font-display); color: var(--text); margin: 0 0 var(--space-2); text-wrap: balance; }
@@ -297,7 +296,8 @@
   .ring svg { width: 100%; height: 100%; overflow: visible; }
   .ring circle { fill: none; stroke-width: 10; stroke-linecap: round; }
   .ring .ring-track { stroke: var(--fill); }
-  .ring .ring-value { stroke: var(--accent-vivid); animation: ring-fill 1.1s var(--ease-out) .15s backwards; }
+  .ring .ring-value { stroke: var(--accent-vivid); }
+  .arriving .ring .ring-value { animation: ring-fill 450ms var(--ease-out) 60ms backwards; }
   .ring.tone-action .ring-value { stroke: var(--action-dot); }
   .ring.tone-pending .ring-value { stroke: var(--neutral-dot); }
   .ring.tone-pending .ring-number { color: var(--text-2); }
@@ -1040,26 +1040,31 @@
   ::view-transition-group(sidebar), ::view-transition-group(toolbar) { animation: none; }
   ::view-transition-old(sidebar), ::view-transition-new(sidebar),
   ::view-transition-old(toolbar), ::view-transition-new(toolbar) { animation: none; }
-  ::view-transition-old(root) { animation: page-out 140ms ease-in both; }
-  ::view-transition-new(root) { animation: page-in 260ms var(--ease-out) both; }
-  ::view-transition-group(nav-pill) { animation-duration: 420ms; animation-timing-function: var(--spring); }
+  ::view-transition-old(root) { animation: page-out 70ms ease-in both; }
+  ::view-transition-new(root) { animation: page-in 110ms var(--ease-out) both; }
+  ::view-transition-group(nav-pill) { animation-duration: 220ms; animation-timing-function: var(--ease-out); }
+
+  /* Light to dark and back: the whole window changes as one picture, over 200 ms. While it
+     does, nothing fades by itself, so buttons, cards and text can't arrive at different times. */
+  .theme-changing, .theme-changing *, .theme-changing *::before, .theme-changing *::after {
+    transition: none !important;
+  }
+  .theme-changing .sidebar, .theme-changing .toolbar, .theme-changing .nav a { view-transition-name: none; }
+  .theme-changing::view-transition-old(root) { animation: page-out 200ms ease both; }
+  .theme-changing::view-transition-new(root) { animation: page-in 200ms ease both; }
   @keyframes page-out { to { opacity: 0; } }
   @keyframes page-in { from { opacity: 0; } }
 
-  /* Arrivals: each block on a page rises into place, a beat after the one above it. */
-  @keyframes rise { from { opacity: 0; transform: translateY(10px) scale(.99); } }
-  main > *, .stats > li, .features > li, .timeline > li, .rows > li {
-    animation: rise 520ms var(--spring) backwards;
-  }
-  main > :nth-child(2), .stats > li:nth-child(2), .features > li:nth-child(2) { animation-delay: 50ms; }
-  main > :nth-child(3), .stats > li:nth-child(3), .features > li:nth-child(3) { animation-delay: 100ms; }
-  main > :nth-child(4), .stats > li:nth-child(4), .features > li:nth-child(4) { animation-delay: 150ms; }
-  main > :nth-child(5) { animation-delay: 200ms; }
-  main > :nth-child(n + 6) { animation-delay: 240ms; }
-  .rows > li, .timeline > li { animation-duration: 420ms; animation-delay: 120ms; }
-  .rows > li:nth-child(2), .timeline > li:nth-child(2) { animation-delay: 160ms; }
-  .rows > li:nth-child(3), .timeline > li:nth-child(3) { animation-delay: 200ms; }
-  .rows > li:nth-child(4), .timeline > li:nth-child(4) { animation-delay: 240ms; }
+  /* Arrivals. Blocks rise into place once, when Stealth opens (`arriving`, set by first.js for
+     the first page of a session). Going from page to page nothing rises: the page is just there.
+     Something new on a page that is already open (`fresh`, a new line of a running job) rises too. */
+  @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
+  .arriving main > *, .arriving .stats > li, .arriving .features > li { animation: rise 240ms var(--ease-out) backwards; }
+  .arriving main > :nth-child(2), .arriving .stats > li:nth-child(2), .arriving .features > li:nth-child(2) { animation-delay: 30ms; }
+  .arriving main > :nth-child(3), .arriving .stats > li:nth-child(3), .arriving .features > li:nth-child(3) { animation-delay: 60ms; }
+  .arriving main > :nth-child(4), .arriving .stats > li:nth-child(4), .arriving .features > li:nth-child(4) { animation-delay: 90ms; }
+  .arriving main > :nth-child(n + 5) { animation-delay: 120ms; }
+  .fresh { animation: rise 200ms var(--ease-out) backwards; }
   .rows > li:nth-child(n + 5), .timeline > li:nth-child(n + 5) { animation-delay: 280ms; }
 
   .welcome-mark { animation: pop 700ms var(--spring-bounce) 80ms backwards; }
@@ -1084,8 +1089,6 @@
   a.card.stat:hover .glyph { transform: scale(1.1) rotate(-4deg); }
   .glyph .icon { transition: transform var(--dur-3) var(--spring); }
 
-  /* Pages that refresh themselves while work runs shouldn't replay their arrival every time. */
-  .refreshing main *, .refreshing .ring .ring-value { animation: none; }
 
   @media (prefers-reduced-motion: reduce) {
     @view-transition { navigation: none; }

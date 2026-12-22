@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
 {% block body_attrs %}{% if job.state == "running" %} class="refreshing"{% endif %}{% endblock %}
-{% block head %}{% if job.state == "running" %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block head %}{% if job.state == "running" %}<meta name="stealth-live" content="2"><noscript><meta http-equiv="refresh" content="2"></noscript>{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>

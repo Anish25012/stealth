@@ -2,7 +2,7 @@
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
 {% from "_dash.html" import progress_chart, chart_legend, needs_rows, all_clear, activity_list, totals_strip, autopilot_intro with context %}
 {% block body_attrs %}{% if running %} class="refreshing"{% endif %}{% endblock %}
-{% block head %}{% if running %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block head %}{% if running %}<meta name="stealth-live" content="3"><noscript><meta http-equiv="refresh" content="3"></noscript>{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
