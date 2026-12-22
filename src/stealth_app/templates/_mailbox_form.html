@@ -1,0 +1,107 @@
+{% macro identity() %}
+  {{ csrf_field(csrf) }}
+  <input type="hidden" name="address" value="{{ values.address }}">
+  <input type="hidden" name="whose" value="{{ values.get('whose', 'theirs') }}">
+{% endmacro %}
+{% set change = base if steps else base ~ "?action=change" %}
+{% if not found %}
+<form method="post" action="{{ base }}/address" class="card">
+  {{ csrf_field(csrf) }}
+  {{ field("address", "What's your email address?", errors, values, type="email", autocomplete="email", required=True) }}
+  {% if draft and not draft.for_self %}
+  <fieldset>
+    <legend>Whose email is it?</legend>
+    <div class="choices tiles">
+      <div class="choice"><input type="radio" id="whose-theirs" name="whose" value="theirs"{% if values.get("whose") != "mine" %} checked{% endif %}><label for="whose-theirs">{{ icon("user") }} Theirs</label></div>
+      <div class="choice"><input type="radio" id="whose-mine" name="whose" value="mine"{% if values.get("whose") == "mine" %} checked{% endif %}><label for="whose-mine">{{ icon("users") }} Mine, writing on their behalf</label></div>
+    </div>
+  </fieldset>
+  {% endif %}
+
+
+  <div class="button-row">
+    <a class="button secondary" href="{{ '/setup/details' if steps else base }}">Back</a>
+    <button class="button" type="submit">Continue {{ icon("arrow-right") }}</button>
+  </div>
+</form>
+{% else %}
+<p><strong>{{ values.address }}</strong> <a href="{{ change }}">Change</a></p>
+{% if found.kind == "microsoft" %}
+<section class="card">
+  <h2>Outlook, Hotmail and Live addresses can't be connected</h2>
+  <p>Microsoft no longer allows app passwords and Stealth doesn't have Microsoft sign-in.</p>
+  <p>You can send letters from a different mailbox instead. You can still add this address to the person's details so companies search for it.</p>
+  <a class="button" href="{{ change }}">Use a different address</a>
+</section>
+{% else %}
+{% if changing_address %}{% include "_mailbox_note.html" %}{% endif %}
+{% if google %}
+<form method="post" action="{{ '/setup/email/google' if steps else '/settings/google' }}" class="card">
+  {{ identity() }}
+  <h2>Gmail: sign in with Google</h2>
+  <p>The easiest way for a Gmail address. Your browser opens Google's own sign-in page, so Stealth
+  never sees your Google password, and there's no app password to make. It also works with
+  antivirus that blocks email programs, such as Norton.</p>
+  {% if errors.google %}<p class="error" id="e-google">{{ errors.google }}</p>{% endif %}
+  <div class="button-row">
+    <button class="button" type="submit" id="f-google">{{ icon("lock") }} Sign in with Google</button>
+  </div>
+</form>
+<form method="post" action="{{ base }}/address">
+  {{ identity() }}
+  <button class="button secondary" name="mode" value="password">Use an app password instead</button>
+</form>
+{% else %}
+<form method="post" action="{{ base }}" class="card">
+  {{ identity() }}
+  <input type="hidden" name="provider" value="{{ found.provider.key if found.provider else 'other' }}">
+  {{ field("password", "App password", errors, values, type="password", autocomplete="off", required=True,
+           hint="Not your normal password: a separate one your provider makes just for Stealth. You can cancel it any time.") }}
+
+  {% if found.provider %}
+  <details class="how-to" open>
+    <summary>How to make an app password for {{ found.name }}</summary>
+    <ol>
+      {% for instruction in instructions %}
+      <li>{% if loop.index == (2 if found.kind == "google" else 1) %}<a href="{{ found.provider.app_password_url }}" target="_blank" rel="noopener noreferrer">{{ instruction }}</a>{% else %}{{ instruction }}{% endif %}</li>
+      {% endfor %}
+    </ol>
+  </details>
+  {% else %}
+  <details class="how-to" open>
+    <summary>Server settings</summary>
+    <p class="muted small">Your provider's help pages list these. Stealth only allows protected
+    connections, so your password never crosses the network in plain text.</p>
+    <div class="server-grid">
+      {% for prefix, label, default_port in [("smtp", "Sending (SMTP)", "587"), ("imap", "Reading (IMAP)", "993")] %}
+      <fieldset class="subtle">
+        <legend>{{ label }}</legend>
+        {{ field(prefix ~ "_host", "Server", errors, values, hint="For example mail.example.com") }}
+        {% set port_value = {prefix ~ "_port": values.get(prefix ~ "_port") or default_port} %}
+        {{ field(prefix ~ "_port", "Port", errors, port_value) }}
+        <div class="field{% if errors[prefix ~ '_security'] %} has-error{% endif %}">
+          <label for="f-{{ prefix }}_security">Protection</label>
+          {% if errors[prefix ~ '_security'] %}<p class="error">{{ errors[prefix ~ '_security'] }}</p>{% endif %}
+          <select id="f-{{ prefix }}_security" name="{{ prefix }}_security">
+            {% for value, text in ([("starttls", "STARTTLS"), ("ssl", "SSL/TLS")] if prefix == "smtp" else [("ssl", "SSL/TLS")]) %}
+            <option value="{{ value }}"{% if values.get(prefix ~ "_security") == value %} selected{% endif %}>{{ text }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </fieldset>
+      {% endfor %}
+    </div>
+    {{ field("username", "Username, if it isn't the email address", errors, values, autocomplete="username") }}
+  </details>
+
+  {% endif %}
+  <div class="notice">{{ icon("lock") }}<p>The app password is kept in Windows Credential Manager,
+  never in Stealth's files. Stealth signs in once now to check it works, and sends nothing.</p></div>
+
+  <div class="button-row">
+    <button class="button" type="submit">{{ "Check and continue" if steps else "Check and save" }} {{ icon("arrow-right") }}</button>
+  </div>
+</form>
+{% endif %}
+{% endif %}
+{% endif %}

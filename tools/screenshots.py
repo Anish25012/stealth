@@ -36,7 +36,7 @@ SETUP = [
     "setup-companies",
     "setup-finish",
 ]
-BEFORE_DEMO = {"welcome", *SETUP}
+BEFORE_DEMO = {"welcome", *SETUP, "setup-icloud", "settings-mailbox"}
 # The demo's history starts about a month back, so last month has a full report.
 _TODAY = datetime.now(ZoneInfo("Europe/London")).date()  # the demo seeds in UK time
 _LAST_MONTH = (_TODAY.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
@@ -45,9 +45,11 @@ PAGES = [
     ("setup", "/setup"),
     ("setup-details", "/setup/details"),
     ("setup-email", "/setup/email"),
+    ("setup-icloud", "/setup/email"),
     ("setup-recovery", "/setup/recovery"),
     ("setup-companies", "/setup/companies"),
     ("setup-finish", "/setup/finish"),
+    ("settings-mailbox", "/settings/mailbox"),
     ("overview", "/"),
     ("companies", "/cases"),
     ("brokers", "/brokers"),
@@ -82,7 +84,7 @@ def pages() -> list[tuple[str, str]]:
 
     if find_spec("stealth_app.setup_wizard") is not None:
         return list(PAGES)
-    return [p for p in PAGES if p[0] not in {*SETUP, "people"}]
+    return [p for p in PAGES if p[0] not in {*SETUP, "setup-icloud", "settings-mailbox", "people"}]
 
 
 CHANNELS = ("msedge", "chrome", None)  # None: Playwright's own Chromium, if it's installed
@@ -263,11 +265,17 @@ def _shoot_theme(
         if name not in BEFORE_DEMO and not demo_started:
             page.request.post(f"{base}/demo/start", form={"csrf": csrf})
             demo_started = True
-        if name in SETUP:
-            _advance_setup(page, server, name, setup_done, ports)
+        target = {"setup-icloud": "setup-email", "settings-mailbox": "setup-recovery"}.get(
+            name, name
+        )
+        if target in SETUP:
+            _advance_setup(page, server, target, setup_done, ports)
         problems.clear()
         page.goto(base + path)
         page.wait_for_load_state("networkidle")
+        if name == "setup-icloud":
+            page.locator("#f-address").fill("sam@icloud.com")
+            page.get_by_role("button", name="Continue").click()
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
         elif name == "job":

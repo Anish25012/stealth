@@ -177,11 +177,8 @@
     {% else %}
     <p class="muted small">{{ icon("lock", "s") }} The password is kept in Windows Credential Manager, not in Stealth's files.</p>
     {% endif %}
-    {% if google_available and not demo %}
-    <form method="post" action="/settings/google" class="button-row">
-      {{ csrf_field(csrf) }}
-      <button class="button secondary" type="submit">{{ icon("lock") }} {{ "Sign in with Google again" if account.provider == "gmail-oauth" else "Switch to signing in with Google" }}</button>
-    </form>
+    {% if not demo %}
+    <a class="button secondary" href="/settings/mailbox">Change or reconnect</a>
     {% endif %}
     {% else %}
     <p class="muted">No email account is set up, so Stealth can't send letters yet.</p>
