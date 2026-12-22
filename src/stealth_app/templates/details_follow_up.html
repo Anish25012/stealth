@@ -40,7 +40,7 @@
       <p>Stealth sends at most {{ daily_limit }} emails a day. {% if left_today >= waiting|length %}These all fit today.{% elif left_today %}{{ left_today }} can go today; the rest go on the following days.{% else %}Today's limit is used up, so these go from tomorrow.{% endif %}</p>
     </div>
   </div>
-  <div class="button-row">
+  <div class="button-row follow-up-actions">
     <button class="button secondary" type="submit" name="choice" value="skip">Don't send any</button>
     <button class="button" type="submit" name="choice" value="send">{{ icon("send") }} Send to the ticked companies</button>
   </div>

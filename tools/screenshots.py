@@ -70,6 +70,8 @@ PAGES = [
     ("old-accounts", "/old-accounts"),
     ("add-company", "/companies/add"),
     ("help", "/help"),
+    ("details-follow-up", "/details"),
+    ("details", "/details"),
     ("error", "/cases/no-such-company"),
     ("styleguide", "/styleguide"),
     ("job", "/"),
@@ -276,6 +278,9 @@ def _shoot_theme(
         if name == "setup-icloud":
             page.locator("#f-address").fill("sam@icloud.com")
             page.get_by_role("button", name="Continue").click()
+        if name == "details-follow-up":  # adding an address leads to the offer of a follow-up
+            page.locator("#add-email").fill("alex.old@example.test")
+            page.locator('form:has(#add-email) button[type="submit"]').click()
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
         elif name == "job":

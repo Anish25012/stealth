@@ -17,7 +17,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
-from stealth import backup
+from stealth import backup, emails
 from stealth.cases import engine
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.jurisdictions import choices
@@ -172,14 +172,38 @@ def install(app: FastAPI, state: State) -> None:
     @app.get("/setup/details", response_class=HTMLResponse)
     def details_page(request: Request) -> Response:
         draft()
-        return step(request, "setup_details.html", 2, errors={}, values={}, countries=choices())
+        return step(
+            request,
+            "setup_details.html",
+            2,
+            errors={},
+            values={},
+            countries=choices(),
+            email_rows=[""],
+            added_row=False,
+        )
 
     @app.post("/setup/details")
     async def details(request: Request) -> Response:
-        form = _flat(await read_form(request))
+        posted = await read_form(request)
+        form = _flat(posted)
         current = draft()
         name = form.get("name", "").strip()
-        emails = _lines(form.get("emails", ""))
+        typed = [" ".join(e.split()) for e in posted.get("email", [])]
+        # The old one-box form, still posted by a page left open across an update.
+        typed += _lines(form.get("emails", ""))
+        emails = list(dict.fromkeys(e for e in typed if e))
+        if form.get("more") == "email":
+            return step(
+                request,
+                "setup_details.html",
+                2,
+                errors={},
+                values=form,
+                countries=choices(),
+                email_rows=[*emails, ""],
+                added_row=True,
+            )
         errors = {}
         if not name:
             errors["name"] = "Enter a full name."
@@ -192,7 +216,14 @@ def install(app: FastAPI, state: State) -> None:
             errors["country"] = "Choose where they live from the list."
         if errors:
             return step(
-                request, "setup_details.html", 2, errors=errors, values=form, countries=choices()
+                request,
+                "setup_details.html",
+                2,
+                errors=errors,
+                values=form,
+                countries=choices(),
+                email_rows=emails or [""],
+                added_row=False,
             )
         current.person = Person(
             display_name=name,
@@ -440,6 +471,7 @@ def install(app: FastAPI, state: State) -> None:
                     profile.conn.execute(
                         "INSERT INTO identifier (kind, value) VALUES ('email', ?)", (address,)
                     )
+            emails.sync(profile)
         action = "changed" if changed else "reconnected"
         events.append(profile.conn, "mailbox_" + action, actor="you")
         return redirect("/settings/mailbox?action=" + action)

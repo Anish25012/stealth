@@ -22,7 +22,18 @@
     </select>
   </div>
   {{ field("other_names", "Other names", errors, values, rows=2, hint="Maiden names or names used in the past. One per line.") }}
-  {{ field("emails", "Email addresses", errors, values, rows=3, required=True, hint="Every address companies might have, old ones too. One per line.") }}
+  <fieldset class="email-rows{% if errors.emails %} has-error{% endif %}">
+    <legend>Email addresses</legend>
+    <p class="hint" id="h-emails">Every address companies might have, old ones too. One in each box.</p>
+    {% if errors.emails %}<p class="error" id="e-emails">{{ errors.emails }}</p>{% endif %}
+    {% for address in email_rows %}
+    <div class="field">
+      <label for="f-email-{{ loop.index }}">{{ "Email address" if loop.first else "Another email address" }}</label>
+      <input id="f-email-{{ loop.index }}" name="email" type="email" value="{{ address }}" autocomplete="{{ "email" if loop.first else "off" }}" aria-describedby="h-emails{% if errors.emails %} e-emails{% endif %}"{% if loop.first %} required{% endif %}{% if added_row and loop.last %} autofocus{% endif %}>
+    </div>
+    {% endfor %}
+    <button class="button secondary small" type="submit" name="more" value="email" formnovalidate>{{ icon("mail") }} Add another email</button>
+  </fieldset>
   {{ field("addresses", "Home addresses", errors, values, rows=3, hint="Current and past addresses, with postcodes. One per line.") }}
   {{ field("phones", "Phone numbers", errors, values, rows=2, hint="One per line.") }}
   <p class="muted small">Stealth never sends a date of birth.</p>

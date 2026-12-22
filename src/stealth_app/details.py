@@ -145,6 +145,21 @@ def _back(note: str = "", **extra: str) -> Response:
     return redirect("/details" + (f"?{query}" if query else ""))
 
 
+def _to_offer(profile: Profile) -> list[emails.Missing]:
+    """Companies not yet told about an address, leaving out follow-ups already waiting to go."""
+    waiting = {
+        (item.case.id, address.casefold())
+        for item in emails.queued(profile)
+        for address in item.addresses
+    }
+    offer = []
+    for item in emails.missing(profile):
+        left = [a for a in item.addresses if (item.case.id, a.casefold()) not in waiting]
+        if left:
+            offer.append(emails.Missing(item.case, left))
+    return offer
+
+
 def _same(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
@@ -158,7 +173,7 @@ def install(app: FastAPI, state: State) -> None:
             person = profile.person()
             account = profile.mail_account()
             statuses = {s.address: s for s in emails.statuses(profile)}
-            waiting = emails.missing(profile)
+            waiting = _to_offer(profile)
             return render(
                 request,
                 "details.html",
@@ -205,7 +220,7 @@ def install(app: FastAPI, state: State) -> None:
             if any(_same(value, v) for v in current):
                 raise ProfileError("That's already in your details.")
             _save(profile, _with(person, kind.key, [*current, value]))
-            if kind.key == "email" and emails.missing(profile):
+            if kind.key == "email" and _to_offer(profile):
                 return redirect("/details/follow-up?" + urlencode({"address": value}))
         return _back("added")
 
@@ -277,7 +292,7 @@ def install(app: FastAPI, state: State) -> None:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
-            waiting = emails.missing(profile)
+            waiting = _to_offer(profile)
             if not waiting:
                 return _back("added" if address else "")
             settings = profile.settings()
@@ -300,7 +315,7 @@ def install(app: FastAPI, state: State) -> None:
         form = await read_form(request)
         chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
         with changing(state) as profile:
-            offered = {item.case.id for item in emails.missing(profile)}
+            offered = {item.case.id for item in _to_offer(profile)}
             if first(form, "choice") != "send" or not chosen & offered:
                 emails.skip(profile, sorted(offered))
                 return _back("no-follow-up")

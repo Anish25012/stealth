@@ -452,6 +452,7 @@ MESSAGE_TEXT = {
     ("out", "request"): "Removal request sent",
     ("out", "complaint"): "Formal complaint sent",
     ("out", "response"): "Your answer to their request sent",
+    ("out", "extra_email"): "Told them about your other email address",
     ("in", "reply"): "Reply received",
     ("in", "bounce"): "Email bounced",
 }

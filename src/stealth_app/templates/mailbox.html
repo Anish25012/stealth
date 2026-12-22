@@ -1,17 +1,26 @@
 {% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block toolbar_start %}<a class="back" href="/settings#mail-h">{{ icon("arrow-left", "s") }} Settings</a>{% endblock %}
 {% block main %}
-<h1>Sending mailbox</h1>
+<div class="page-head">
+  <div>
+    <h1>Sending mailbox</h1>
+    <p>The mailbox letters are sent from, and where replies come back. Stealth has no account of
+    its own. This is separate from the email addresses in <a href="/details">your details</a>.</p>
+  </div>
+</div>
 {% if action in ["changed", "reconnected"] %}
-<p role="status">Mailbox {{ action }}.</p>
+<div class="notice good" role="status"><p>{{ icon("circle-check") }} {{ "Letters now go from this mailbox." if action == "changed" else "Reconnected. Nothing else has changed." }}</p></div>
 {% if action == "changed" %}{% include "_mailbox_note.html" %}{% endif %}
 {% endif %}
-<section class="card">
-  <h2>{{ account.address }}</h2>
-  <p>Connected with {{ "Google sign-in" if account.provider == "gmail-oauth" else "an app password" }}.</p>
+<section class="card" aria-labelledby="mailbox-h">
+  <h2 id="mailbox-h">{{ account.address }}</h2>
+  <p class="muted">Connected {{ "by signing in with Google" if account.provider == "gmail-oauth" else "with an app password" }}.</p>
   <div class="button-row">
-    <a class="button" href="/settings/mailbox?action=reconnect">Reconnect this mailbox</a>
+    <a class="button" href="/settings/mailbox?action=reconnect">{{ icon("refresh-cw") }} Reconnect this mailbox</a>
     <a class="button secondary" href="/settings/mailbox?action=change">Use a different mailbox</a>
   </div>
+  <p class="muted small">Reconnect if the app password stopped working or the sign-in ran out. Your
+  history, letters and replies stay exactly as they are either way.</p>
 </section>
-<a href="/settings#mail-h">Back to Settings</a>
 {% endblock %}

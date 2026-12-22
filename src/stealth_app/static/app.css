@@ -688,6 +688,10 @@
   .detail-check { padding: 0 var(--space-5) var(--space-4); }
   .detail-check .detail-add { margin-top: 0; }
   .detail-check p { margin: var(--space-2) 0 0; }
+  .email-rows { border: 0; padding: 0; margin: 0 0 var(--space-4); min-width: 0; }
+  .email-rows legend { font-weight: 600; padding: 0; }
+  .email-rows .field { margin-bottom: var(--space-3); }
+  .follow-up-actions { margin: var(--space-4) 0 var(--space-5); }
   button.link { appearance: none; background: none; border: 0; padding: 0; font: inherit; color: var(--accent-text); text-decoration: underline; cursor: pointer; border-radius: var(--radius-s, .25rem); }
   button.link:focus-visible { outline: 2px solid var(--accent-vivid); outline-offset: 2px; }
   .plain-list { list-style: none; padding: 0; margin: var(--space-3) 0 0; columns: 14rem; }
