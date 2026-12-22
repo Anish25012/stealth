@@ -10,8 +10,8 @@ A link is followed only if all of these hold:
 - each visit uses a checked public address and never leaves their site once there;
 - only a single unambiguous confirmation button with hidden fields may be pressed.
 
-The visit counts as done only when the page says so ("confirmed", "verified", "thank you") and
-shows no CAPTCHA. Otherwise the link goes to the person, with the reason.
+Relays and button presses also require a reply to our own letter. Only a specific
+affirmative statement without a robot check settles the case.
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from html import unescape
 from html.parser import HTMLParser
 from http.client import HTTPException, HTTPSConnection
 from ipaddress import IPv6Address, ip_address
-from threading import Thread
+from threading import BoundedSemaphore, Thread
 from typing import TypeVar
 from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
@@ -47,12 +47,100 @@ CONFIRM_URL = re.compile(
     re.IGNORECASE,
 )
 NOT_CONFIRM_URL = re.compile(r"unsubscribe|privacy-policy|privacy_policy|/terms|/help", re.I)
-CAPTCHA = re.compile(r"captcha|turnstile|challenge-platform|are you a robot|not a robot", re.I)
-DONE = re.compile(
-    r"\b(confirmed|verified|validated|thank you|thanks|success(fully)?|has been (received|"
-    r"submitted|processed|removed)|will be (removed|processed)|complete[d]?)\b",
-    re.IGNORECASE,
+# Service-operated tracking zones only. Branded tracking hosts and services without
+# a known dedicated click zone need an explicit per-company entry.
+RELAYS: frozenset[str] = frozenset(
+    {
+        "hubspotlinks.com",
+        "hslinks.com",  # HubSpot
+        "sendgrid.net",
+        "list-manage.com",
+        "mandrillapp.com",  # SendGrid, Mailchimp
+        "mailgun.org",
+        "spgo.io",
+        "awstrack.me",  # Mailgun, SparkPost, SES/Pinpoint
+        "click.exacttarget.com",
+        "customeriomail.com",
+        "klclick.com",  # SFMC, Customer.io, Klaviyo
+        "sendibt2.com",
+        "pstmrk.it",
+        "mjt.lu",
+        "r20.rs6.net",  # Brevo, Postmark, Mailjet, Constant Contact
+    }
 )
+_SHARED = frozenset(
+    [
+        "github.io",
+        "web.app",
+        "pages.dev",
+        "netlify.app",
+        "vercel.app",
+        "herokuapp.com",
+        "azurewebsites.net",
+        "cloudfront.net",
+        "amazonaws.com",
+        "blogspot.com",
+        "wixsite.com",
+        "hubspotpagebuilder.com",
+        "hs-sites.com",
+        "firebaseapp.com",
+        "appspot.com",
+        "wordpress.com",
+        "gitlab.io",
+        "workers.dev",
+        "onrender.com",
+        "surge.sh",
+        "sites.google.com",
+        "weebly.com",
+        "squarespace.com",
+        "notion.site",
+        "readthedocs.io",
+    ]
+)
+
+ROBOT_CHECK = re.compile(
+    r"captcha|turnstile|challenge-platform|challenges\.cloudflare\.com|just a moment|cf-chl|"
+    r"arkoselabs|geetest|datadome|perimeterx|press and hold|awswaf|aws-waf-token|"
+    r"_abck|verify you are human|are you a robot|not a robot|unusual traffic|security check",
+    re.I,
+)
+DONE = re.compile(
+    r"\b(?:has been (?:confirmed|verified|validated|received|submitted|processed|completed)|"
+    r"is (?:now )?(?:confirmed|verified|complete)|"
+    r"we have (?:confirmed|verified|received|processed) (?:your|the) "
+    r"(?:request|email|address|identity)|successfully (?:confirmed|verified|submitted)|"
+    r"thank you for (?:confirming|verifying)|"
+    r"you have (?:been )?(?:successfully )?(?:opted out|unsubscribed|removed)|"
+    r"your (?:data|information|details|record|listing) "
+    r"(?:has|have) been (?:deleted|removed|erased)|"
+    r"will be (?:deleted|removed|erased|processed))\b",
+    re.I,
+)
+_NEGATIVE = re.compile(
+    r"\b(?:not|unable|cannot|couldn't|could not|failed|expired|invalid|error|no longer valid|"
+    r"yet to|pending|in order to|to confirm|please confirm|click|must|need to|never|"
+    r"\w+n't)\b",
+    re.I,
+)
+_BROKEN = re.compile(r"\b(?:expired|invalid|error|no longer valid)\b", re.I)
+
+
+def _done(words: str) -> bool:
+    words = " ".join(words.lower().replace("\u2019", "'").split())
+    success = False
+    for sentence in re.split(r"[.!?]+", words):
+        if "link" in sentence and _BROKEN.search(sentence):
+            return False
+        if DONE.search(sentence) and not _NEGATIVE.search(sentence):
+            success = True
+    return success
+
+
+def _robot(text: str) -> bool:
+    decoded = unescape(text)
+    return any(ROBOT_CHECK.search(" ".join(t.split())) for t in (decoded, TAGS.sub(" ", decoded)))
+
+
 FAILED_CHECK = re.compile(r"\b(spf|dkim|dmarc)\s*=\s*(fail|softfail|permerror)\b", re.I)
 TAGS = re.compile(r"<(script|style)[\s\S]*?</\1>|<[^>]+>", re.IGNORECASE)
 
@@ -78,57 +166,74 @@ Get = Callable[[str, set[str]], Page]
 
 
 def _on(host: str, domains: Iterable[str]) -> bool:
-    host = host.lower().rstrip(".")
-    return any(host == d or host.endswith(f".{d}") for d in domains)
+    host = host.lower()
+    for domain in domains:
+        domain = domain.lower()
+        if host == domain:
+            return True
+        if "xn--" in host or any(domain == d or domain.endswith("." + d) for d in _SHARED):
+            continue
+        if host.endswith("." + domain):
+            return True
+    return False
 
 
 def safe_url(url: str, domains: set[str]) -> bool:
     try:
-        parts = urlsplit(url)
-        port = parts.port
-    except ValueError:
+        return _on(_host(url), domains)
+    except (ValueError, _Stop):
         return False
-    return (
-        parts.scheme == "https"
-        and bool(parts.hostname)
-        and parts.username is None
-        and parts.password is None
-        and port in (None, 443)
-        and _on(parts.hostname or "", domains)
-    )
 
 
 def confirmation_links(urls: Iterable[str]) -> list[str]:
     """Links that look like "confirm your request", not the logo, policy or unsubscribe."""
-    links = [
-        unescape(u).rstrip(".,;:!")
-        for u in urls
-        if CONFIRM_URL.search(u) and not NOT_CONFIRM_URL.search(u)
-    ]
+    links = [unescape(u) for u in urls if CONFIRM_URL.search(u) and not NOT_CONFIRM_URL.search(u)]
     return list(dict.fromkeys(links))
 
 
+def _results(value: str) -> str:
+    server, _, results = value.partition(";")
+    return results if re.fullmatch(r"[\w.-]+(?:\s+\d+)?", server.strip(), re.ASCII) else ""
+
+
 def checks_failed(headers: Message | None) -> bool:
-    if headers is None:
-        return False
-    results = " ".join(str(v) for v in headers.get_all("Authentication-Results", []))
-    return bool(FAILED_CHECK.search(results))
+    return headers is not None and any(
+        FAILED_CHECK.search(_results(str(value)))
+        for value in headers.get_all("Authentication-Results", [])
+    )
 
 
-PASSED = re.compile(r"\b(?P<check>dmarc|dkim|spf)\s*=\s*pass\b(?P<rest>[^;]*)", re.IGNORECASE)
-FOR_DOMAIN = re.compile(r"\b(header\.from|header\.d|header\.i|smtp\.mailfrom)=@?([^\s;()]+)", re.I)
+_PROPERTIES = {"dkim": {"header.d", "header.i"}, "spf": {"smtp.mailfrom"}, "dmarc": {"header.from"}}
 
 
 def vouched_for(headers: Message | None, domains: set[str]) -> bool:
-    """The receiving provider confirmed the email really came from the company's domain."""
-    # Only the topmost header: that's the one the person's own provider added on arrival. Anyone
-    # sending the email can put more below it.
-    results = str(headers.get("Authentication-Results", "")) if headers is not None else ""
-    for found in PASSED.finditer(results):
-        for _key, value in FOR_DOMAIN.findall(found["rest"]):
-            if _on(value.rsplit("@", 1)[-1], domains):
-                return True
-    return False
+    """Check only the first header and fail closed on unsupported syntax."""
+    if headers is None:
+        return False
+    results = _results(str(headers.get("Authentication-Results", ""))).lower()
+    results = re.sub(r"\([^()]*\)", " ", results)
+    matched = False
+    for clause in results.strip().removesuffix(";").split(";"):
+        fields = re.sub(r"\s*=\s*", "=", clause).split()
+        if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", fields[0]):
+            return False
+        method, verdict = fields[0].split("=")
+        seen = set()
+        for field in fields[1:]:
+            if not re.fullmatch(r"(?:reason|[\w-]+\.[\w-]+)=[^\s()\";]+", field):
+                return False
+            key, value = field.split("=", 1)
+            if key in seen:
+                return False
+            seen.add(key)
+            if verdict == "pass" and key in _PROPERTIES.get(method, set()):
+                if value.count("@") > int(key in {"header.i", "smtp.mailfrom"}):
+                    return False
+                domain = value.rsplit("@", 1)[-1]
+                if not re.fullmatch(r"[\w-]+(?:\.[\w-]+)*", domain, re.ASCII):
+                    return False
+                matched |= _on(domain, domains)
+    return matched
 
 
 def follow(
@@ -141,6 +246,7 @@ def follow(
     confident: bool = False,
     fetch: Fetch | None = None,
     resolve: Resolve | None = None,
+    relays: Iterable[str] = (),
 ) -> Result:
     """Visit the confirmation link if the rules allow, and say whether it's done.
 
@@ -161,7 +267,9 @@ def follow(
             return Result(False, None, "there was more than one link, so Stealth didn't guess")
         if not links:
             return Result(False, None, "Stealth couldn't find the confirmation link")
-        return _visit(links[0], domains, fetch or _fetch, resolve or _resolve)
+        return _visit(
+            links[0], domains, fetch or _fetch, resolve or _resolve, proven, RELAYS.union(relays)
+        )
 
     links = confirmation_links(urls)
     theirs = [u for u in links if safe_url(u, domains)]
@@ -185,10 +293,11 @@ def follow(
         return legacy(False, "the link went to another website, so Stealth stopped")
     if not 200 <= page.status < 300:
         return legacy(False, f"the page didn't open (error {page.status})")
-    if CAPTCHA.search(page.text):
-        return legacy(False, "the page asks you to prove you're not a robot")
-    words = " ".join(TAGS.sub(" ", page.text).split())
-    if not DONE.search(unescape(words)):
+    try:
+        _check_page(page.text, page.url, domains, pressed=True)
+    except _Stop as exc:
+        if "robot" in str(exc):
+            return legacy(False, str(exc))
         return legacy(False, "the page didn't say it was confirmed; it may need a click")
     return legacy(True, f"opened the confirmation link on {urlsplit(link).hostname}")
 
@@ -269,7 +378,7 @@ def _hostname(url: str) -> str:
 def _candidates(urls: Iterable[str], domains: set[str], confident: bool) -> list[str]:
     links = []
     for raw in urls:
-        url = unescape(raw).rstrip(".,;:!")
+        url = unescape(raw)
         host = _hostname(url)
         decoded = unquote(url)
         if NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or _on(host, _SOCIAL):
@@ -285,6 +394,15 @@ class _Stop(Exception):
     pass
 
 
+_BAD_URL = re.compile(r"[\s\x00-\x1f\x7f-\x9f\\]")
+
+
+def _join(url: str, target: str) -> str:
+    if _BAD_URL.search(target):
+        raise _Stop("the link was not a valid web address")
+    return urljoin(url, target)
+
+
 def _host(url: str) -> str:
     parts = urlsplit(url)
     host = parts.hostname or ""
@@ -297,9 +415,12 @@ def _host(url: str) -> str:
     ):
         raise _Stop("the link included sign-in details or an unusual port")
     if (
-        not re.fullmatch(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", host)
+        not re.fullmatch(
+            r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})", host
+        )
         or host.split(".")[-1] in _NO_SITE
-        or re.search(r"[\x00-\x20\\]", url)
+        or _BAD_URL.search(url)
+        or not parts.netloc.isascii()
     ):
         raise _Stop("the link didn't point to a public website")
     return host
@@ -323,8 +444,18 @@ def _public(address: str) -> bool:
     )
 
 
+# The system resolver has no cancellation API. Bound outstanding lookups as well
+# as the caller's wait, even when the OS takes longer to abandon DNS.
+_DNS_SLOTS = BoundedSemaphore(4)
+
+
 def _resolve(host: str) -> list[str]:
-    return [str(item[4][0]) for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+    if not _DNS_SLOTS.acquire(blocking=False):
+        raise TimeoutError
+    try:
+        return [str(item[4][0]) for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)]
+    finally:
+        _DNS_SLOTS.release()
 
 
 def _remaining(deadline: float) -> float:
@@ -359,14 +490,24 @@ def _fetch(request: Request) -> Response:
     host = parts.hostname or ""
     context = tls.context()
     family = socket.AF_INET6 if ":" in request.address else socket.AF_INET
-    headers = {"User-Agent": USER_AGENT, "Accept": "text/html"}
+    headers = {"User-Agent": USER_AGENT, "Accept": "text/html", "Accept-Encoding": "identity"}
     if request.body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     # Supply the already connected TLS socket. No second lookup, proxy or cookie jar.
     with socket.socket(family, socket.SOCK_STREAM) as raw:
         raw.settimeout(_remaining(request.deadline))
         raw.connect((request.address, 443))
+        raw.settimeout(_remaining(request.deadline))
         with context.wrap_socket(raw, server_hostname=host) as secure:
+            # SocketIO calls recv_into for every buffer refill, including headers
+            # and chunk framing. A slow trickle cannot restart the full timeout.
+            receive = secure.recv_into
+
+            def read_into(buffer: bytearray) -> int:
+                secure.settimeout(_remaining(request.deadline))
+                return receive(buffer)
+
+            secure.recv_into = read_into  # type: ignore[assignment]
             conn = HTTPSConnection(host, context=context)
             conn.sock = secure
             secure.settimeout(_remaining(request.deadline))
@@ -375,6 +516,9 @@ def _fetch(request: Request) -> Response:
                 path += "?" + parts.query
             conn.request(request.method, path, request.body, headers)
             with conn.getresponse() as response:
+                encodings = response.headers.get_all("Content-Encoding", [])
+                if any(e.strip().lower() != "identity" for e in encodings):
+                    raise _Stop("the page used an unsupported encoding")
                 locations = response.headers.get_all("Location", [])
                 if len(locations) > 1:
                     raise _Stop("the page gave more than one redirect")
@@ -384,7 +528,9 @@ def _fetch(request: Request) -> Response:
                 if locations and response.status in _REDIRECTS:
                     return Response(response.status, location=locations[0])
                 charset = response.headers.get_content_charset() or "utf-8"
-                return Response(response.status, data.decode(charset))
+                if charset not in {"iso-8859-1", "latin-1", "windows-1252"}:
+                    charset = "utf-8"
+                return Response(response.status, data.decode(charset, errors="replace"))
 
 
 def http_get(url: str, domains: set[str]) -> Page:
@@ -407,9 +553,33 @@ def _address(host: str, resolve: Resolve, deadline: float) -> str:
 
 
 _CLICK = "the page needs a click Stealth isn't sure about"
-_LABEL = re.compile(
-    r"\s*(confirm|verify|yes,? (confirm|delete|remove)[\w\s]*|"
-    r"confirm (my )?(request|email|deletion|removal|opt[- ]out)[\w\s]*|complete (my )?request)\s*",
+_LABELS = {
+    "confirm",
+    "verify",
+    "confirm request",
+    "confirm my request",
+    "confirm email",
+    "confirm my email",
+    "confirm my email address",
+    "verify email",
+    "verify my email",
+    "verify my email address",
+    "confirm deletion",
+    "confirm removal",
+    "confirm opt-out",
+    "confirm opt out",
+    "confirm my opt-out",
+    "yes, confirm",
+    "yes, delete",
+    "yes, delete my data",
+    "yes, remove",
+    "yes, remove my data",
+    "complete request",
+    "complete my request",
+}
+_UNSAFE_FIELD = re.compile(
+    r"marketing|newsletter|subscribe|advertising|promotions|"
+    r"\b(?:offers|partners|consent|opt[ -]?in|terms)\b",
     re.I,
 )
 
@@ -481,9 +651,7 @@ class _Form(HTMLParser):
             self.label = "" if self.button else a.get("value", "")
         elif tag != "input" or kind != "hidden":
             self.invalid = True
-        if re.search(
-            r"marketing|newsletter|subscribe|advertising|promotions", a.get("name", ""), re.I
-        ):
+        if any(_UNSAFE_FIELD.search(a.get(k, "").replace("_", " ")) for k in ("name", "value")):
             self.invalid = True
         if a.get("name"):
             self.fields.append((a["name"], a.get("value", "")))
@@ -510,29 +678,26 @@ class _Form(HTMLParser):
             or self.inside
             or self.forms != 1
             or self.controls != 1
-            or self.method not in {"POST", "GET"}
+            or self.method != "POST"
             or len(self.label) > 256
             or re.search(r"marketing|newsletter|subscribe|advertising|promotions", self.label, re.I)
-            or not _LABEL.fullmatch(self.label)
+            or self.label.strip().lower().removesuffix(".") not in _LABELS
         ):
             raise _Stop(_CLICK)
         try:
-            target = urljoin(url, self.action)
-            same = {d for d in domains if _on(_hostname(url), [d])}
-            if not _on(_host(target), same):
+            target = _join(url, self.action)
+            if not safe_url(target, domains) or _hostname(target) != _hostname(url):
                 raise _Stop(_CLICK)
         except (ValueError, _Stop) as exc:
             raise _Stop(_CLICK) from exc
         data = urlencode(self.fields)
-        if self.method == "GET":
-            return urlsplit(target)._replace(query=data).geturl(), "GET", None
         return target, "POST", data.encode("ascii")
 
 
 def _check_page(
     text: str, url: str, domains: set[str], pressed: bool
 ) -> tuple[str, str, bytes | None] | None:
-    if CAPTCHA.search(unescape(text)):
+    if _robot(text):
         raise _Stop("the page asks you to prove you're not a robot")
     form = _Form()
     try:
@@ -542,7 +707,7 @@ def _check_page(
         raise _Stop(_CLICK) from exc
     # Never press after success. A button itself can say "Complete my request",
     # so only count words outside the form.
-    if DONE.search(" ".join(" ".join(form.words).split())):
+    if _done(" ".join(form.words)):
         return None
     if not form.forms:
         raise _Stop("the page didn't say it was confirmed")
@@ -551,7 +716,14 @@ def _check_page(
     return form.submission(url, domains)
 
 
-def _visit(link: str, domains: set[str], fetch: Fetch, resolve: Resolve) -> Result:
+def _visit(
+    link: str,
+    domains: set[str],
+    fetch: Fetch,
+    resolve: Resolve,
+    proven: bool,
+    relays: frozenset[str],
+) -> Result:
     hops: list[str] = []
     seen: set[tuple[str, str, str]] = set()
     submitting = False
@@ -564,11 +736,16 @@ def _visit(link: str, domains: set[str], fetch: Fetch, resolve: Resolve) -> Resu
     try:
         while True:
             deadline = min(end, time.monotonic() + TIMEOUT)
-            url = url.split("#", 1)[0]
             host = _host(url)
+            url = url.split("#", 1)[0]
             own = _on(host, domains)
             if hops and not own:
                 raise _Stop(f"the link went to another website ({host}), so Stealth stopped")
+            if not own:
+                if not _on(host, relays):
+                    raise _Stop(f"the link goes through {host}, which Stealth doesn't know")
+                if not proven:
+                    raise _Stop("Stealth couldn't match this email to our letter")
             parts = urlsplit(url)
             key = (host, parts.path or "/", parts.query)
             if key in seen:
@@ -588,7 +765,7 @@ def _visit(link: str, domains: set[str], fetch: Fetch, resolve: Resolve) -> Resu
                     raise _Stop("there were too many redirects")
                 if method == "POST" and response.status in {307, 308}:
                     raise _Stop("the page asked Stealth to submit the form again")
-                url = urljoin(url, response.location)
+                url = _join(url, response.location)
                 method, body = "GET", None
                 continue
             if not own:
@@ -599,6 +776,8 @@ def _visit(link: str, domains: set[str], fetch: Fetch, resolve: Resolve) -> Resu
                 partial(_check_page, response.text, url, domains, pressed), deadline
             )
             if submission is not None:
+                if not proven:
+                    raise _Stop(_CLICK)
                 url, method, body = submission
                 submitting = True
                 continue
@@ -609,6 +788,8 @@ def _visit(link: str, domains: set[str], fetch: Fetch, resolve: Resolve) -> Resu
         why = str(exc)
     except TimeoutError:
         why = "the website took too long to respond"
+        if pressed:
+            why += " and the confirmation may or may not have gone"
     except (OSError, HTTPException, ValueError, LookupError):
         why = "Stealth couldn't safely open the page"
     return Result(False, link, why, tuple(hops), pressed)
