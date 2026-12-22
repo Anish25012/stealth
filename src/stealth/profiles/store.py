@@ -118,6 +118,16 @@ class Profile:
         return Settings(**{**DEFAULT_SETTINGS, **stored})
 
     def save_settings(self, **changes: Any) -> None:
+        count = changes.get("forms_approved", 0)
+        excluded = changes.get("forms_off", [])
+        if (
+            changes.get("forms", "off") not in ("off", "show", "auto")
+            or type(count) is not int
+            or count < 0
+            or not isinstance(excluded, list)
+            or not all(isinstance(item, str) for item in excluded)
+        ):
+            raise ProfileError("Check your form settings.")
         for key, value in changes.items():
             if key not in DEFAULT_SETTINGS:
                 raise ProfileError(f"Unknown setting: {key}")
