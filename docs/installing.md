@@ -22,9 +22,14 @@ The installer doesn't need administrator rights. It installs to
 **Why not as administrator.** Stealth installs for you alone, into your own folders. Installed
 with "Run as administrator" it lands in the same place, but Windows then wants an administrator
 whenever it is removed, and the app's own files are made as an administrator. From 0.5.0 the
-installer says so and stops. If you installed an earlier version that way and uninstalling says
-"This installation can only be uninstalled by a user with administrative privileges", choose
-**Yes** when Windows asks for permission, then install again by double-clicking.
+installer says so and stops.
+
+If you installed an earlier version that way, Windows asks for permission when you uninstall
+it: choose **Yes**. (If you choose No, or the account isn't an administrator's, nothing is
+removed, and you may see "This installation can only be uninstalled by a user with
+administrative privileges".) Then install again by double-clicking. Installing a newer version
+over the top doesn't fix it, and nor does an update from inside Stealth: uninstall first. Your
+records are kept either way.
 
 **Why "access is denied".** Some antivirus holds a program it hasn't seen before for a minute
 or two the first time it is opened, to check it. The installer starts a second copy of itself

@@ -68,8 +68,8 @@ Filename: "{app}\Stealth.exe"; Description: "Open Stealth now"; Flags: nowait po
 //
 // Only a process that was raised on purpose is refused: elevation type 2, "full". Where every
 // program runs as administrator anyway (User Account Control switched off, or the built-in
-// Administrator account), the type is 1: there is nothing else the person could do, and
-// nothing goes wrong later, because the uninstaller runs the same way.
+// Administrator account), the type is 1: there is nothing else the person could do, and the
+// uninstaller runs the same way. (Not covered: User Account Control switched on afterwards.)
 const
   TOKEN_QUERY = $0008;
   TOKEN_ELEVATION_TYPE = 18;
@@ -115,7 +115,10 @@ begin
       'Stealth doesn''t need administrator rights, and shouldn''t be installed with them: ' +
       'Windows would then ask for an administrator whenever you remove it.' + #13#10 + #13#10 +
       'Close this, then double-click the installer to open it. ' +
-      'Don''t choose "Run as administrator".',
+      'Don''t choose "Run as administrator".' + #13#10 + #13#10 +
+      'If Stealth opened this to update itself, Stealth is running as administrator: ' +
+      'quit Stealth from its icon by the clock, open it again from the Start menu, ' +
+      'and choose Install now again.',
       mbError, MB_OK, IDOK);
   end;
 end;

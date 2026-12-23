@@ -5,6 +5,9 @@
   1. Put ONLY the installer (Stealth-...-windows-setup.exe) in a folder of its own.
   2. Change HostFolder below to that folder's full path.
   3. Double-click this file.
+
+  If Stealth doesn't open, read install.log on the Sandbox's desktop. The installer refuses to
+  run as administrator; whether the Sandbox counts as that has not been tried.
 -->
 <Configuration>
   <Networking>Enable</Networking>
@@ -16,6 +19,6 @@
     </MappedFolder>
   </MappedFolders>
   <LogonCommand>
-    <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-ChildItem C:\Users\WDAGUtilityAccount\Desktop\StealthTest\Stealth-*-windows-setup.exe | Select-Object -First 1; Start-Process $s.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait; Start-Process \"$env:LOCALAPPDATA\Programs\Stealth\Stealth.exe\""</Command>
+    <Command>powershell -NoProfile -ExecutionPolicy Bypass -Command "$s = Get-ChildItem C:\Users\WDAGUtilityAccount\Desktop\StealthTest\Stealth-*-windows-setup.exe | Select-Object -First 1; Start-Process $s.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG=C:\Users\WDAGUtilityAccount\Desktop\install.log' -Wait; Start-Process \"$env:LOCALAPPDATA\Programs\Stealth\Stealth.exe\""</Command>
   </LogonCommand>
 </Configuration>
