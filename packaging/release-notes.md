@@ -1,15 +1,15 @@
-Windows: download Stealth-0.4.0-windows-setup.exe. See [Installing Stealth](https://github.com/Anish25012/stealth/blob/main/docs/installing.md). The Linux build is untested.
+Windows: download Stealth-0.4.1-windows-setup.exe. See [Installing Stealth](https://github.com/Anish25012/stealth/blob/main/docs/installing.md). The Linux build is untested.
 
-**What's new in 0.4.0**
+**What's new in 0.4.1**
 
-- **A new look.** Stealth is dark navy by default, with a blue and white light theme. Switch between light, dark and your computer's setting at the top of any page or in **Settings**; your choice is kept when Stealth restarts.
-- **A dashboard that shows progress.** A chart of your requests over time comes first, then how many were sent, are in progress, were deleted or held nothing, then what needs you and what happened lately.
-- **Requests and Data brokers.** Requests lists every letter with its reference, last update and status, with filters, search and sorting. Data brokers shows each company, how risky that kind of company is, and how it has answered you so far.
-- **Clearer company pages.** Each company has a summary, the steps its request has been through, and its history in plain English, newest first.
-- **Exposure and Reports.** Exposure explains your score and how it's worked out, and says so when it isn't complete yet. Reports shows your requests month by month.
-- **Honest numbers.** Every figure and chart comes from your own history. "Deleted" and "Held nothing" are counted apart, and a company that answered in time but refused is shown as refusing.
-- **Nothing else changes.** Letters, sending rules, Autopilot, encryption and updates work as before, and your data stays where it is.
-- **Updating.** If you have 0.3.5 on Windows, Stealth offers this version by itself: choose **Install now** when it asks.
+This is a safety fix for changing your recovery code. **If you need to change your recovery code, update to 0.4.1 first.**
+
+- **A change of recovery code that stops half-way no longer loses anything.** In 0.3.3 to 0.4.0, if Stealth stopped part-way through `stealth recovery rotate` (a crash, a full disk, the computer turning off), the code you held could stop working without any warning, and later backups could be sealed with a key that no code gives back. Now the change either finishes or is put back as it was, and the code you hold keeps working until the new one is on your screen.
+- **A half-finished change left by an earlier version is put right.** If that has already happened to you, open Stealth once after updating. Where the old key can still be found, your information goes back under it and the code you wrote down works again. Either way your information still opens on this computer, and changing the code again gives you one that works.
+- **The new code is always shown.** Once the change is done you are always given the new code, even if the computer's password store reports a problem at that moment.
+- **The app waits its turn.** While a recovery code is being changed in another window, the app leaves that profile alone and says it is in use, where before it could undo the change half-way.
+- **Who this affects.** The recovery code is changed from the command line (`stealth recovery rotate`), which the Windows installer doesn't include. If you have only used the installed app and never changed your code, nothing was at risk, and nothing else changes in this version.
+- **Updating.** If you have 0.3.5 or 0.4.0 on Windows, Stealth offers this version by itself: choose **Install now** when it asks.
 
 **Windows may show a "Windows protected your PC" warning,** because the installer isn't code-signed yet. To continue, choose **More info**, then **Run anyway**.
 
