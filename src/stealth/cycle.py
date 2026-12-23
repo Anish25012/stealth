@@ -141,6 +141,8 @@ def _send_complaints(
         except MailSendError:
             report.complaints_held += 1
             continue
+        except engine.ComplaintNotDueError:
+            continue  # it changed since the list was made (sent or settled elsewhere): move on
         report.complaints.append(case.broker_name)
         if on_autopilot:
             reason = "they refused" if grievance == engine.REFUSED else "no reply by the deadline"

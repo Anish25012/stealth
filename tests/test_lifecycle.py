@@ -337,6 +337,39 @@ def test_a_complaint_is_never_sent_twice(world):
     assert world.case().status is Status.COMPLAINT_SENT
 
 
+def test_a_complaint_after_a_refusal_never_says_they_did_not_reply(world):
+    """The grievance follows the case as it stands, not what the caller last saw."""
+    world.cycle()
+    before = world.case()  # still waiting for an answer
+    engine.confirm(world.profile, "acme", "refused")
+    engine.send_complaint(world.profile, before, world.transport, grievance=engine.NO_REPLY)
+    assert "refused" in world.bodies_to("privacy@acme.example")[-1]
+
+
+def test_the_daily_check_carries_on_past_a_complaint_already_sent(profile, monkeypatch):
+    """Two companies are overdue; the first one's complaint went from elsewhere after the list
+    was made. The check moves on to the second instead of stopping."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = World(profile, smtp, imap, registry(email_broker("one"), email_broker("two")))
+        w.cycle()
+        go_to(date(2026, 2, 16))
+        profile.save_settings(auto_complaints=True)
+        real = engine.send_complaint
+        calls = []
+
+        def gone_already(profile, case, transport, **kwargs):
+            calls.append(case.broker_name)
+            if len(calls) == 1:
+                raise engine.ComplaintNotDueError("A formal complaint has already been sent.")
+            return real(profile, case, transport, **kwargs)
+
+        monkeypatch.setattr(engine, "send_complaint", gone_already)
+        report = w.cycle()
+        assert len(calls) == 2 and report.complaints == calls[1:]
+        assert report.complaints_held == 0
+
+
 def test_a_complaint_goes_only_to_a_case_that_can_take_one(world):
     """A settled company is never sent a complaint, however stale the request."""
     world.cycle()

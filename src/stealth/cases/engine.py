@@ -571,6 +571,10 @@ NO_REPLY = "The time limit has passed and I have not received a substantive resp
 REFUSED = "You have refused my request, and I do not accept your reasons for doing so."
 
 
+class ComplaintNotDueError(ProfileError):
+    """The case, as it stands now, can't take a complaint: one has gone, or it's settled."""
+
+
 def send_complaint(
     profile: Profile,
     case: Case,
@@ -586,8 +590,10 @@ def send_complaint(
     again. Nothing is sent unless the case, as it stands now, can take a complaint.
     """
     case = find_case(profile.conn, case.broker_id)
+    if case.status is Status.REFUSED:
+        grievance = REFUSED  # never "you didn't reply" to a company that did, and refused
     if case.status is Status.COMPLAINT_SENT:
-        raise ProfileError(
+        raise ComplaintNotDueError(
             f"A formal complaint has already been sent to {case.broker_name}.",
             hint="Nothing more was sent. They have until the date on the company's page to answer.",
         )
@@ -598,7 +604,7 @@ def send_complaint(
             hint="Use the contact details on the company's own privacy page.",
         )
     if Status.COMPLAINT_SENT not in TRANSITIONS[case.status]:
-        raise ProfileError(
+        raise ComplaintNotDueError(
             f"{case.broker_name} isn't waiting on a complaint: nothing was sent.",
             hint="Open the company's page to see where it stands now.",
         )
