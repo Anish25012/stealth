@@ -242,7 +242,7 @@ def test_recover_never_swaps_a_key_that_works_for_one_that_does_not(ready):
     assert result.exit_code == 1
     assert "Restored" not in result.output
     assert "already opens on this computer" in result.output
-    assert "stealth recovery rotate" in result.output
+    assert f"stealth recovery rotate --profile-id {profile_id}" in " ".join(result.output.split())
     assert keys.load_db_key(secrets, profile_id) == new_key
     assert run("status", "--profile-id", profile_id).exit_code == 0
 

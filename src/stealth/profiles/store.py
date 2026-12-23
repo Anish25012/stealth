@@ -328,6 +328,14 @@ def _recovery_lock(folder: Path) -> Iterator[bool]:
         yield True  # closing the file lets go of it
 
 
+def _is_key(held: str | None) -> bool:
+    """Whether what the password store holds could be a database key at all."""
+    try:
+        return held is not None and len(bytes.fromhex(held)) == 32
+    except ValueError:
+        return False
+
+
 class ProfileStore:
     """Creates, opens and deletes profiles under the app-data folder."""
 
@@ -658,34 +666,42 @@ class ProfileStore:
                 raise ProfileError(CHANGING, hint=WAIT)
             held = self.secrets.get(keys.key_name(profile_id))
             database = folder / "stealth.db"
-            if held is not None and held != key.hex() and not _opens(database, key):
-                # One case is let through: the earlier version stopped after saving its new
-                # key and its spare copy is still there. The code's key then starts the way
-                # back (`_undo`): the database returns to it the next time it is opened.
+            # Opening a database that is missing or empty makes a new one under whatever key
+            # is tried, so it would prove any key right.
+            there = database.exists() and database.stat().st_size > 0
+            if _is_key(held) and held != key.hex() and not (there and _opens(database, key)):
                 spare = self.secrets.get(keys.pending_key_name(profile_id))
-                on_its_way_back = spare == held and (folder / "key.wrapped.new").exists()
+                waiting = (folder / "key.wrapped.new").exists()
+                on_its_way_back = there and spare == held and waiting
                 if not on_its_way_back:
-                    self._keep_the_key_that_is_there(database, held)
+                    self._keep_the_key_that_is_there(database, str(held), there, profile_id)
             keys.save_db_key(self.secrets, profile_id, key)
 
     @staticmethod
-    def _keep_the_key_that_is_there(database: Path, held: str) -> None:
-        try:
-            works = _opens(database, bytes.fromhex(held))
-        except ValueError:
-            works = False  # not a key at all
-        if works:
+    def _keep_the_key_that_is_there(
+        database: Path, held: str, there: bool, profile_id: str
+    ) -> None:
+        if not there:
+            raise ProfileError(
+                "This profile's information isn't in its folder, so that recovery code can't "
+                "be checked against it. Nothing was changed.",
+                hint=f"Put the profile's stealth.db file back in {database.parent}, then try "
+                "again.",
+            )
+        if _opens(database, bytes.fromhex(held)):
             raise ProfileError(
                 "This profile already opens on this computer, and that recovery code belongs "
                 "to an earlier key, which no longer opens it. Nothing was changed.",
                 hint="It still opens here, but that code couldn't recover it if this computer's "
-                "password store were lost. Run `stealth recovery rotate` to make a new code that "
-                "can.",
+                f"password store were lost. Run `stealth recovery rotate --profile-id "
+                f"{profile_id}` to make a new code that can.",
             )
         raise ProfileError(
             "Stealth couldn't check that recovery code against this profile's information "
             "just now. Nothing was changed.",
-            hint="Close anything else that's using Stealth, then try again.",
+            hint="Close anything else that's using Stealth, then try again. If this keeps "
+            "happening, neither that code nor the key on this computer opens this profile's "
+            "information.",
         )
 
     def _extra_mailbox_secrets(self, profile_id: str, folder: Path) -> list[str]:

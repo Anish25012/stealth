@@ -595,6 +595,89 @@ def test_a_code_that_cannot_be_checked_replaces_no_key(google_profile, store, mo
     assert keys.load_db_key(store.secrets, profile.id) == new_key
 
 
+@pytest.mark.parametrize("gone", ["moved away", "empty"])
+@pytest.mark.parametrize("spare", ["no spare key", "a spare key and a waiting recovery file"])
+def test_a_missing_database_proves_no_key_right(google_profile, store, gone, spare, tmp_path):
+    """Opening a database that isn't there makes a new, empty one under whatever key is tried,
+    so "it opens" says nothing. The file is away for a while (moved, held by an antivirus, not
+    copied back yet): the only key that opens the real one must not be thrown away meanwhile."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    if spare == "no spare key":
+        new_key = _only_the_new_key_is_left(store, profile)
+    else:
+        new_key = _left_by_0_4_0(store, profile, "after the new key was saved")
+    database, kept = profile.folder / "stealth.db", tmp_path / "kept.db"
+    database.replace(kept)
+    if gone == "empty":
+        database.touch()
+
+    with pytest.raises(ProfileError) as refused:
+        store.restore_key(profile.id, code)
+    assert "isn't in its folder" in refused.value.message
+    assert "Nothing was changed" in refused.value.message
+    assert "stealth.db" in refused.value.hint
+    assert keys.load_db_key(store.secrets, profile.id) == new_key
+    assert database.exists() == (gone == "empty")
+    assert not database.exists() or database.stat().st_size == 0  # no new database was made
+
+    kept.replace(database)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_the_way_to_a_new_code_names_the_profile(google_profile, store):
+    """`stealth recovery rotate` alone acts on the profile in use, which may be another one:
+    it would change a healthy profile's code and leave this one as it was."""
+    from stealth.core.errors import ProfileError
+
+    profile, code = google_profile
+    profile.conn.close()
+    _only_the_new_key_is_left(store, profile)
+    with pytest.raises(ProfileError) as refused:
+        store.restore_key(profile.id, code)
+    assert f"stealth recovery rotate --profile-id {profile.id}`" in refused.value.hint
+
+
+def test_something_that_is_no_key_at_all_is_replaced(google_profile, store):
+    """The password store holds rubbish under the key's name. It opens nothing, so there is
+    nothing to keep: the code's key goes in, and the spare key leads back from there."""
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    _left_by_0_4_0(store, profile, "after the new key was saved")
+    store.secrets.set(keys.key_name(profile.id), "not a key")
+
+    store.restore_key(profile.id, code)
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    for _ in range(2):
+        with store.open(profile.id) as reopened:
+            assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_two_keys_that_both_fail_are_said_to_fail(google_profile, store):
+    """Neither the key on this computer nor the code's key opens the database, and nothing is
+    holding it: "try again" alone would never help, so the message says what it may mean."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    _only_the_new_key_is_left(store, profile)
+    wrong = keys.new_db_key()
+    store.secrets.set(keys.key_name(profile.id), wrong.hex())
+    with pytest.raises(ProfileError) as refused:
+        store.restore_key(profile.id, code)
+    assert "couldn't check" in refused.value.message
+    assert "neither that code nor the key on this computer opens" in refused.value.hint
+    assert keys.load_db_key(store.secrets, profile.id) == wrong
+
+
 def test_the_code_that_matches_is_always_taken(google_profile, store):
     """Nothing is wrong, and the person runs `stealth recover` anyway: no harm, no refusal."""
     from stealth.profiles import keys
