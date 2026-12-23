@@ -7,6 +7,7 @@ opaque ids, so nothing personal is readable without a key.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import uuid
@@ -19,7 +20,7 @@ from typing import Any
 import sqlcipher3
 
 from stealth.core import clock, paths
-from stealth.core.errors import DatabaseKeyError, ProfileError
+from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
 from stealth.core.secrets import SecretStore
 from stealth.db import events
@@ -185,6 +186,11 @@ class Profile:
     def mail_secret_name(self) -> str:
         return f"mail-password:{self.id}"
 
+    def mailbox_secret_name(self, address: str) -> str:
+        """Where an extra mailbox's password is kept. The address itself isn't in the name."""
+        digest = hashlib.sha256(address.lower().encode()).hexdigest()
+        return f"{self.mail_secret_name}:{digest}"
+
 
 class ProfileStore:
     """Creates, opens and deletes profiles under the app-data folder."""
@@ -335,11 +341,25 @@ class ProfileStore:
         key = keys.unwrap_key(code, self.root / profile_id / "key.wrapped")
         keys.save_db_key(self.secrets, profile_id, key)
 
+    def _extra_mailbox_secrets(self, profile_id: str) -> list[str]:
+        """Where the passwords of this profile's extra mailboxes are kept. They're named after
+        each address, which only the database knows. A profile that can't be opened (its key is
+        lost) gives none: deleting it still goes ahead."""
+        try:
+            with self.open(profile_id) as profile:
+                rows = profile.conn.execute("SELECT address FROM extra_mailbox").fetchall()
+                return [profile.mailbox_secret_name(row["address"]) for row in rows]
+        except (StealthError, sqlcipher3.Error):
+            return []
+
     def delete(self, profile_id: str) -> None:
         """Permanently remove a profile, its evidence and its keys."""
         if profile_id not in self.list_ids():
             raise ProfileError(f"No profile with id {profile_id}.")
+        extra = self._extra_mailbox_secrets(profile_id)  # read before the database goes
         shutil.rmtree(self.root / profile_id)
+        for name in extra:
+            self.secrets.delete(name)
         self.secrets.delete(keys.key_name(profile_id))
         self.secrets.delete(keys.pending_key_name(profile_id))
         self.secrets.delete(f"mail-password:{profile_id}")

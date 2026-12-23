@@ -196,3 +196,24 @@ def test_only_sent_from_never_reads_as_nothing_held(profile, case):
     process_inbox(profile, inbox(reply(case)), BROKERS)
     reread.reread(profile, live=True)
     assert get_case(profile.conn, case.id).status == Status.REPLIED
+
+
+def test_deleting_a_profile_leaves_no_mailbox_password_behind(store, profile, account, case):
+    """ "Permanently remove a profile, its evidence and its keys" includes the app passwords of
+    the extra mailboxes, which live in the computer's password store."""
+    senders.connect(profile, account, "app-password")
+    assert profile.secrets.get(senders.secret_name(profile, ADDRESS)) == "app-password"
+    profile.conn.close()
+    store.delete(profile.id)
+    left = [name for name in store.secrets._values if profile.id in name]
+    assert left == []
+
+
+def test_a_profile_that_cannot_be_opened_can_still_be_deleted(store, profile):
+    from stealth.profiles import keys
+
+    profile.conn.close()
+    store.secrets.set(keys.key_name(profile.id), "00" * 32)  # the wrong key: it won't open
+    store.delete(profile.id)
+    assert not (store.root / profile.id).exists()
+    assert profile.id not in store.list_ids()

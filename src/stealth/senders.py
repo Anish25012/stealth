@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from email.message import EmailMessage
@@ -23,8 +22,7 @@ from stealth.profiles.store import Profile
 
 
 def secret_name(profile: Profile, address: str) -> str:
-    digest = hashlib.sha256(address.lower().encode()).hexdigest()
-    return f"{profile.mail_secret_name}:{digest}"
+    return profile.mailbox_secret_name(address)
 
 
 def open_mail(profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]:
