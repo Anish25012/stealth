@@ -200,44 +200,60 @@ ABOUT_THE_DATA = re.compile(
 # What the company has, said without any of those words: "we do not have anything else about
 # you", "that is all we had", "you were only on that list", "the rest is gone". Whether that
 # means the rest is gone, never existed or is being kept is not for a list of wordings to say,
-# so the person reads it. Each rule is a way of speaking of what is held; none is a bare word,
-# because the same words fill everyday footers ("if you need anything else", "nothing more you
-# need to do", "yours sincerely"), and those replies are still chased.
+# so the person reads it.
+#
+# Every rule needs the company speaking of what it has or where the person is. None is a bare
+# word, and two wider tries were taken back: "nothing", "anything", "yours", "the rest", "gone"
+# and "only" fill everyday replies ("if you need anything else", "nothing more you need to do",
+# "yours sincerely", "enjoy the rest of your day", "it hasn't gone to spam", "we have only
+# just unsubscribed you"), and those are still chased. So this misses some statements. It is
+# for the commonest ones.
 #
 # "Nothing" or "anything" that is only about what is left to do or to say.
 _TO_DO = (
-    r"(?!\s+(else\s+|more\s+|further\s+)?(for\s+you\s+)?("
+    r"(?!\s+(else\s+|more\s+|further\s+|left\s+)?(for\s+you\s+)?("
     r"(that\s+)?(you|we)\s+(need|have\s+to|must|should|can|could)\b|"
-    r"to\s+(do|add|say|report|worry)\b|"
+    r"to\s+(do|add|say|report|worry|be\s+done)\b|needs?\s+(to\s+be|doing)\b|"
     r"((is|was|will\s+be)\s+)?(needed|required|necessary)\b))"
 )
 # "No further questions", as in "if we have any further questions we will be in touch".
 _QUESTIONS = (
-    r"(?!\s+(other\s+|more\s+|further\s+|additional\s+)?"
-    r"(questions?|queries|concerns?|enquir\w+|inquir\w+|issues?|problems?|comments?|doubts?)\b)"
+    r"(?!\s+(questions?|queries|concerns?|enquir\w+|inquir\w+|issues?|problems?|comments?|"
+    r"doubts?|trouble|difficult\w+|action|steps?|news|updates?\s+(for|to)\b))"
 )
+_HAVE = r"(have|had|hold|held|got|keep|kept|store[sd]?)"
 WHAT_THEY_HAVE = re.compile(
-    # "We have", "we don't have", "we never had", "we've got", "we still hold", and what
-    # follows is a thing or an amount, so "have" isn't the "have" of "we have unsubscribed you".
-    r"\b(we|i)('ve|'d)?(\s+[\w']+){0,3}?\s+(have|had|hold|held|got|keep|kept|store[sd]?)\s+("
-    rf"(nothing|anything){_TO_DO}|(no|any){_QUESTIONS}|"
-    r"none|all|only|just|everything|your|you|some|more|other|one|it|that|those|these|them)\b|"
-    # "There is nothing left", "nothing else is stored", "not on anything else".
-    rf"\bnothing\b{_TO_DO}|"
+    # "We have nothing else", "we don't have anything", "we hold no other...", "I've got none".
+    rf"\b(we|i)('ve|'d)?(\s+[\w']+){{0,3}}?\s+{_HAVE}\s+("
+    rf"(nothing|anything){_TO_DO}|(no|any)\s+(other|more|further){_QUESTIONS}|none)\b|"
+    # "We still have your orders", "we never had more than that", "we only ever held one".
+    r"\b(we|i)\s+(do\s+)?still\s+(have|hold|keep|store)\b|"
+    r"\b(we|i)('ve)?\s+(have\s+)?never\s+(had|held|kept|stored)\b|"
+    r"\b(we|i)('ve)?\s+(have\s+|had\s+)?only\s+(ever\s+)?(had|have|held|hold|got|kept|stored)\b|"
+    # "There is nothing left", "there isn't anything else", "nothing else is stored".
+    rf"\bthere('s|\s+(is|are|was|were))\s+(nothing|no\s+more)\b{_TO_DO}|"
     rf"\bthere('s\s+not|\s+(is|are|was|were)(\s+not|n't))\s+anything\b{_TO_DO}|"
-    rf"\bthere('s|\s+(is|are|was|were))\s+(none|no\s+more)\b{_TO_DO}|"
-    r"\b(not|n't|no\s+longer)\s+(on|in|part\s+of|listed\s+(on|in))\s+anything\b|"
-    # "That is all", "that's it", "all we had", "the only thing", "only on that list".
-    r"\b(that|this|it)('s|\s+(is|was))\s+(all|everything|it|the\s+only)\b|"
-    r"\b(all|everything)\s+(that\s+)?(we|i)('ve)?\s+(ever\s+)?(have|had|hold|held|got)\b|"
-    r"\bthe\s+only\s+(place|thing|record|list|one|item|entry|detail|trace)\b|"
-    r"\bonly\s+(ever\s+)?(on|in|had|have|held|hold|got)\b|"
+    r"\bnothing\s+(else\s+|more\s+|further\s+)?(is|are|was|were)\s+"
+    r"(stored|held|kept|left|here|recorded|remaining|on\s+file)\b|"
+    r"\b(not|n't|no\s+longer)\s+(on|in|part\s+of|listed\s+(on|in))\s+(anything|any\s+other)\b|"
+    r"\b(not|n't)\s+aware\s+of\s+(anything|any)\b|\banything\s+(else\s+)?under\s+your\b|"
+    # "That is all we had", "everything we hold", "the only thing we had", "only on that list".
+    rf"\b(all|everything)\s+(that\s+)?(we|i)('ve)?\s+(ever\s+)?{_HAVE}\b(?!\s+(to|done|been)\b)|"
+    r"\bthe\s+only\s+(place|thing|record|list|item|entry|detail|trace)\s+(that\s+|where\s+)?"
+    r"(we|i)\b|"
+    r"\byou\s+(were|are|have\s+been|had\s+been)\s+only\s+(ever\s+)?(on|in)\b|"
+    r"\bthat('s|\s+is)\s+it\s+from\s+(our|my)\s+(side|end)\b|"
     # "The rest is gone", "nowhere else", "no trace of you", "never been a customer".
-    r"\bthe\s+rest\b|\bgone\b|\b(anywhere|nowhere|elsewhere)\b|\bno\s+(trace|sign)\b|"
-    r"\bnever\s+been\b|\bnot\s+(a|an|one\s+of\s+our)\s+(customers?|clients?|members?|users?)\b|"
-    r"\b(stays?|remains?)\s+(with|on|in|here|there|open|active|stored)\b|"
-    # "Anything about you", "what we have on you", "linked to you", "of yours".
-    r"\b(anything|something|everything|things?|more|else|much|all|what|whatever|one)\s+"
+    r"\bthe\s+rest\s+(is|are|has|have|was|were|will|stays?|remains?)\b|"
+    r"\b(is|are|has|have|all)\s+(all\s+|now\s+|also\s+)?gone\b(?!\s+to\b)|"
+    r"\b(anywhere|nowhere)\s+else\b|\bnowhere\b|\belsewhere\b|\bno\s+trace\b|"
+    r"\bnever\s+been\s+(a|an|one\s+of\s+our)\s+(customers?|clients?|members?|users?|subscribers?)\b|"
+    r"\bnot\s+(a|an|one\s+of\s+our)\s+(customers?|clients?|members?|users?)\b|"
+    # "Stays with us", "is still here", "is still active".
+    r"\b(stays?|remains?)\s+(with\s+us|on\s+(our|file)|in\s+our|stored|held)\b|"
+    r"\b(is|are)\s+still\s+(here|there|with\s+us|on\s+(our|file)|held|stored|active|open)\b|"
+    # "Anything about you", "what we have on you", "linked to you", "that is yours".
+    r"\b(anything|nothing|everything|else|all|things?|what|whatever)\s+"
     r"(about|on|regarding|concerning)\s+you\b|"
     r"\b(relating|related|belonging|linked|connected|associated|attached)\s+(to|with)\s+you\b|"
     r"\b(of|is|are|was|were)\s+yours\b"
