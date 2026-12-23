@@ -1041,6 +1041,11 @@ SAYS_MORE_THAN_MARKETING = [
     _LIST + "Anything else will be wiped in due course.",
     _LIST + "We still hold your order history.",
     _LIST + "Your account remains open.",
+    # Where the data is kept, named inside the marketing sentence itself.
+    "We have removed you from our database and mailing list.",
+    "We have removed you from our systems and marketing lists.",
+    _LIST + "We have nothing further on file.",
+    _LIST + "You no longer exist in our CRM.",
     "You have been unsubscribed from our marketing emails. Your personal data is now removed "
     "from our systems." + _KEPT,
 ]
