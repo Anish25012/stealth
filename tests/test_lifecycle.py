@@ -607,6 +607,38 @@ def test_a_refusal_after_the_complaint_can_be_recorded_from_any_state(complained
     assert len(formal_complaints(world)) == 1
 
 
+def _draft(world):
+    return " ".join(engine.draft_ico_complaint(world.profile, "acme").read_text("utf-8").split())
+
+
+def test_the_regulator_draft_can_be_written_when_id_was_asked_for_after_the_complaint(complained):
+    """Asking for ID stops the clock, so the case has no deadline; a refusal then makes it
+    ready for the regulator. Writing the draft used to stop with an error."""
+    world = complained
+    engine.confirm(world.profile, "acme", "id_requested")
+    assert engine.confirm(world.profile, "acme", "refused").status is Status.ICO_READY
+    assert world.case().deadline_on is None
+    draft = _draft(world)
+    assert "The response was due by" not in draft
+    assert "asked me to prove who I am" in draft and "refused my request" in draft
+    assert "On 16 February 2026 I made a formal complaint" in draft
+    assert "None" not in draft
+
+
+def test_the_regulator_draft_can_be_written_when_id_was_asked_for_and_then_refused(world):
+    """The same before any complaint: asked for ID, refused, complained to, refused again."""
+    world.cycle()
+    engine.confirm(world.profile, "acme", "id_requested")
+    engine.confirm(world.profile, "acme", "refused")
+    engine.send_complaint(world.profile, world.case(), world.transport, grievance=engine.REFUSED)
+    assert engine.confirm(world.profile, "acme", "refused").status is Status.ICO_READY
+    assert world.case().deadline_on is None
+    draft = _draft(world)
+    assert "The response was due by" not in draft
+    assert "asked me to prove who I am" in draft and "refused my request" in draft
+    assert "None" not in draft
+
+
 def test_a_settled_case_is_told_plainly_that_it_takes_no_complaint(complained):
     world = complained
     engine.confirm(world.profile, "acme", "removed")

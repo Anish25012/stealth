@@ -679,7 +679,7 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
             hint=f"{jurisdiction.regulator_short[0].upper()}{jurisdiction.regulator_short[1:]} "
             "expects a company to have had the chance to answer a complaint first.",
         )
-    assert case.last_request_on and case.deadline_on
+    assert case.last_request_on
     person, account = profile.person(), _account(profile)
     request_date = format_date(case.last_request_on)
     complaint_date = format_date(case.complaint_on) if case.complaint_on else "(not sent)"
@@ -692,10 +692,14 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
         broker_domain=case.broker_domain,
         ref=case.ref,
         request_date=request_date,
-        deadline=format_date(case.deadline_on),
+        # No date while the clock is stopped: the company asked for proof of identity and
+        # no new deadline has been set since. The letter then leaves the sentence out.
+        deadline=format_date(case.deadline_on) if case.deadline_on else "",
         complaint_date=complaint_date,
         outcome=(
-            "The organisation refused my request."
+            _no_deadline(profile, case)
+            if case.deadline_on is None
+            else "The organisation refused my request."
             if _was_refused(profile, case)
             # Given more time after the complaint (an extension, or details it asked for),
             # and late again: the date above is the later one, so say how that can be.
@@ -717,6 +721,25 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
     path.write_text(f"{letter.subject}\n\n{letter.body}", encoding="utf-8")
     events.append(profile.conn, "ico_complaint_drafted", case_id=case.id)
     return path
+
+
+def _no_deadline(profile: Profile, case: Case) -> str:
+    """What happened, for a case with no deadline: only asking for ID takes one away."""
+    asked = any(
+        e["type"] == "status_changed" and e["payload"].get("after") == Status.ID_REQUESTED.value
+        for e in events.for_case(profile.conn, case.id)
+    )
+    refused = _was_refused(profile, case)
+    if asked and refused:
+        return "The organisation asked me to prove who I am, and then refused my request."
+    if refused:
+        return "The organisation refused my request."
+    if asked:
+        return (
+            "The organisation asked me to prove who I am. I have not received a substantive "
+            "response."
+        )
+    return "I have not received a substantive response."
 
 
 def _more_time_after_complaint(profile: Profile, case: Case) -> bool:
