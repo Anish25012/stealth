@@ -620,7 +620,7 @@ def test_the_regulator_draft_can_be_written_when_id_was_asked_for_after_the_comp
     assert world.case().deadline_on is None
     draft = _draft(world)
     assert "The response was due by" not in draft
-    assert "asked me to prove who I am" in draft and "refused my request" in draft
+    assert "asked me for ID or more details, and then refused my request." in draft
     assert "On 16 February 2026 I made a formal complaint" in draft
     assert "None" not in draft
 
@@ -635,7 +635,7 @@ def test_the_regulator_draft_can_be_written_when_id_was_asked_for_and_then_refus
     assert world.case().deadline_on is None
     draft = _draft(world)
     assert "The response was due by" not in draft
-    assert "asked me to prove who I am" in draft and "refused my request" in draft
+    assert "asked me for ID or more details, and then refused my request." in draft
     assert "None" not in draft
 
 

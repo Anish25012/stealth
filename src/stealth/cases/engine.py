@@ -692,7 +692,7 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
         broker_domain=case.broker_domain,
         ref=case.ref,
         request_date=request_date,
-        # No date while the clock is stopped: the company asked for proof of identity and
+        # No date while the clock is stopped: the company asked for ID or more details and
         # no new deadline has been set since. The letter then leaves the sentence out.
         deadline=format_date(case.deadline_on) if case.deadline_on else "",
         complaint_date=complaint_date,
@@ -731,12 +731,12 @@ def _no_deadline(profile: Profile, case: Case) -> str:
     )
     refused = _was_refused(profile, case)
     if asked and refused:
-        return "The organisation asked me to prove who I am, and then refused my request."
+        return "The organisation asked me for ID or more details, and then refused my request."
     if refused:
         return "The organisation refused my request."
     if asked:
         return (
-            "The organisation asked me to prove who I am. I have not received a substantive "
+            "The organisation asked me for ID or more details. I have not received a substantive "
             "response."
         )
     return "I have not received a substantive response."
