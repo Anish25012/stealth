@@ -1,5 +1,6 @@
 """Reading replies: real-world shapes of what companies send back, and what each one means."""
 
+import time
 from email.message import Message
 
 import pytest
@@ -1027,8 +1028,6 @@ STILL_NOTHING_TO_DO = [
     "Your request has been logged. We do not need anything further from you at this stage.",
     "We have received your request. Please note this mailbox is only monitored during office "
     "hours.",
-    "We acknowledge receipt of your request. If you do not receive a response within one month, "
-    "please let us know.",
     "We have received your request. We will only process your personal data for the purpose of "
     "responding to it.",
     "We acknowledge receipt of your request. Your details will not be processed for any other "
@@ -1104,16 +1103,10 @@ STILL_HIDES_SOMETHING = [
     "If you wish to contact us about a data protection matter, please email dpo@acme.example.",
 ]
 ONLY_A_FOOTER = [
-    "For more information, please contact us at help@acme.example.",
     "If you have questions, please contact us.",
     "Please contact us if you have any questions.",
-    "For any queries, please email help@acme.example.",
-    "If you do not hear from us within one month, please contact us.",
     "If you have received this message by mistake, please contact the sender.",
     "You must not copy or disclose this message.",
-    "Before we process your request we will check our records.",
-    "Our offices have been closed for the holiday.",
-    "To view your ticket, please log in at https://help.acme.example.",
     "Please note that our offices are closed on bank holidays.",
     "Please keep this email for your records.",
     "Please allow up to one month for a full response.",
@@ -1260,7 +1253,6 @@ def test_a_reply_that_closes_asks_or_redirects_is_shown_however_it_is_worded(tex
     [
         "If you have any questions about your request,\nplease contact us.",
         "Should you have any questions, please send us an email.",
-        "To follow your request, please sign in at https://help.acme.example.",
     ],
 )
 def test_a_courtesy_still_excuses_getting_in_touch_and_logging_in(text):
@@ -1529,31 +1521,94 @@ def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(
         "We will contact you if any further information is needed.",
         "Where further information is required, we will be in touch.",
         "We will keep your email in case further information is required.",
-        "Before we begin, we will check our records.",
-        "Before we process your request, we will review our systems.",
-        "Before we proceed with it we will search our records.",
         "There is nothing further you need to do.",
-        "Our offices have been closed over Christmas.",
-        "Our offices have been closed until 2 January.",
-        "Our offices have been closed from 24 December to 2 January.",
-        "Our office has been closed over Christmas and New Year.",
-        "The phone lines have been closed for the weekend.",
-        "Please note that our offices have been closed for the bank holiday.",
-        "To track your request, please log in at https://help.acme.example.",
-        "To check the status of your request, please call us on 0800 000 0000.",
-        "For more information, please email us at help@acme.example or visit our website.",
-        "If you do not hear from us within one month, please contact us again.",
-        "If you do not hear from us within one month, please email us.",
         "Please follow the link below to view our privacy notice.",
         "Please visit https://acme.example/help to see our opening hours.",
         "Please quote your reference number in any correspondence.",
-        "For more information, please visit https://acme.example.",
         "Please click here to read our privacy notice.",
     ],
 )
 def test_words_that_only_look_like_an_ask_are_still_filed(text):
     reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
     assert reading.needs_nothing, reading
+
+
+# These footers were filed without a word while narrower excuses stood: a reason to get in touch
+# first ("for more information, please..."), what the company will do itself ("before we process
+# your request we will check our records") and offices shut for a holiday. Five reviews each found
+# an ask, a refusal or a closure that one of those excuses let through, so the excuses are gone
+# and these harmless replies are shown. Showing one costs a look; filing an ask loses the case.
+NO_LONGER_EXCUSED = [
+    "For more information, please contact us at help@acme.example.",
+    "For any queries, please email help@acme.example.",
+    "If you do not hear from us within one month, please contact us.",
+    "Before we process your request we will check our records.",
+    "Our offices have been closed for the holiday.",
+    "To view your ticket, please log in at https://help.acme.example.",
+    "To follow your request, please sign in at https://help.acme.example.",
+    "Before we begin, we will check our records.",
+    "Before we process your request, we will review our systems.",
+    "Before we proceed with it we will search our records.",
+    "Our offices have been closed over Christmas.",
+    "Our offices have been closed until 2 January.",
+    "Our offices have been closed from 24 December to 2 January.",
+    "Our office has been closed over Christmas and New Year.",
+    "The phone lines have been closed for the weekend.",
+    "Please note that our offices have been closed for the bank holiday.",
+    "To track your request, please log in at https://help.acme.example.",
+    "To check the status of your request, please call us on 0800 000 0000.",
+    "For more information, please email us at help@acme.example or visit our website.",
+    "If you do not hear from us within one month, please contact us again.",
+    "If you do not hear from us within one month, please email us.",
+    "For more information, please visit https://acme.example.",
+    "If you do not receive a response within one month, please let us know.",
+]
+# What the last review of those excuses found: all of these were filed.
+HID_BEHIND_AN_EXCUSE = [
+    "To track your request, please email your date of birth to us and please log in.",
+    "For more information please email your date of birth, or please log in.",
+    "For any queries please call us once you have your ID ready, or please log in.",
+    "If you do not hear from us please contact dpo@acme.example again to restart, or please "
+    "log in.",
+    "To view your request please log in by 14-01-2027.",
+    "To view your request, please log in or sign.",
+    "For more information please email us your account.",
+    "For more information please email us your email and phone.",
+    "To view your request, please log in/verify.",
+    "Your request was unsuccessful; for more information please contact us.",
+    "We have kept your data; for further information please contact us.",
+    "Your identity is unconfirmed; for more information please contact us.",
+    "Before we process your completed form we will check our records.",
+    "Before we process your ID we will check our records.",
+    "Before we proceed with your fee we will check our records.",
+    "Before we begin we will check our requirements.",
+    "If you do not hear from us please contact dpo@acme.example.",
+    "To view your request, please reply.",
+    "To manage your request, please log in at https://acme.example/privacy/verify.",
+    "To view this request please contact dpo@acme.example.",
+    "Our offices have been closed for 300 days.",
+    "Our offices have been closed until 2030.",
+    "Our offices have been closed for 52 weeks.",
+    "Our offices have been closed for the new year and season.",
+]
+
+
+@pytest.mark.parametrize("text", NO_LONGER_EXCUSED + HID_BEHIND_AN_EXCUSE)
+def test_a_footer_is_excused_only_by_a_plain_courtesy(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert not reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize(
+    "again", ["by email ", "https://acme.example/a, ", "www.acme.example, ", "please log in, "]
+)
+def test_a_sentence_that_repeats_itself_is_read_at_once(again):
+    """One of the excuses took twice as long for each repeat: 10 seconds at 22 of them."""
+    text = RECEIVED + "For more information please contact us " + again * 60 + "today."
+    began = time.perf_counter()
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert time.perf_counter() - began < 2
+    assert not reading.needs_nothing, reading
 
 
 @pytest.mark.parametrize(
