@@ -1431,6 +1431,49 @@ AN_ASK_INSIDE_WORDS_THAT_ASK_FOR_NOTHING = [
     "There is nothing you need to do except send your account number.",
     "There is nothing you need to do but you must send your account number.",
 ]
+# "Nothing you have to do" says nothing about what came before it or comes after it, and
+# "we will" can go on to anything. (Only "nothing you need to do" is taken out of the way.)
+NOTHING_TO_DO_BESIDE_AN_ASK_OR_A_REFUSAL = [
+    "Provided you have replied with your date of birth, there is nothing more you have to do.",
+    "After you verify your email there is nothing else you have to do.",
+    "As soon as you confirm your address there is nothing further you have to do.",
+    "Until your identity is confirmed there is nothing you have to do.",
+    "Unless you still want us to go ahead, there is nothing you have to do.",
+    "Your request was unsuccessful and there is nothing you have to do.",
+    "We are keeping your data and there is nothing you have to do.",
+    "There is nothing you have to do and we shall retain your records.",
+    "There is nothing you have to do, we shall treat your request as withdrawn.",
+    "There is nothing you have to do; we will wait for your completed form.",
+    "There is nothing you have to do; we will charge a fee of ten pounds.",
+    "There is nothing you have to do.\nJust reply YES to go ahead.",
+]
+# A reason to get in touch excuses a bare "please contact us at...", and nothing after it.
+MORE_THAN_GETTING_IN_TOUCH = [
+    "To check your request please email your date of birth to dpo@acme.example.",
+    "If you do not hear from us please contact dpo@acme.example to restart your request.",
+    "To view your request please log in and approve it.",
+    "To view your request please log in within 14 days or it will lapse.",
+    "If you do not receive a link, please log in and make the request there.",
+    "To manage your preferences, please log in and choose delete my account.",
+    "To check this request came from you, please reply to this email.",
+    "For more information please log in; you must contact dpo@acme.example within 7 days.",
+    "Before we process your request we will check our records once you have sent us your "
+    "account number.",
+    "Before we process it we will check our records against the ID you send us.",
+    "Our offices have been closed since March 2026.",
+    "Our offices have been closed from today.",
+    "Our offices have been closed for the last year.",
+    # The reason has to run straight into the "please": more words can turn it into an ask.
+    "If you do not receive our form please contact dpo@acme.example.",
+    "To manage your preferences and delete your data, please log in.",
+    "To check the request is yours please call us.",
+    "To check your request is genuine please contact us.",
+    "To see this request through please call us on 0100 000000.",
+    "For further information needed to find you, please reply.",
+    "For more details of what we need from you please log in.",
+    "For further information we need from you, please log in.",
+    "For any enquiries about deletion please log in.",
+]
 # A reason to get in touch makes "please contact us" a footer. It doesn't make "you must" one,
 # and "to see your data" is the request itself, not a reason.
 A_REASON_FIRST_EXCUSES_NO_MUST = [
@@ -1461,6 +1504,8 @@ SHUT_FOR_MORE_THAN_A_HOLIDAY = [
     + ASKED_IN_OTHER_WORDS
     + AN_ASK_INSIDE_WORDS_THAT_ASK_FOR_NOTHING
     + A_REASON_FIRST_EXCUSES_NO_MUST
+    + NOTHING_TO_DO_BESIDE_AN_ASK_OR_A_REFUSAL
+    + MORE_THAN_GETTING_IN_TOUCH
     + SHUT_FOR_MORE_THAN_A_HOLIDAY,
 )
 def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(text):
@@ -1495,6 +1540,9 @@ def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(
         "The phone lines have been closed for the weekend.",
         "Please note that our offices have been closed for the bank holiday.",
         "To track your request, please log in at https://help.acme.example.",
+        "To check the status of your request, please call us on 0800 000 0000.",
+        "For more information, please email us at help@acme.example or visit our website.",
+        "If you do not hear from us within one month, please contact us again.",
         "If you do not hear from us within one month, please email us.",
         "Please follow the link below to view our privacy notice.",
         "Please visit https://acme.example/help to see our opening hours.",

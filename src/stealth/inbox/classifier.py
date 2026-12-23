@@ -654,10 +654,10 @@ _NO_MORE = (
 NOT_ASKED = re.compile(
     r"^(please\s+note\s+(that\s+)?)?before\s+we\s+(process|start|begin|proceed)"
     r"(\s+(with\s+)?(it|(your|this|the)\s+(\w+\s+)?\w+))?,?\s"
-    r"we\s+will\s+(check|review|search|examine)\s+our\b|"
+    r"we\s+will\s+(check|review|search|examine)\s+our\s+\w+\s*[.!]?\s*$|"
     r"\bif\s+you\s+need\s+to\s+(update|change|amend|add|withdraw|cancel|check|track|view|"
     r"follow\s+up|get\s+in\s+touch|contact)\b|"
-    rf"\bnothing\s+((further|more|else)\s+)?(that\s+)?you\s+(need|have)\s+to\s+do{_NO_MORE}"
+    rf"\bnothing\s+((further|more|else)\s+)?(that\s+)?you\s+need\s+to\s+do{_NO_MORE}"
     r"(?=\s*[.!]?\s*$|[;,:]?\s+(and\s+)?we\s+(will|shall)\b)"
 )
 # Getting in touch: an everyday footer when a courtesy is anywhere in the sentence ("please
@@ -689,14 +689,26 @@ COURTESY = re.compile(
 # a "you must". And what is looked at must be the request: "to see your data, please contact
 # dpo@..." is where the request has to go.
 COURTESY_FIRST = re.compile(
-    r"\bif\s+you\s+(do\s+not|don't)\s+(hear|receive)\b|"
+    r"(?:\bif\s+you\s+(do\s+not|don't)\s+(hear|receive)\s+(from\s+us|back|anything|"
+    r"an?\s+(reply|response|acknowledgement|confirmation))(\s+within\s+\w+(\s+\w+){0,3})?|"
     r"\bfor\s+(any|more|further|additional)\s+(information|details?|queries|questions|"
-    r"enquiries|inquiries|help|assistance)\b|"
+    r"enquiries|inquiries|help|assistance)|"
     r"\bto\s+(view|track|check|see|follow|manage)\s+(your|the|this)\s+"
     r"((status|progress)\s+of\s+(your|the|this)\s+)?"
-    r"(request|ticket|case|enquiry|inquiry|status|progress|preferences)\b"
+    r"(request|ticket|case|enquiry|inquiry|status|progress|preferences))"
+    # Straight into the "please": "for further information we need from you, please log in"
+    # is not a reason to get in touch, it is an ask.
+    r"(?=,?\s+(?:please|kindly)\b)"
 )
 YOU_MUST = re.compile(_YOU_MUST)
+# What may follow "please contact us" for such a reason to excuse it: who, where and how, to
+# the end of the sentence. Anything more ("...to restart your request", "...and approve it",
+# "...your date of birth") is an ask.
+_REST = re.compile(
+    r"\S*(\s+(?:us|our|the|your|to|at|on|in|by|via|or|and|again|website|site|account|team|office|"
+    r"phone|telephone|e-?mail|email|call|visit|contact|write|log|sign|[\w.+-]+@[\w.-]+|"
+    r"https?://\S+|www\.\S+|[+\d()-]+)[,.]?)*\s*[.!]?\s*$"
+)
 # "Requests", "such requests", "privacy requests by email": what a company won't deal with here,
 # as opposed to "we do not process your data for marketing".
 _REQUESTS = r"(\w+\s+){0,3}(requests?|enquir\w+|inquir\w+|e-?mails?|messages?|correspondence)\b"
@@ -787,16 +799,16 @@ WONT_DEAL = re.compile(
 # nothing but words for a time finish the sentence, so "closed for good" and "closed over
 # Christmas and will not process requests" are shown too.
 _WHEN = (
-    r"the|a|our|this|next|last|of|to|and|bank|public|national|christmas|xmas|new|year'?s?|easter|"
-    r"festive|holidays?|period|season|weekend|break|summer|winter|spring|autumn|days?|weeks?|"
+    r"the|a|our|this|next|of|to|and|bank|public|national|christmas|xmas|new\s+year'?s?|easter|"
+    r"festive|holidays?|period|season|weekend|break|days?|weeks?|"
     r"today|tomorrow|eve|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|"
     r"february|march|april|may|june|july|august|september|october|november|december|"
     r"\d{1,4}(?:st|nd|rd|th)?"
 )
 OFFICES_SHUT = re.compile(
     r"^(please\s+note\s+(that\s+)?)?(our|the)\s+(offices?|branch(es)?|(phone|telephone)\s+lines?)\s+"
-    r"(has|have|had)\s+been\s+closed\s+(for|until|over|during|from|since|on)\b"
-    rf"(\s+(?:{_WHEN})\b){{1,8}}\s*[.!]?\s*$"
+    r"(has|have|had)\s+been\s+closed\s+(for|until|over|during|on|from(?=.*\s(to|until)\s))\b"
+    rf"(\s+(?:{_WHEN}|until)\b){{1,8}}\s*[.!]?\s*$"
 )
 # Nobody reads that mailbox. Next to "please do not reply" it's an everyday footer; on its own
 # it may mean nobody will read the request.
@@ -1042,6 +1054,9 @@ def _hides_something(sentence: str) -> bool:
     if ASKS.search(NOT_ASKED.sub("", sentence)):
         return True
     courtesy, reason = COURTESY.search(sentence), COURTESY_FIRST.search(sentence)
+    asks = ASKS_AFTER_COURTESY.search(sentence) or ASKS_CONTACT.search(sentence)
+    if reason and asks and not _REST.match(sentence, asks.end()):
+        reason = None
     courtesies = [m.start() for m in (courtesy, reason) if m]
     asked = ASKS_AFTER_COURTESY.search(sentence)
     if asked:
