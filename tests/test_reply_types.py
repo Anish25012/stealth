@@ -192,6 +192,54 @@ def test_no_phone_number_goes_where_the_first_letter_had_none(profile):
         assert all("Phone:" not in body for body in world.bodies_to(COMPANY))
 
 
+def test_a_number_added_since_the_letter_is_never_given_to_them(world):
+    """Only the number the first letter gave goes again. One added to the profile afterwards
+    was never theirs to have."""
+    person = world.profile.person()
+    world.profile.save_person(replace(person, phones=[*person.phones, "07700 900999"]))
+    report = answer(world, PHONE)
+    assert report.followups == ["acme Ltd"]
+    letter = flat(world.bodies_to(COMPANY)[-1])
+    assert "Phone: +44 7700 900123" in letter
+    assert "900999" not in letter
+
+
+def test_thanks_for_the_number_is_not_a_request_for_it(world):
+    report = answer(
+        world,
+        "We have deleted your personal data. Thank you for providing your phone number with "
+        "the country code.",
+    )
+    assert world.case().status is Status.REMOVED
+    assert report.followups == []
+    assert len(world.bodies_to(COMPANY)) == 1  # the first letter, and nothing more
+
+
+def test_an_old_request_for_the_number_is_not_answered_again_next_time_round(world):
+    answer(world, PHONE)
+    assert len(world.bodies_to(COMPANY)) == 2  # the letter, and the number
+    go_to(world.case().next_action_on)
+    world.cycle()  # the repeat request goes
+    case = world.case()
+    assert case.status is Status.SENT and case.round == 2
+    letters = len(world.bodies_to(COMPANY))
+    assert world.cycle().followups == []  # they haven't asked again
+    assert len(world.bodies_to(COMPANY)) == letters
+
+
+def test_one_reply_asking_for_details_and_the_number_gets_one_answer(world):
+    report = answer(
+        world,
+        "Please provide more details about your request. Please send your phone number in "
+        "international format.",
+    )
+    assert report.followups == ["acme Ltd"]
+    letters = world.bodies_to(COMPANY)
+    assert len(letters) == 2 and "Phone: +44 7700 900123" in flat(letters[-1])
+    assert world.cycle().followups == []
+    assert len(world.bodies_to(COMPANY)) == 2
+
+
 # A bounced address ---------------------------------------------------------------------------
 
 

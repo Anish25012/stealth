@@ -33,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from stealth import autopilot
-from stealth.cases.engine import jurisdiction_of
+from stealth.cases.engine import details_for, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
@@ -81,13 +81,25 @@ def _already(profile: Profile, case: Case, kind: str) -> bool:
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
         if (
-            event["type"] == autopilot.EVENT
-            and payload.get("what") in ("response", "chase")
-            and payload.get("round") == case.round
-            and (payload.get("asked") != "phone") == (kind != "phone")
+            event["type"] != autopilot.EVENT
+            or payload.get("what") not in ("response", "chase")
+            or payload.get("round") != case.round
         ):
+            continue
+        if (payload.get("asked") != "phone") == (kind != "phone"):
             return True
+        if (
+            kind == "phone"
+            and payload.get("asked") == "info"
+            and _details_give_phone(profile, case)
+        ):
+            return True  # the details already sent this round gave the number
     return False
+
+
+def _details_give_phone(profile: Profile, case: Case) -> bool:
+    """Whether the "here are my details" answer to this company includes the phone number."""
+    return "phone" in details_for(profile, case) and bool(profile.person().phones)
 
 
 def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
@@ -114,6 +126,7 @@ def _phone(profile: Profile, case: Case, reading: Reading) -> bool:
         reading.phone_format
         and not reading.documents
         and case.status in (Status.REPLIED, Status.NO_DATA, Status.REMOVED, Status.SENT)
+        and responses.after_latest_request(profile, case, reading)  # not last round's question
         and responses.phone_allowed(profile, case)
     )
 
@@ -138,6 +151,7 @@ def due(profile: Profile) -> list[FollowUp]:
             found.append(FollowUp(case, kind, reading))
         if (
             _phone(profile, case, reading)
+            and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
             and responses.can_follow_up(profile, "phone")
             and not _already(profile, case, "phone")
         ):
