@@ -197,6 +197,29 @@ ABOUT_THE_DATA = re.compile(
     r"\b(keep|kept|hold|held|store[sd]?)\b|"
     r"\b(data|information|details|records?|profiles?|accounts?)\b"
 )
+# What they have, said without any of those words: "we do not have anything else about you",
+# "that is all we had", "nothing more on you". Whether that means the rest is gone, never
+# existed or is being kept is not for a list of wordings to say, so the person reads it.
+ABOUT_YOU = re.compile(
+    r"(about|on|regarding|concerning|relating\s+to|related\s+to|belonging\s+to|"
+    r"associated\s+with|linked\s+to|connected\s+(to|with)|for)\s+you\b(?!\s+to\b)|\byours\b|"
+    r"\ball\s+(that\s+|the\s+\w+\s+)?we\s+(have|had|hold|held|got|ever)\b"
+)
+ALL_OR_NOTHING = re.compile(
+    r"\b(nothing|anything|everything|none)\b|\b(no|any|all)\s+(other|else|more|further)\b"
+)
+# The same words in an everyday footer: "if you have any other questions", "nothing more you
+# need to do", "you will get no further emails", "is there anything else we can help with".
+EVERYDAY = re.compile(
+    r"\b(no|any)\s+(other|more|further)\s+(questions?|queries|concerns?|enquir\w+|inquir\w+|"
+    r"issues?|problems?|actions?|steps?|help|assistance|support|e-?mails?|messages?|marketing|"
+    r"newsletters?|communications?|correspondence|contact|offers?|promotions?|updates?)\b|"
+    r"\b(nothing|anything)\s+(else\s+|more\s+|further\s+)?(that\s+)?(you|we)\s+"
+    r"(need|have|can|could|may|might|should|must)\s+(to\s+)?(do|help|assist|support)\b|"
+    r"\b(nothing|anything|no\s+(other|more|further)\s+action)\b[^.]{0,30}"
+    r"\b(needed|required|necessary)\b|"
+    r"\bif\s+(you|there)\b[^.]{0,30}\banything\s+(else|more|further)\b(?!\s+(about|on)\s+you\b)"
+)
 # Where data is kept. Looked for in the list wording too: "removed you from our database and
 # mailing list" is more than a mailing list.
 WHERE_DATA_IS = re.compile(r"\b(databases?|systems?|crm|files?|servers?)\b")
@@ -1086,6 +1109,13 @@ def _list_only(sentence: str) -> bool:
     return not any(not _negated(sentence, m.start()) for m in ERASED.finditer(sentence))
 
 
+def _says_what_they_have(flat: str) -> bool:
+    """Outside the marketing sentence itself, the reply speaks of all, nothing or the rest of
+    what they have, or of anything "about you"."""
+    rest = MARKETING_LIST.sub(" ", flat)
+    return bool(ABOUT_YOU.search(rest) or ALL_OR_NOTHING.search(EVERYDAY.sub(" ", rest)))
+
+
 def _kept(sentence: str) -> bool:
     """The sentence says something is kept, and doesn't say that nothing is."""
     return any(
@@ -1223,7 +1253,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         # Nothing else in the reply is about the data, whatever it says: deleted in other
         # words, begun, refused, not yet, finished. All of that is for the person to read.
         and not ABOUT_THE_DATA.search(MARKETING_LIST.sub(" ", flat))
-        and not WHERE_DATA_IS.search(flat),
+        and not WHERE_DATA_IS.search(flat)
+        and not _says_what_they_have(flat),
     )
 
 

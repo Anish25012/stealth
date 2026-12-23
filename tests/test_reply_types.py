@@ -1433,6 +1433,22 @@ SAYS_MORE_THAN_MARKETING = [
     _LIST + "You no longer exist in our CRM.",
     "You have been unsubscribed from our marketing emails. Your personal data is now removed "
     "from our systems." + _KEPT,
+    # What they have, with no word of data, deleting or keeping: is the rest gone, was there
+    # never any, or is it only not mentioned? Not clear, so it is asked, not chased.
+    _LIST + "We do not have anything else about you.",
+    _LIST + "We don't have anything else about you.",
+    _LIST + "We have nothing else about you.",
+    _LIST + "There is nothing else we have about you.",
+    _LIST + "That is all we had about you.",
+    _LIST + "That was all we ever had.",
+    _LIST + "Beyond that we have nothing on you.",
+    _LIST + "We do not have anything else.",
+    _LIST + "We have nothing else.",
+    _LIST + "You are not on anything else of ours.",
+    _LIST + "There is nothing more here that is yours.",
+    _LIST + "We have none of the other things you listed.",
+    "We have removed you from our mailing list and have nothing else for you.",
+    _LIST + "If you have any questions, please contact us. We have nothing else about you.",
 ]
 
 
@@ -1462,6 +1478,13 @@ def test_a_deletion_put_in_doubt_is_for_the_person_and_is_never_chased(world, te
         "We have opted you out.",
         "Thank you for getting in touch. We have removed you from our mailing list.\n\n"
         "Kind regards,\nCustomer Support",
+        # The same words as "we have nothing else about you", in an everyday footer.
+        _LIST + "If you have any other questions, please contact us.",
+        _LIST + "If there is anything else we can help with, please contact us.",
+        _LIST + "There is nothing more you need to do.",
+        _LIST + "You will receive no further emails from us.",
+        _LIST + "You will not get any more marketing from us.",
+        _LIST + "Thank you for your patience.",
     ],
 )
 def test_an_answer_that_only_stops_marketing_is_still_chased(world, text):
