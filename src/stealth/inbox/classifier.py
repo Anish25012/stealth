@@ -157,7 +157,8 @@ NOT_REFUSED = re.compile(
     r"we (hold|have|store) (none|nothing))\b"
 )
 NO_ID_WANTED = re.compile(
-    r"\b(if we (need|require)|(no|not|n't)\s+(need|require)\w*|"
+    r"\b((if|should|where|in case) we (need|require)|(no|not|n't)\s+(need|require)\w*|"
+    r"(may|might|could)\s+(also\s+|still\s+|later\s+)?(need|require|ask|request|have to)|"
     r"(verification|check)\s+(is\s+|was\s+|has been\s+)?(now\s+)?"
     r"(complete|completed|successful|passed|done)|"
     r"identity\s+(has been|was|is)\s+(now\s+)?(verified|confirmed)|"

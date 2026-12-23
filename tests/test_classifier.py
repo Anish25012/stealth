@@ -791,6 +791,20 @@ NOT_A_REFUSAL_OR_ID_REQUEST = {
         c.ID_REQUESTED,
         "There is no need to verify your identity for this request. We are dealing with it.",
     ),
+    "ID only if needed later, with 'should'": (
+        c.ID_REQUESTED,
+        "We acknowledge receipt of your request. Should we need any further information to "
+        "verify your identity, we will contact you.",
+    ),
+    "may need ID": (
+        c.ID_REQUESTED,
+        "We acknowledge receipt of your request. We may need to verify your identity and will "
+        "contact you if so.",
+    ),
+    "might ask for ID": (
+        c.ID_REQUESTED,
+        "We have received your request. We might ask you for proof of identity at a later stage.",
+    ),
 }
 
 
