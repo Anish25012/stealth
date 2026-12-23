@@ -552,3 +552,46 @@ def test_a_launch_gives_up_on_a_copy_that_never_answers(launches, monkeypatch):
         assert mine
         assert agent.run_agent() == 1
     assert launches.servers == []
+
+
+@pytest.mark.parametrize("answer", [b"SSH-2.0-OpenSSH_9.6\r\n", b"HTTP/1.1 200 OK\r\n\r\n[1]"])
+def test_another_program_on_a_dead_copys_port_is_not_taken_for_stealth(tmp_path, answer):
+    """After a crash the runtime file stays behind, and its port can be anybody's."""
+    import socket
+
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def serve():
+        for _ in range(2):
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(1024)
+                connection.sendall(answer)
+
+    threading.Thread(target=serve, daemon=True).start()
+    port = listener.getsockname()[1]
+    runtime.write(runtime.AgentInfo(port=port, token="gone", pid=0), tmp_path)
+    assert runtime.running_agent(tmp_path) is None
+    assert runtime.quit_running_agent(tmp_path, wait=1) is True
+    listener.close()
+
+
+def test_a_lock_file_that_cannot_be_opened_for_a_moment_is_waited_for(tmp_path, monkeypatch):
+    """Two launches that both hit the same moment must not both go on without the lock."""
+    import builtins
+
+    real_open = builtins.open
+    refused = []
+
+    def busy_at_first(path, *args, **kwargs):
+        if str(path).endswith(runtime.AGENT_LOCK) and len(refused) < 3:
+            refused.append(1)
+            raise PermissionError(13, "being used by another process")
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", busy_at_first)
+    monkeypatch.setattr(runtime, "OPEN_PAUSE", 0.01)
+    with runtime.only_agent(tmp_path) as mine:
+        assert mine and len(refused) == 3
+        with runtime.only_agent(tmp_path) as second:
+            assert not second  # the lock is really held: the wait led to it, not round it

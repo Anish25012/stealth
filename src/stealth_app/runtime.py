@@ -7,6 +7,7 @@ read that file is already this user, with access to everything Stealth holds.
 from __future__ import annotations
 
 import errno
+import http.client
 import json
 import logging
 import os
@@ -71,9 +72,11 @@ def is_alive(info: AgentInfo, timeout: float = 2.0) -> bool:
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
             body = json.loads(response.read())
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException):
+        # Whatever answers on that port now, if it isn't Stealth: after a crash the file stays
+        # behind, and another program may have the port and not even speak HTTP.
         return False
-    return bool(body.get("app") == "stealth")
+    return isinstance(body, dict) and body.get("app") == "stealth"
 
 
 def request_show(info: AgentInfo, timeout: float = 5.0) -> bool:
@@ -106,6 +109,8 @@ def running_agent(home: Path | None = None) -> AgentInfo | None:
 
 
 AGENT_LOCK = "agent.lock"
+OPEN_TRIES = 10  # about two seconds in all
+OPEN_PAUSE = 0.2
 
 
 # What the operating system says when someone else holds a lock. Anything else means locks don't
@@ -126,10 +131,18 @@ def only_agent(home: Path | None = None) -> Iterator[bool]:
     Where the lock can't be had for any reason but someone else holding it, this gives True:
     Stealth starts as it did before there was a lock, rather than not at all.
     """
-    try:
-        folder = paths.ensure_private_dir(home or paths.app_home())
-        handle = open(folder / AGENT_LOCK, "a+b")  # noqa: SIM115 - held for the whole `with`
-    except OSError:
+    handle = None
+    for attempt in range(OPEN_TRIES):
+        try:
+            folder = paths.ensure_private_dir(home or paths.app_home())
+            handle = open(folder / AGENT_LOCK, "a+b")  # noqa: SIM115 - held for the whole `with`
+            break
+        except OSError:
+            # Something else may have the file for a moment (antivirus looks at new files).
+            # Going on without it at once would let two launches both do so.
+            if attempt + 1 < OPEN_TRIES:
+                time.sleep(OPEN_PAUSE)
+    if handle is None:
         log.warning("couldn't open %s; starting without it", AGENT_LOCK, exc_info=True)
         yield True
         return
