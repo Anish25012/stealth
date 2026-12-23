@@ -125,12 +125,22 @@ def error_page(request: Request, exc: BaseException) -> Response:
         status, heading = 500, "Something went wrong"
         message = "Stealth hit a problem it didn't expect. Your data is safe, and nothing was sent."
         hint = "Try again. If it keeps happening, copy the details below."
-        if isinstance(exc, sqlcipher3.DatabaseError):
-            # The database itself said no: "safe" is more than Stealth knows.
-            message = "Stealth couldn't read this person's information. Nothing was sent."
+        if type(exc) is sqlcipher3.DatabaseError:
+            # The database says it is damaged, or isn't a database: exactly this kind of error,
+            # none of the kinds below. "Safe" is more than Stealth knows.
+            message = "Stealth couldn't read this person's information."
             hint = (
                 "Try again. If it keeps happening, the information may be damaged: copy the "
                 "details below."
+            )
+        elif isinstance(exc, sqlcipher3.Error):
+            # "Not now": locked by another program, no room on the disk, the disk misbehaving.
+            # These last as long as their cause does, and say nothing about damage.
+            message = "Stealth couldn't read or save this person's information just now."
+            hint = (
+                "Another program may be using it, or the disk may be full. Close anything else "
+                "that's using Stealth, check there is free space, and try again. If it keeps "
+                "happening, copy the details below."
             )
         details = diagnostics(exc)
     try:

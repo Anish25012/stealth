@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import ipaddress
 import logging
+import os
 import re
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -839,8 +840,14 @@ LETTERS_LEFT = (
 def _has_letters(folder: Path) -> bool:
     """Whether any letter or reply is kept for this profile. They are files of their own
     beside the database, and outlive it."""
+
+    def stop(error: OSError) -> None:
+        raise error  # left alone, a folder that can't be read looks like an empty one
+
     try:
-        return any(path.is_file() for path in (folder / "evidence").rglob("*"))
+        return any(files for _root, _folders, files in os.walk(folder / "evidence", onerror=stop))
+    except FileNotFoundError:
+        return False
     except OSError:
         return True  # can't tell: say they may be there before anything is deleted
 
@@ -862,12 +869,12 @@ def _why_not(half_deleted: bool, exc: Exception, left: str, folder: Path) -> str
         said = "Stealth can't open this person's information."
     if not left:
         return said
+    # Delete is the only button beside this, and it is not the way out.
     said += " Their information is still on this computer."
     if isinstance(exc, DatabaseKeyError):
-        # Delete is the only button beside this, and it is not the way out.
         try_this = CANT_UNLOCK_HERE if (folder / "key.wrapped").exists() else CLOSE_AND_RETRY
-        said += f" {try_this[:-1]}, and don't delete them if you want to keep it."
-    return said
+        return f"{said} {try_this[:-1]}, and don't delete them if you want to keep it."
+    return f"{said} Don't delete them if you want to keep it."
 
 
 def _everything(settings: Settings) -> Settings:

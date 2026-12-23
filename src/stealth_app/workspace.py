@@ -293,10 +293,13 @@ CANT_UNLOCK_HERE = (
 
 def unlock_hint(store: ProfileStore, profile_id: str | None = None) -> str:
     """What to try for a profile that won't unlock (the one on show, if none is named). The
-    recovery code is only mentioned while the recovery file it opens is still there."""
+    recovery code is only mentioned while there is something for it to unlock: its recovery
+    file, and a database."""
     try:
         folder = store.root / (profile_id or store.active_id())
-        return CANT_UNLOCK_HERE if (folder / "key.wrapped").exists() else CLOSE_AND_RETRY
+        database = folder / "stealth.db"
+        there = (folder / "key.wrapped").exists() and database.exists() and database.stat().st_size
+        return CANT_UNLOCK_HERE if there else CLOSE_AND_RETRY
     except Exception:  # which profile is on show can't be read either
         return CLOSE_AND_RETRY
 

@@ -363,6 +363,115 @@ def test_people_warns_before_deleting_letters_that_outlived_the_database(client,
     assert "recovery code" not in page  # it has nothing to do with these
 
 
+def _lose_the_database_but_keep_a_letter(store):
+    lost, _ = store.create()
+    with store.open(lost) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    folder = store.root / lost
+    (folder / "evidence" / "acme").mkdir(parents=True)
+    (folder / "evidence" / "acme" / "reply.eml").write_bytes(b"Subject: made up\r\n\r\nHello.\r\n")
+    for name in ("stealth.db", "stealth.db-wal", "stealth.db-shm"):
+        (folder / name).unlink(missing_ok=True)
+    return lost
+
+
+def test_letters_that_cannot_be_looked_at_are_taken_to_be_there(client, store, monkeypatch):
+    """When Windows won't let Stealth look inside the folder of letters, nobody can say it is
+    empty. Looking the easy way reports an unreadable folder as an empty one."""
+    import os
+
+    lost = _lose_the_database_but_keep_a_letter(store)
+    really_scan = os.scandir
+
+    def refused(path="."):
+        if "evidence" in str(path):
+            raise PermissionError(13, "Access is denied", str(path))
+        return really_scan(path)
+
+    monkeypatch.setattr(os, "scandir", refused)
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert f"Profile {lost}" in page
+    assert "no personal details yet" not in page
+    assert page.count("letters and replies are still on this computer") == 2
+    assert "nothing can bring them back" in page
+
+
+def test_people_says_both_that_the_key_is_lost_and_that_letters_are_left(client, store):
+    lost = _lose_the_database_but_keep_a_letter(store)
+    store.secrets.delete(keys.key_name(lost))
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert "This profile's key isn't in your computer's password store." in page
+    assert "letters and replies are still on this computer. Don't delete them if you want" in page
+    # There is no database left for the recovery code to unlock, here or on the error page.
+    assert "recovery code" not in page
+    assert "recovery code" not in html.unescape(client.get("/").text)
+
+
+def test_an_empty_folder_of_letters_is_not_letters(client, store):
+    never_set_up, _ = store.create()
+    (store.root / never_set_up / "evidence" / "acme").mkdir(parents=True)
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert "This profile has no personal details yet" in page
+    assert "letters and replies" not in page
+
+
+def test_people_says_not_to_delete_whatever_stops_a_profile_opening(client, store, monkeypatch):
+    """Delete is the only button beside a profile that won't open. Whenever its information is
+    still there, the row says so and says not to delete it, not only when a key is lost."""
+    import sqlcipher3
+
+    from stealth.profiles import store as profiles
+
+    whole, _ = store.create()
+    with store.open(whole) as profile:
+        profile.save_person(Person(display_name="Whole Person", names=["Whole Person"], emails=[]))
+    broken, _ = store.create()
+    with store.open(broken) as profile:
+        profile.save_person(Person(display_name="B Person", names=["B Person"], emails=[]))
+    store.set_active(whole)
+    really_open = profiles.open_db
+
+    def fail(path, key):
+        if broken in str(path):
+            raise sqlcipher3.DatabaseError("database disk image is malformed")
+        return really_open(path, key)
+
+    monkeypatch.setattr(profiles, "open_db", fail)
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert (
+        f"Profile {broken}. Stealth can't open this person's information. Their information is "
+        "still on this computer. Don't delete them if you want to keep it."
+    ) in page
+
+
+@pytest.mark.parametrize(
+    "error", ["database is locked", "database or disk is full", "disk I/O error"]
+)
+def test_a_database_that_is_busy_or_out_of_room_is_not_called_damaged(
+    client, store, monkeypatch, error
+):
+    """These are the database saying "not now", and they keep happening while the cause lasts
+    (a full disk, another program). Told "it may be damaged", someone might give up on a
+    profile that is whole."""
+    import sqlcipher3
+
+    from stealth_app import dashboard
+
+    only, _ = store.create()
+    with store.open(only) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+
+    def busy(*args, **kwargs):
+        raise sqlcipher3.OperationalError(error)
+
+    monkeypatch.setattr(dashboard.tasks, "for_profile", busy)
+    page = html.unescape(client.get("/").text)
+    assert "damaged" not in page
+    assert "Your data is safe" not in page  # Stealth doesn't know that either
+    assert "couldn't read or save this person's information just now" in page
+    assert "free space" in page and "Close anything else that's using Stealth" in page
+
+
 def test_people_does_not_offer_the_recovery_code_when_its_file_has_gone(client, store):
     """With the key lost AND the recovery file missing, the code can unlock nothing."""
     lost, _ = store.create()
