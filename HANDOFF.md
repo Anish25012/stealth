@@ -75,6 +75,20 @@ off, change it or add exceptions.
   started. A real update ("Install now") covers that.
 - Leftover folders `%TEMP%\stealth-tests-*` each hold one blocked copy. They are the
   maintainer's to delete or leave.
+- **What it does to a connection, and what that means for people who use Stealth.** It sits in
+  the middle of every TLS connection, even one to 127.0.0.1: it connects to the server itself
+  and hands the program a certificate of its own. For a server it can vouch for, that
+  certificate chains to "Norton Web/Mail Shield Root", which it has put in Windows' trusted
+  roots; Stealth checks certificates with Windows (`core/tls.py`, `truststore`), so such a
+  connection is accepted, as in a browser. For a server it can't vouch for (the tests' own
+  certificate), it hands over one from "Norton Web/Mail Shield Self-signed Root", which nothing
+  trusts, and Stealth refuses it. Tried with local servers and made-up details: every path
+  refuses and sends nothing (mailbox, sending, update check, update download, breach check,
+  website reader, safety lists). Mail says "Norton is blocking Stealth's connection to ..."
+  with where to look; the others say "Couldn't reach ... Check your internet connection".
+  **Not tried: a real mailbox or GitHub through this antivirus** (the maintainer asked for local
+  servers only), so "real connections work" rests on the design and on Windows trusting that
+  root, not on a live test. Never loosen or switch off certificate checks to get round this.
  The whole suite takes
 7 to 11 minutes: run one at a time. pytest's summary line is often hidden: go by the exit code.
 
@@ -122,6 +136,12 @@ off, change it or add exceptions.
     still chased by Autopilot (0.4.1 recorded it as deleted). See "For the maintainer" 6.
 16. No test now starts a file from inside the private `updates` folder (the old one did, with
     a copied Windows program that the antivirus blocked). A real update covers it.
+17. When a certificate can't be trusted, only the mail paths name the antivirus. Update check,
+    update download, breach check and the website reader say "check your internet connection"
+    with Windows' raw wording after it; mail with STARTTLS gives the general message, because
+    the look at who signed the certificate (`tls.presented_issuer`) can't speak STARTTLS.
+18. The mail message says "Norton" and "Settings, Antivirus, Email Protection" to someone whose
+    product is called BT Cyber Threat Protect.
 
 ### For the maintainer (each with a recommendation; none acted on)
 
