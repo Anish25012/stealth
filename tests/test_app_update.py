@@ -227,7 +227,9 @@ def test_a_locked_installer_still_runs(tmp_path, monkeypatch):
     # say it ran and stop at once, before it would wait for anything to be typed.
     ran = tmp_path / "ran"
     (tmp_path / "sitecustomize.py").write_text(
-        'import os\n\nopen(os.environ["STEALTH_TEST_RAN"], "w").close()\nos._exit(0)\n',
+        "import os\n\ntry:\n"
+        '    open(os.environ["STEALTH_TEST_RAN"], "w").close()\n'
+        "finally:\n    os._exit(0)\n",
         encoding="utf-8",
     )
     monkeypatch.setenv("PYTHONPATH", str(tmp_path))
