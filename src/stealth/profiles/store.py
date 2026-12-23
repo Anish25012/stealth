@@ -315,15 +315,21 @@ class ProfileStore:
             return open_db(database, key)
         except DatabaseKeyError:
             # A change of recovery code may have begun in another program since the look above.
-            if self.secrets.get(keys.previous_key_name(profile_id)) is not None:
-                # It is running, or has just stopped: its keys are its own. The next opening
-                # waits its turn and undoes it if need be.
+            waiting = (folder / "key.wrapped.new").exists()
+            if waiting and self.secrets.get(keys.previous_key_name(profile_id)) is not None:
+                # It is running: the database is under its new key until it finishes. Its keys
+                # are its own. The next opening waits its turn and undoes it if need be. (Both
+                # signs, because a change notes "previous" before it makes the file; the file
+                # alone is what an earlier version left when it stopped.)
                 raise ProfileError(CHANGING, hint=WAIT) from None
             current = keys.load_db_key(self.secrets, profile_id)
             if current != key:
                 return open_db(database, current)  # it finished in between: this is the key now
+            # In this order: a change that starts now notes "previous" before "pending".
             pending = self.secrets.get(keys.pending_key_name(profile_id))
-            if pending is None:
+            if pending is None or self.secrets.get(keys.previous_key_name(profile_id)) is not None:
+                # Nothing spare, or spares a finished change couldn't tidy away (or one only
+                # just begun): none of them is this database's key. The real reason stands.
                 raise
             # Left by an earlier version, which kept no way back: the database took the new key
             # when Stealth stopped. Finish the switch, so the data at least opens here.
@@ -372,10 +378,17 @@ class ProfileStore:
             if previous is not None:
                 self._tidy(profile_id)  # the swap happened: the new code is the one
             return
+        if previous is None and pending is not None:
+            # Left by an earlier version (0.3.3 to 0.4.0), which noted no way back. If it
+            # stopped before saving its new key, the main key is still the old one, and that
+            # is the way back.
+            main = self.secrets.get(keys.key_name(profile_id))
+            if main is not None and main != pending:
+                previous = main
         if previous is None:
             if pending is None:
                 waiting.unlink()  # it stopped before anything else changed: only this was left
-            return  # else nothing to go back to (see `_unlock`)
+            return  # else nothing to go back to: the old key is gone (see `_unlock`)
         old_key = bytes.fromhex(previous)
         database = folder / "stealth.db"
         candidates = [old_key, keys.load_db_key(self.secrets, profile_id)]
@@ -447,11 +460,15 @@ class ProfileStore:
 
         conn = open_db(database, old_key)
         try:
+            # The way back is noted before the new recovery file exists. An undo goes by that
+            # file and this key together, so the file must never be found beside the spare key
+            # of an earlier change that couldn't be tidied away: the database would go back
+            # under a key from two codes ago.
+            self.secrets.set(keys.previous_key_name(profile_id), old_key.hex())
             keys.wrap_key(new_key, code, pending)
             if not _reads_back(pending, code, new_key):
                 forget()  # the file is what makes the new code work: it has to be right
                 raise nothing_changed
-            self.secrets.set(keys.previous_key_name(profile_id), old_key.hex())
             self.secrets.set(keys.pending_key_name(profile_id), new_key.hex())
             try:
                 _rekey(conn, new_key)

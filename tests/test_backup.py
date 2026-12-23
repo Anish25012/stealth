@@ -422,6 +422,105 @@ def test_a_half_way_state_left_by_an_earlier_version_still_opens(google_profile,
     assert keys.load_db_key(store.secrets, profile.id) == new_key
 
 
+def _left_by_0_4_0(store, profile, stopped):
+    """What Stealth 0.3.3 to 0.4.0 left when a change of code stopped: the new recovery file
+    waiting, the new key noted as "pending", and no note of the old key (they kept none).
+    Returns the new key."""
+    from stealth.db.connection import open_db
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    new_key = keys.new_db_key()
+    keys.wrap_key(new_key, keys.new_recovery_code(), profile.folder / "key.wrapped.new")
+    store.secrets.set(keys.pending_key_name(profile.id), new_key.hex())
+    if stopped == "before the database changed":
+        return new_key
+    conn = open_db(profile.folder / "stealth.db", keys.load_db_key(store.secrets, profile.id))
+    store_module._rekey(conn, new_key)
+    conn.close()
+    if stopped == "after the new key was saved":
+        keys.save_db_key(store.secrets, profile.id, new_key)
+    return new_key
+
+
+@pytest.mark.parametrize("stopped", ["before the database changed", "before the new key was saved"])
+def test_a_change_an_earlier_version_left_half_way_is_undone_and_the_old_code_still_works(
+    google_profile, store, stopped
+):
+    """The fault this all started with, as 0.4.0 really leaves it. The main key is still the
+    old one, so there is a way back after all: the database returns to it, and the code the
+    person holds (the new one was never shown) opens everything again."""
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    _left_by_0_4_0(store, profile, stopped)
+
+    for _ in range(2):
+        with store.open(profile.id) as reopened:
+            assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+    store.secrets.delete(keys.key_name(profile.id))  # the computer is lost: only the code is left
+    store.restore_key(profile.id, code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_change_an_earlier_version_left_after_saving_its_key_opens_and_can_be_made_again(
+    google_profile, store
+):
+    """Here the old key is gone and the new code was never shown: nothing can put that right
+    by itself. The profile still opens, and asking for a new code gives one that works."""
+    from stealth.profiles import keys
+
+    profile, _code = google_profile
+    profile.conn.close()
+    _left_by_0_4_0(store, profile, "after the new key was saved")
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    new_code = store.rotate_recovery(profile.id)
+    store.secrets.delete(keys.key_name(profile.id))
+    store.restore_key(profile.id, new_code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_the_code_on_paper_still_recovers_a_change_an_earlier_version_left_after_saving_its_key(
+    google_profile, store
+):
+    """The same leftover, and the person reaches for the code they hold instead. It gives back
+    the old key while the database is under the new one, which only the spare "pending" key
+    still knows: so opening must not have tidied that key away. With it, the database goes
+    back under the old key, and the code on paper recovers it from then on."""
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    _left_by_0_4_0(store, profile, "after the new key was saved")
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    store.restore_key(profile.id, code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    store.secrets.delete(keys.key_name(profile.id))  # the computer's password store is lost
+    store.restore_key(profile.id, code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+
+
 def test_deleting_a_profile_whose_new_code_stopped_leaves_no_key_behind(
     google_profile, store, monkeypatch
 ):
@@ -771,6 +870,116 @@ def test_a_password_store_that_cannot_delete_never_stops_the_profile_opening(
         pass
     assert store.secrets.get(keys.pending_key_name(profile.id)) is None
     assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+@pytest.mark.parametrize("stops", ["the password store fails", "the disk is full", "killed"])
+def test_spare_keys_left_by_one_change_never_send_the_next_one_back_too_far(
+    tmp_path, monkeypatch, stops
+):
+    """A change of code finished, but the password store wouldn't delete, so the key from
+    before it stayed as a spare. The next change stopped just after writing its new recovery
+    file. Undoing that one used the stale spare: the database went back under a key from two
+    codes ago, which the code the person holds doesn't open. Everything still worked on that
+    computer, so nothing showed until the computer was lost."""
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles import keys
+
+    store = ProfileStore(MemoryStore(), home=tmp_path / "home")
+    profile_id, _first_code = store.create()
+
+    def refuse(*args):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "delete", refuse)
+        held = store.rotate_recovery(profile_id)  # completes: this is the code the person holds
+    key = keys.load_db_key(store.secrets, profile_id)
+    really_wrap = keys.wrap_key
+
+    def no_room(new_key, code, path):
+        path.write_text("", encoding="utf-8")  # the file is made, and then nothing fits in it
+        raise OSError(28, "No space left on device")
+
+    def killed(new_key, code, path):
+        really_wrap(new_key, code, path)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "delete", refuse)
+        if stops == "the password store fails":
+            patch.setattr(store.secrets, "set", refuse)
+        else:
+            patch.setattr(keys, "wrap_key", no_room if stops == "the disk is full" else killed)
+        with pytest.raises((StealthError, OSError, KeyboardInterrupt)):
+            store.rotate_recovery(profile_id)
+
+    with store.open(profile_id):
+        pass
+    assert keys.load_db_key(store.secrets, profile_id) == key
+    store.secrets.delete(keys.key_name(profile_id))  # the computer is lost: only the code is left
+    store.restore_key(profile_id, held)
+    with store.open(profile_id) as profile:
+        assert profile.settings() is not None
+    assert store.secrets.get(keys.pending_key_name(profile_id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile_id)) is None
+    assert not (store.root / profile_id / "key.wrapped.new").exists()
+
+
+def test_spare_keys_that_cannot_be_tidied_never_hide_why_a_profile_will_not_open(
+    tmp_path, monkeypatch
+):
+    """With a spare key left behind, a database that really wouldn't open was reported as "a
+    change of code is running right now", for ever, and the way to restore it was never said."""
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles import keys
+
+    store = ProfileStore(MemoryStore(), home=tmp_path / "home")
+    profile_id, _ = store.create()
+
+    def refuse(name):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    monkeypatch.setattr(store.secrets, "delete", refuse)
+    store.rotate_recovery(profile_id)
+    spare = store.secrets.get(keys.pending_key_name(profile_id))
+    keys.save_db_key(store.secrets, profile_id, keys.new_db_key())  # the wrong key, somehow
+    for _ in range(2):
+        with pytest.raises(DatabaseKeyError) as caught, store.open(profile_id):
+            pass
+        assert "recovery code" in (caught.value.hint or "")
+    # ...and the spare is never taken for the key: that is only for an older version's leftovers
+    assert store.secrets.get(keys.pending_key_name(profile_id)) == spare
+
+
+@pytest.mark.parametrize("stuck", ["pending", "previous"])
+def test_tidying_never_leaves_a_waiting_key_on_its_own(tmp_path, monkeypatch, stuck):
+    """A "pending" key with no "previous" key beside it is what an older version left when it
+    stopped half-way, and is taken for the real key if the database won't open. Tidying that
+    stops part-way must never leave that picture."""
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles import keys
+
+    store = ProfileStore(MemoryStore(), home=tmp_path / "home")
+    profile_id, _ = store.create()
+    names = {
+        "pending": keys.pending_key_name(profile_id),
+        "previous": keys.previous_key_name(profile_id),
+    }
+    really_delete = store.secrets.delete
+
+    def refuse_one(name):
+        if name == names[stuck]:
+            raise StealthError("Stealth couldn't reach your computer's password store.")
+        really_delete(name)
+
+    monkeypatch.setattr(store.secrets, "delete", refuse_one)
+    store.rotate_recovery(profile_id)
+    left = {what for what, name in names.items() if store.secrets.get(name) is not None}
+    assert left != {"pending"}
+    assert stuck in left
 
 
 def test_an_undo_is_done_even_if_the_spare_keys_cannot_be_tidied_away(
