@@ -1383,6 +1383,21 @@ DELETED_WITH_A_DOUBT = [
     "data will be permanently deleted from our systems. We will retain your invoices for six "
     "years.",
     "We have deleted your data, but will keep your invoices.",
+    # A deletion that no deletion rule counts (it has a condition, or is worded another way),
+    # beside an answer about marketing: the marketing answer is not all there is.
+    "We have removed you from our mailing list. We have deleted your personal data, subject to "
+    "a legal duty to keep invoices.",
+    "You have been unsubscribed from our marketing emails. We have deleted your personal data, "
+    "unless we must keep it by law.",
+    "We have removed you from our mailing list. We have already initiated the necessary "
+    "procedures to remove your personal data from our database. This process will be completed "
+    "within the next few business days. All relevant data will be permanently deleted from our "
+    "systems. We will retain your invoices for six years.",
+    "You have been unsubscribed from our marketing emails. Your personal data is now deleted. "
+    "We will retain your invoices for six years.",
+    # A deletion only begun, with no word of when it ends.
+    "We have removed you from our mailing list. We have already initiated the necessary "
+    "procedures to remove your personal data from our database.",
 ]
 
 
@@ -1405,6 +1420,10 @@ def test_a_deletion_put_in_doubt_is_for_the_person_and_is_never_chased(world, te
     [
         "We have removed you from our mailing list.",
         "You have been unsubscribed from our marketing emails.",
+        "We have removed you from our mailing list. You have been unsubscribed from our "
+        "newsletters.",
+        "You will no longer receive marketing emails.",
+        "We have removed you from our mailing list. We have not deleted your personal data.",
     ],
 )
 def test_an_answer_that_only_stops_marketing_is_still_chased(world, text):

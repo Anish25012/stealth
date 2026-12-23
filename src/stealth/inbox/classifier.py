@@ -1207,10 +1207,13 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         _controllers(words),
         expects_link=kind == ACKNOWLEDGED and bool(EXPECTED.search(flat)),
         marketing_only=kind == REMOVED
-        and (
-            all(_list_only(sentence) for sentence in erasures)
-            if erasures
-            else best.get(REMOVED, (0.0, ""))[0] < STRONG
+        and all(_list_only(sentence) for sentence in erasures)
+        and (bool(erasures) or best.get(REMOVED, (0.0, ""))[0] < STRONG)
+        # Nor does any other sentence speak of a deletion, whether or not a rule counted it
+        # ("we have deleted your data, subject to...", "your data is now deleted").
+        and not STARTED.search(flat)
+        and not any(
+            not _negated(s, found.start()) for s in sentences for found in ERASED.finditer(s)
         ),
     )
 
