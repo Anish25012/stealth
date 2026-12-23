@@ -8,12 +8,14 @@ person always sees what was found and where, and picks the address themselves.
 
 from __future__ import annotations
 
+import http.client
 import re
-import urllib.error
-import urllib.request
+import socket
+import ssl
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from html import unescape
+from ipaddress import IPv6Address, ip_address
 from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
@@ -26,6 +28,9 @@ USER_AGENT = (
     f"Stealth/{__version__} (privacy request helper; +https://github.com/Anish25012/stealth)"
 )
 MAX_PAGES = 6
+MAX_ATTEMPTS = 24  # pages asked for in one look-up, whether or not they answered
+MAX_REDIRECTS = 5
+REDIRECTS = (301, 302, 303, 307, 308)
 MAX_BYTES = 2_000_000
 TIMEOUT = 10
 COMMON_PATHS = ("privacy", "privacy-policy", "privacy-notice", "legal/privacy", "privacy.html")
@@ -85,25 +90,98 @@ def normalise_domain(site: str) -> str:
     return host
 
 
-def http_get(url: str) -> Page:
-    """One polite HTTPS request: a clear user agent, a timeout and a size limit."""
-    if not url.startswith("https://"):
-        raise StealthError(f"Stealth only reads websites over HTTPS: {url}")
-    headers = {"User-Agent": USER_AGENT, "Accept": "text/html"}
-    request = urllib.request.Request(url, headers=headers)  # noqa: S310 - https only
+def public_address(address: str) -> bool:
+    """Whether an IP address is on the public internet: not this computer, the home network,
+    a router, or any other private or special range."""
+    ip = ip_address(address.split("%", 1)[0])
+    if isinstance(ip, IPv6Address) and ip.ipv4_mapped:
+        return public_address(str(ip.ipv4_mapped))
+    return ip.is_global and not (
+        ip.is_multicast
+        or ip.is_reserved
+        or ip.is_unspecified
+        or ip.is_loopback
+        or ip.is_link_local
+        or ip.is_private
+    )
+
+
+def _addresses(host: str) -> list[str]:
+    found = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+    return list(dict.fromkeys(str(item[4][0]) for item in found))
+
+
+@dataclass(frozen=True)
+class _Reply:
+    status: int
+    location: str | None
+    text: str
+
+
+class _Pinned(http.client.HTTPSConnection):
+    """Connects to the address that was checked, so a second DNS answer can't swap it for a
+    private one. The certificate is still checked against the site's name."""
+
+    def __init__(self, host: str, address: str, context: ssl.SSLContext) -> None:
+        super().__init__(host, timeout=TIMEOUT, context=context)
+        self._address, self._tls = address, context
+
+    def connect(self) -> None:
+        raw = socket.create_connection((self._address, 443), TIMEOUT)
+        self.sock = self._tls.wrap_socket(raw, server_hostname=self.host)
+
+
+def _send(host: str, address: str, target: str, context: ssl.SSLContext) -> _Reply:
+    """One GET to one checked address. No proxy, no cookies, and no redirect is followed."""
+    conn = _Pinned(host, address, context)
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT, context=tls.context()) as response:  # noqa: S310 - https only
-            body = response.read(MAX_BYTES)
-            charset = response.headers.get_content_charset() or "utf-8"
-            return Page(response.geturl(), response.status, body.decode(charset, errors="replace"))
-    except urllib.error.HTTPError as exc:
-        return Page(url, exc.code, "")
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        reason = getattr(exc, "reason", exc)
-        raise StealthError(
-            f"Couldn't reach {urlsplit(url).hostname}.",
-            hint=f"Check the address and your internet connection. ({reason})",
-        ) from exc
+        conn.request("GET", target, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
+        response = conn.getresponse()
+        body = response.read(MAX_BYTES)
+        charset = response.headers.get_content_charset() or "utf-8"
+        try:
+            text = body.decode(charset, errors="replace")
+        except LookupError:
+            text = body.decode("utf-8", errors="replace")
+        return _Reply(response.status, response.headers.get("Location"), text)
+    finally:
+        conn.close()
+
+
+def http_get(url: str) -> Page:
+    """One polite HTTPS request: a clear user agent, a timeout and a size limit.
+
+    Only public websites are read. A company's site (or a redirect from it) that points at this
+    computer, the home network or a router is refused before anything is sent there, and every
+    redirect is checked the same way.
+    """
+    for _hop in range(MAX_REDIRECTS + 1):
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        if parts.scheme != "https" or not host or parts.port not in (None, 443):
+            raise StealthError(f"Stealth only reads websites over HTTPS: {url}")
+        if parts.username or parts.password:
+            raise StealthError(f"Stealth doesn't read addresses with a sign-in in them: {host}")
+        try:
+            found = _addresses(host)
+            if not found or not all(public_address(a) for a in found):
+                raise StealthError(
+                    f"{host} isn't a public website, so Stealth didn't read it.",
+                    hint="Stealth only reads websites on the public internet.",
+                )
+            target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
+            reply = _send(host, found[0], target, tls.context())
+        except (http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
+            reason = getattr(exc, "reason", exc)
+            raise StealthError(
+                f"Couldn't reach {host}.",
+                hint=f"Check the address and your internet connection. ({reason})",
+            ) from exc
+        if reply.status in REDIRECTS and reply.location:
+            url = urljoin(url, reply.location.strip())
+            continue
+        return Page(url, reply.status, "" if reply.status >= 400 else reply.text)
+    raise StealthError(f"{urlsplit(url).hostname} sent Stealth round in circles.")
 
 
 def _robots(base: str, fetch: Fetch) -> RobotFileParser:
@@ -151,7 +229,8 @@ def look_up(site: str, fetch: Fetch = http_get) -> Lookup:
     queue = [home, *(urljoin(home, path) for path in COMMON_PATHS)]
     seen: set[str] = set()
     best_score = -99
-    while queue and len(lookup.pages_checked) < MAX_PAGES:
+    attempts = 0
+    while queue and len(lookup.pages_checked) < MAX_PAGES and attempts < MAX_ATTEMPTS:
         url = queue.pop(0)
         if url in seen or not ours(url):
             continue
@@ -159,6 +238,7 @@ def look_up(site: str, fetch: Fetch = http_get) -> Lookup:
         if not robots.can_fetch(USER_AGENT, url):
             lookup.blocked.append(url)
             continue
+        attempts += 1  # a page that fails still counts: a site can't keep Stealth busy
         try:
             page = fetch(url)
         except StealthError:
