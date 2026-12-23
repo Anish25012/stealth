@@ -1,5 +1,7 @@
 """The setup screens, driven page by page against real local mail servers."""
 
+import html
+
 import pytest
 
 pytest.importorskip("fastapi")
@@ -9,6 +11,7 @@ from fastapi.testclient import TestClient
 from stealth.cases.engine import drafts_waiting
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.profiles import keys
+from stealth.profiles.models import Person
 from stealth_app.server import create_app
 from stealth_app.workspace import RealWorkspace
 
@@ -197,6 +200,222 @@ def test_people_can_be_switched_and_deleted_only_after_typing_delete(client, sto
     assert "Nothing was deleted" in response.text
     assert post(client, "/people/delete", profile=second, confirm="DELETE").status_code == 303
     assert store.list_ids() == [first]
+
+
+def test_people_still_opens_when_a_profile_will_not(client, store, monkeypatch):
+    """A delete that stopped half-way, or a lost key, used to take the whole page down, and
+    with it the only Delete button."""
+    whole, _ = store.create()
+    with store.open(whole) as profile:
+        profile.save_person(
+            Person(display_name="Whole Person", names=["Whole Person"], emails=["w@example.org"])
+        )
+    lost, _ = store.create()
+    store.secrets.delete(keys.key_name(lost))  # its key has gone from the password store
+    half, _ = store.create()
+    real = store.secrets.delete
+
+    def power_cut(name: str) -> None:
+        raise RuntimeError("the computer went off")
+
+    monkeypatch.setattr(store.secrets, "delete", power_cut)
+    with pytest.raises(RuntimeError):
+        store.delete(half)  # set aside, then stopped: still listed, its folder gone
+    monkeypatch.setattr(store.secrets, "delete", real)
+    store.set_active(whole)
+
+    response = client.get("/people")
+    assert response.status_code == 200
+    page = response.text
+    assert "Whole Person" in page
+    assert "Stealth stopped while it was deleting this person" in page
+    assert "password store" in page  # why the other one won't open
+    for broken in (lost, half):
+        assert f'data-open="delete-{broken}"' in page  # each can be deleted...
+        assert page.count(f'name="profile" value="{broken}"') == 1  # ...but not switched to
+
+    for broken in (lost, half):
+        assert post(client, "/people/delete", profile=broken, confirm="DELETE").status_code == 303
+    assert store.list_ids() == [whole]
+    assert [p.name for p in store.root.iterdir()] == [whole]
+
+
+def _stopped_half_way(store, profile_id, monkeypatch):
+    """A delete of this profile that set its folder aside and then stopped."""
+
+    def power_cut(name: str) -> None:
+        raise RuntimeError("the computer went off")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "delete", power_cut)
+        with pytest.raises(RuntimeError):
+            store.delete(profile_id)
+    assert store.half_deleted(profile_id)
+
+
+def test_the_way_to_people_is_offered_when_the_person_showing_will_not_open(
+    client, store, monkeypatch
+):
+    """Somebody with one profile, whose delete stopped half-way: every page failed, the only
+    link to People is on Settings (which failed too), and the window has no address bar."""
+    only, _ = store.create()
+    _stopped_half_way(store, only, monkeypatch)
+    for path in ("/", "/settings", "/activity"):
+        page = client.get(path)
+        assert page.status_code == 400
+        assert 'href="/people"' in page.text
+        assert "Stealth stopped while it was deleting this person" in page.text
+        assert "No profile with id" not in page.text
+    assert client.get("/people").status_code == 200
+    assert post(client, "/people/delete", profile=only, confirm="DELETE").status_code == 303
+    assert store.list_ids() == []
+    assert client.get("/", follow_redirects=False).status_code in (200, 303)
+
+
+def test_the_way_to_people_is_offered_when_the_key_is_lost(client, store):
+    only, _ = store.create()
+    store.secrets.delete(keys.key_name(only))
+    page = client.get("/")
+    assert page.status_code == 400
+    assert 'href="/people"' in page.text
+
+
+def test_people_says_what_is_lost_by_deleting_someone_whose_key_is_missing(client, store):
+    """Their information is still on the computer and the recovery code opens it. Delete is the
+    only button beside them, so the page must not read as if deleting were the way out, and two
+    of them must not look the same."""
+    first, _ = store.create()
+    second, _ = store.create()
+    for lost in (first, second):
+        store.secrets.delete(keys.key_name(lost))
+    page = html.unescape(client.get("/people").text)
+    for lost in (first, second):
+        assert f"Profile {lost}" in page
+    assert page.count("still on this computer") >= 2
+    assert "Restore it with the recovery code" not in page  # this window has nowhere to do it
+    assert "stealth recover" not in page  # ...and the installed app has no command line
+    assert page.count("this window can't do that yet") == 2
+    assert page.count("don't delete them if you want to keep it") == 2
+    assert page.count("the recovery code can't bring it back") == 2  # in each one's Delete sheet
+
+
+def test_people_never_promises_that_the_recovery_code_will_work(client, store):
+    """A database damaged at its start, or held by another program, reads as "couldn't unlock"
+    too, and the code does nothing for either. The row may say the code can help if the key
+    was lost; it must not say that it will."""
+    whole, _ = store.create()
+    damaged, _ = store.create()
+    store.set_active(whole)
+    database = store.root / damaged / "stealth.db"
+    database.write_bytes(b"x" * 4096 + database.read_bytes()[4096:])
+    page = html.unescape(client.get("/people").text)
+    assert f"Profile {damaged}" in page
+    assert "If its key was lost, the recovery code from setup can unlock it" in page
+    assert "Close anything else that's using Stealth" in page
+    assert "unlocks it" not in page
+
+
+def test_people_only_says_information_is_still_here_when_it_is(client, store, monkeypatch):
+    whole, _ = store.create()
+    with store.open(whole) as profile:
+        profile.save_person(
+            Person(display_name="Whole Person", names=["Whole Person"], emails=["w@example.org"])
+        )
+    store.set_active(whole)
+    no_folder, _ = store.create()
+    import shutil
+
+    shutil.rmtree(store.root / no_folder)
+    never_set_up, _ = store.create()  # setup stopped before any details were saved
+    half, _ = store.create()
+    _stopped_half_way(store, half, monkeypatch)
+    page = client.get("/people").text
+    assert "still on this computer" not in page
+    assert "This profile has no personal details yet" in page
+    assert "Stealth stopped while it was deleting this person" in page
+    for broken in (no_folder, never_set_up, half):
+        assert f'data-open="delete-{broken}"' in page
+
+
+def test_the_way_to_people_is_offered_whatever_stops_the_person_showing_from_opening(client, store):
+    """Opening the database isn't all a page needs. A profile whose setup stopped before any
+    details were saved, or with one damaged table, opens and then fails on every page."""
+    store.create()  # no details saved
+    for path in ("/", "/settings", "/help"):
+        page = client.get(path)
+        assert page.status_code == 400
+        assert 'href="/people"' in page.text
+
+
+def test_an_unexpected_error_offers_the_way_to_people(client, store, monkeypatch):
+    """Stealth can't tell why it failed, and it may be the profile on show: every page would
+    fail the same way, so the one page that doesn't need it is offered."""
+    from stealth_app import dashboard
+
+    only, _ = store.create()
+    with store.open(only) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+
+    def damaged(*args, **kwargs):
+        raise RuntimeError("a table is damaged")
+
+    monkeypatch.setattr(dashboard.tasks, "for_profile", damaged)
+    page = client.get("/")
+    assert page.status_code == 500
+    assert 'href="/people"' in page.text
+
+
+def test_an_ordinary_mistake_keeps_the_plain_way_back(client, store):
+    """With the person on show opening fine, an error page is about something else: it offers
+    the dashboard, and People isn't pushed at anyone."""
+    only, _ = store.create()
+    with store.open(only) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    page = post(client, "/people/delete", profile=only, confirm="nope")
+    assert page.status_code == 400
+    assert "Back to the dashboard" in page.text
+    assert 'href="/people"' not in page.text
+
+
+def test_the_error_page_never_points_at_something_the_window_cannot_do(client, store):
+    only, _ = store.create()
+    store.secrets.delete(keys.key_name(only))
+    page = html.unescape(client.get("/").text)
+    assert "Restore it with the recovery code" not in page
+    assert "this window can't do that yet" in page
+    assert 'href="/people"' in page
+
+
+@pytest.mark.parametrize("failure", ["pending key", "password store", "database", "disk"])
+def test_people_opens_however_a_profile_fails_to(client, store, monkeypatch, failure):
+    whole, _ = store.create()
+    broken, _ = store.create()
+    store.set_active(whole)
+    if failure == "pending key":
+        store.secrets.delete(keys.key_name(broken))
+        store.secrets.set(keys.pending_key_name(broken), "not a key")
+    else:
+        import sqlcipher3
+
+        from stealth.profiles import store as profiles
+
+        error = {
+            "password store": UnicodeDecodeError("utf-16", b"\xff", 0, 1, "damaged"),
+            "database": sqlcipher3.DatabaseError("file is not a database"),
+            "disk": OSError(5, "Input/output error"),
+        }[failure]
+        really_open = profiles.open_db
+
+        def fail(path, key):
+            if broken in str(path):
+                raise error
+            return really_open(path, key)
+
+        monkeypatch.setattr(profiles, "open_db", fail)
+    page = client.get("/people")
+    assert page.status_code == 200
+    assert f'data-open="delete-{broken}"' in page.text
+    assert f"Profile {broken}" in page.text
 
 
 def test_welcome_and_settings_lead_to_setup(client):

@@ -32,7 +32,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from stealth import __version__
-from stealth.core.errors import StealthError
+from stealth.core.errors import DatabaseKeyError, StealthError
 from stealth.core.logging_scrub import scrub
 from stealth_app import (
     dashboard,
@@ -117,6 +117,8 @@ def error_page(request: Request, exc: BaseException) -> Response:
     if isinstance(exc, StealthError):
         status = 403 if isinstance(exc, dashboard.CsrfError) else 400
         heading, message, hint, details = "That didn't work", exc.message, exc.hint, ""
+        if isinstance(exc, DatabaseKeyError):
+            hint = dashboard.CANT_UNLOCK_HERE
     else:
         log.exception("page failed: %s", request.url.path, exc_info=exc)
         status, heading = 500, "Something went wrong"
@@ -135,10 +137,26 @@ def error_page(request: Request, exc: BaseException) -> Response:
             message=message,
             hint=hint,
             details=details,
+            # After an error nobody expected, it may be the profile on show that is damaged.
+            people=status == 500 or _showing_wont_open(request),
         )
     except Exception:  # the error page itself failed: fall back to plain text
         log.exception("error page failed")
         return PlainTextResponse(f"{heading}. {message}", status_code=status)
+
+
+def _showing_wont_open(request: Request) -> bool:
+    """True if the profile on show can't be opened and read: then hardly a page but People
+    works, and the error page has to lead there."""
+    store = request.app.state.dashboard.workspace.store
+    try:
+        if not store.list_ids():
+            return False
+        with store.open() as profile:
+            profile.person()  # every page reads this first; setup may have stopped before it
+            return False
+    except Exception:
+        return True
 
 
 def _has_token(request: Request, token: str) -> bool:

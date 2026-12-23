@@ -71,7 +71,7 @@ def connect(profile: Profile, account: MailAccount, password: str) -> None:
                 clock.now().isoformat(),
             ),
         )
-        profile.secrets.set(secret_name(profile, account.address), password)
+        profile.set_mailbox_password(account.address, password)
 
 
 def disconnect(profile: Profile, address: str) -> None:
@@ -81,7 +81,7 @@ def disconnect(profile: Profile, address: str) -> None:
             "DELETE FROM sender_request WHERE address = ? AND state = 'queued'", (address,)
         )
         conn.execute("DELETE FROM extra_mailbox WHERE address = ?", (address,))
-        profile.secrets.delete(secret_name(profile, address))
+        profile.forget_mailbox_password(address)
 
 
 @dataclass(frozen=True)

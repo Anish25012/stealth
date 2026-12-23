@@ -4,6 +4,7 @@ from pathlib import Path
 import pytest
 import sqlcipher3
 
+from stealth import backup
 from stealth.core import paths
 from stealth.core.errors import DatabaseKeyError, ProfileError
 from stealth.db import connection, events
@@ -231,6 +232,310 @@ def test_starting_stealth_leaves_every_listed_profile_alone(store: ProfileStore)
     files = _files(store.root / profile_id)
     ProfileStore(store.secrets, home=store.home)
     _still_whole(store, profile_id, code, files)
+
+
+def test_starting_stealth_clears_one_profiles_leftovers_and_leaves_the_others_whole(
+    store: ProfileStore,
+):
+    kept, code = store.create()
+    files = _files(store.root / kept)
+    gone = store.root / ".deleting-0123456789ab"
+    gone.mkdir()
+    (gone / "stealth.db").write_bytes(b"left behind")
+    ProfileStore(store.secrets, home=store.home)
+    assert not gone.exists()
+    _still_whole(store, kept, code, files)
+
+
+# Files an earlier delete left behind, beside the same profile put back from a backup ------------
+
+
+def _delete_leaving_files(store: ProfileStore, profile_id: str, monkeypatch) -> Path:
+    """Delete a profile while something (a virus scanner, say) holds its files."""
+    monkeypatch.setattr(paths, "remove_folder", lambda folder: False)
+    with pytest.raises(ProfileError, match="couldn't be deleted"):
+        store.delete(profile_id)
+    monkeypatch.undo()
+    left = store.root / f".deleting-{profile_id}"
+    assert left.is_dir()
+    return left
+
+
+def _with_a_backup(store: ProfileStore, person: Person) -> tuple[str, str, bytes]:
+    profile_id, code = store.create()
+    with store.open(profile_id) as profile:
+        profile.save_person(person)
+        return profile_id, code, backup.seal(profile)
+
+
+def test_putting_a_backup_back_clears_what_an_earlier_delete_left(
+    store: ProfileStore, person: Person, monkeypatch
+):
+    profile_id, code, data = _with_a_backup(store, person)
+    left = _delete_leaving_files(store, profile_id, monkeypatch)
+    assert backup.open_backup(store, data, code) == profile_id
+    assert not left.exists()
+    with store.open(profile_id) as profile:
+        assert profile.person().display_name == person.display_name
+
+
+def test_a_profile_put_back_beside_leftovers_can_be_deleted(
+    store: ProfileStore, person: Person, monkeypatch
+):
+    """The leftovers used to stay for ever, and every later delete failed renaming onto them,
+    saying a file was in use when none was."""
+    profile_id, code, data = _with_a_backup(store, person)
+    left = _delete_leaving_files(store, profile_id, monkeypatch)
+    # The backup is put back while the leftovers can't be cleared (still held).
+    monkeypatch.setattr(paths, "remove_folder", lambda folder: False)
+    backup.open_backup(store, data, code)
+    monkeypatch.undo()
+    assert left.is_dir() and (store.root / profile_id).is_dir()
+
+    store.delete(profile_id)
+    assert profile_id not in store.list_ids()
+    assert list(store.root.iterdir()) == []
+
+
+def test_starting_stealth_clears_leftovers_beside_a_profile_put_back(
+    store: ProfileStore, person: Person, monkeypatch
+):
+    profile_id, code, data = _with_a_backup(store, person)
+    left = _delete_leaving_files(store, profile_id, monkeypatch)
+    monkeypatch.setattr(paths, "remove_folder", lambda folder: False)
+    backup.open_backup(store, data, code)
+    monkeypatch.undo()
+    files = _files(store.root / profile_id)
+
+    ProfileStore(store.secrets, home=store.home)
+    assert not left.exists()
+    _still_whole(store, profile_id, code, files)
+
+
+def test_leftovers_that_still_wont_go_are_named_and_the_profile_is_left_whole(
+    store: ProfileStore, person: Person, monkeypatch
+):
+    profile_id, code, data = _with_a_backup(store, person)
+    left = _delete_leaving_files(store, profile_id, monkeypatch)
+    monkeypatch.setattr(paths, "remove_folder", lambda folder: False)
+    backup.open_backup(store, data, code)
+    files = _files(store.root / profile_id)
+    with pytest.raises(ProfileError, match="Nothing was deleted") as caught:
+        store.delete(profile_id)
+    monkeypatch.undo()
+    assert "earlier" in caught.value.message
+    assert str(left) in (caught.value.hint or "")
+    _still_whole(store, profile_id, code, files)
+
+
+# A delete that stops at any step --------------------------------------------------------------
+
+
+def _secret_deletes_in_a_delete(store: ProfileStore) -> int:
+    """How many things a delete removes from the password store."""
+    profile_id, _ = store.create()
+    real, calls = store.secrets.delete, []
+
+    def counting(name: str) -> None:
+        calls.append(name)
+        real(name)
+
+    store.secrets.delete = counting  # type: ignore[method-assign]
+    try:
+        store.delete(profile_id)
+    finally:
+        store.secrets.delete = real  # type: ignore[method-assign]
+    return len(calls)
+
+
+def _nothing_left(store: ProfileStore, profile_id: str) -> None:
+    assert profile_id not in store.list_ids()
+    assert [name for name in store.secrets._values if profile_id in name] == []  # type: ignore[attr-defined]
+    assert list(store.root.iterdir()) == []
+
+
+def test_a_delete_stopped_at_any_password_store_step_is_finished_by_the_next_one(
+    store: ProfileStore, monkeypatch
+):
+    steps = _secret_deletes_in_a_delete(store)
+    assert steps >= 4
+    for stop_at in range(steps):
+        profile_id, _ = store.create()
+        store.secrets.set(f"mail-password:{profile_id}", "pw")
+        store.secrets.set(f"hibp-api-key:{profile_id}", "key")
+        real, seen = store.secrets.delete, []
+
+        def power_cut(name: str, real=real, seen=seen, stop_at=stop_at) -> None:
+            if len(seen) == stop_at:
+                raise RuntimeError("the computer went off")
+            seen.append(name)
+            real(name)
+
+        monkeypatch.setattr(store.secrets, "delete", power_cut)
+        with pytest.raises(RuntimeError):
+            store.delete(profile_id)
+        monkeypatch.setattr(store.secrets, "delete", real)
+        assert profile_id in store.list_ids()  # still listed, so the person can finish it
+
+        ProfileStore(store.secrets, home=store.home)  # starting again guesses nothing
+        assert (store.root / f".deleting-{profile_id}").is_dir()
+        store.delete(profile_id)
+        _nothing_left(store, profile_id)
+
+
+def test_a_delete_stopped_while_writing_the_list_is_finished_by_the_next_one(
+    store: ProfileStore, monkeypatch
+):
+    profile_id, _ = store.create()
+    store.secrets.set(f"mail-password:{profile_id}", "pw")
+
+    def power_cut(index: dict[str, object]) -> None:
+        raise RuntimeError("the computer went off")
+
+    monkeypatch.setattr(store, "_write_index", power_cut)
+    with pytest.raises(RuntimeError):
+        store.delete(profile_id)
+    monkeypatch.undo()
+    assert profile_id in store.list_ids()
+
+    ProfileStore(store.secrets, home=store.home)
+    assert (store.root / f".deleting-{profile_id}").is_dir()
+    store.delete(profile_id)
+    _nothing_left(store, profile_id)
+
+
+# The list of profiles can't be read -----------------------------------------------------------
+
+
+def test_starting_stealth_deletes_nothing_when_the_list_of_profiles_is_missing(
+    store: ProfileStore,
+):
+    """No list isn't the same as an empty list: a folder is never removed on a guess."""
+    profile_id, _ = store.create()
+    aside = store.root / f".deleting-{profile_id}"
+    (store.root / profile_id).rename(aside)
+    files = _files(aside)
+    store.index_path.unlink()
+    ProfileStore(store.secrets, home=store.home)
+    assert _files(aside) == files
+
+
+@pytest.mark.parametrize(
+    "text", ["[]", '{"active": null}', '{"profiles": 3, "active": null}', '"profiles"', "{oops"]
+)
+def test_starting_stealth_copes_with_a_list_of_profiles_it_cannot_read(
+    store: ProfileStore, text: str
+):
+    profile_id, _ = store.create()
+    aside = store.root / f".deleting-{profile_id}"
+    (store.root / profile_id).rename(aside)
+    files = _files(aside)
+    store.index_path.write_text(text, encoding="utf-8")
+    ProfileStore(store.secrets, home=store.home)  # doesn't fail, and deletes nothing
+    assert _files(aside) == files
+
+
+# Saying what really happened ------------------------------------------------------------------
+
+
+def test_finishing_a_delete_never_puts_the_folder_back_first(store: ProfileStore, monkeypatch):
+    """The first delete removed the key and stopped. The second used to move the folder back
+    under its own name to read it, then aside again: stopped there (a scanner had a file open)
+    it said "Nothing was deleted", with the key already gone, and the profile no longer read as
+    half deleted. Now it is read where it lies."""
+    profile_id, _ = store.create()
+    real = store.secrets.delete
+
+    def stop_after_the_key(name: str) -> None:
+        real(name)
+        if name == keys.key_name(profile_id):
+            raise RuntimeError("the computer went off")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "delete", stop_after_the_key)
+        with pytest.raises(RuntimeError):
+            store.delete(profile_id)
+    assert store.half_deleted(profile_id)
+
+    def in_use(self: Path, target: Path) -> Path:
+        raise PermissionError(5, "Access is denied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", in_use)
+        store.delete(profile_id)
+    assert profile_id not in store.list_ids()
+    assert list(store.root.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        "not json",
+        '{"a": 1}',
+        '["db-key"]',
+        '["../other"]',
+        '["' + "g" * 63 + ':"]',
+        "[5, null]",
+        "5",
+        "null",
+    ],
+)
+def test_a_damaged_list_of_mailbox_passwords_points_a_delete_at_nothing_else(
+    store: ProfileStore, damaged: str
+):
+    """The list is only ever a list of this profile's own mailbox passwords, whatever is in it."""
+    from stealth.profiles.store import listed_mailbox_secrets, mailbox_list_name
+
+    profile_id, _ = store.create()
+    other, _ = store.create()
+    store.secrets.set(mailbox_list_name(profile_id), damaged)
+    assert listed_mailbox_secrets(store.secrets, profile_id) == []
+    before = {name for name in store.secrets._values if other in name}
+    store.delete(profile_id)
+    assert {name for name in store.secrets._values if other in name} == before
+    assert [name for name in store.secrets._values if profile_id in name] == []
+
+
+def test_a_delete_that_fails_for_another_reason_doesnt_blame_a_file_in_use(
+    store: ProfileStore, monkeypatch
+):
+    profile_id, code = store.create()
+    files = _files(store.root / profile_id)
+
+    def refuse(self: Path, target: Path) -> Path:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    with pytest.raises(ProfileError, match="Nothing was deleted") as caught:
+        store.delete(profile_id)
+    monkeypatch.undo()
+    assert "in use" not in caught.value.message
+    assert "No space left on device" in (caught.value.hint or "")
+    _still_whole(store, profile_id, code, files)
+
+
+# A key in the password store that isn't a key -------------------------------------------------
+
+
+@pytest.mark.parametrize("stored", ["not a key", "abcd", ""])
+def test_a_garbled_key_in_the_password_store_is_reported_as_a_key_that_doesnt_work(
+    store: ProfileStore, stored: str
+):
+    profile_id, code = store.create()
+    store.secrets.set(keys.key_name(profile_id), stored)
+    with pytest.raises(DatabaseKeyError), store.open(profile_id):
+        pass
+    store.restore_key(profile_id, code)  # and the recovery code puts it right
+    with store.open(profile_id) as profile:
+        assert profile.settings() is not None
+
+
+@pytest.mark.parametrize("stored", ["not a key", "abcd"])
+def test_a_profile_with_a_garbled_key_can_still_be_deleted(store: ProfileStore, stored: str):
+    profile_id, _ = store.create()
+    store.secrets.set(keys.key_name(profile_id), stored)
+    store.delete(profile_id)
+    _nothing_left(store, profile_id)
 
 
 def test_unknown_profile_errors(store: ProfileStore):

@@ -86,13 +86,25 @@ def unwrap_text(code: str, wrapped: str) -> bytes:
 
 def load_db_key(store: SecretStore, profile_id: str) -> bytes:
     """Fetch a profile's database key from the keychain."""
-    value = store.get(key_name(profile_id))
+    try:
+        value = store.get(key_name(profile_id))
+    except ValueError:  # an entry the password store can't even read back as text
+        value = ""
     if value is None:
         raise DatabaseKeyError(
             "This profile's key isn't in your computer's password store.",
             hint="Restore it with the recovery code you saved during setup.",
         )
-    return bytes.fromhex(value)
+    try:
+        key = bytes.fromhex(value)
+    except ValueError:
+        key = b""
+    if len(key) != KEY_BYTES:
+        raise DatabaseKeyError(
+            "This profile's key in your computer's password store is damaged.",
+            hint="Restore it with the recovery code you saved during setup.",
+        )
+    return key
 
 
 def save_db_key(store: SecretStore, profile_id: str, key: bytes) -> None:

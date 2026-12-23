@@ -167,6 +167,9 @@ def open_backup(store: ProfileStore, data: bytes, code: str) -> str:
             "That profile is already on this computer.",
             hint="Nothing was changed. To use the backup instead, delete it under People first.",
         )
+    # Files an earlier delete of this profile couldn't clear would outlive it for ever beside
+    # the folder put back; if they still won't go, the next start or delete clears them.
+    store.clear_leftovers(profile_id)
     paths.ensure_private_dir(store.home)
     paths.ensure_private_dir(store.root)
     paths.ensure_private_dir(folder)
