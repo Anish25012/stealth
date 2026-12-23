@@ -197,6 +197,9 @@ ABOUT_THE_DATA = re.compile(
     r"\b(keep|kept|hold|held|store[sd]?)\b|"
     r"\b(data|information|details|records?|profiles?|accounts?)\b"
 )
+# Where data is kept. Looked for in the list wording too: "removed you from our database and
+# mailing list" is more than a mailing list.
+WHERE_DATA_IS = re.compile(r"\b(databases?|systems?|crm|files?|servers?)\b")
 ERASED = re.compile(
     r"\b(deleted|erased|purged|anonymi[sz]ed)\b(?!\s+(your|the|this)\s+(subscription|ticket|"
     r"message|e-?mail|enquiry|query))|"
@@ -1219,7 +1222,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         and (bool(erasures) or best.get(REMOVED, (0.0, ""))[0] < STRONG)
         # Nothing else in the reply is about the data, whatever it says: deleted in other
         # words, begun, refused, not yet, finished. All of that is for the person to read.
-        and not ABOUT_THE_DATA.search(MARKETING_LIST.sub(" ", flat)),
+        and not ABOUT_THE_DATA.search(MARKETING_LIST.sub(" ", flat))
+        and not WHERE_DATA_IS.search(flat),
     )
 
 
