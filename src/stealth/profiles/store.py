@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import shutil
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -192,6 +191,9 @@ class Profile:
         return f"{self.mail_secret_name}:{digest}"
 
 
+DELETING = ".deleting-"  # before a profile's id: its folder on the way out, never opened
+
+
 class ProfileStore:
     """Creates, opens and deletes profiles under the app-data folder."""
 
@@ -200,6 +202,26 @@ class ProfileStore:
         self.home = home or paths.app_home()
         self.root = paths.profiles_dir(self.home)
         self.index_path = self.home / "index.json"
+        self._finish_deletes()
+
+    def _finish_deletes(self) -> None:
+        """Delete what's left of profiles deleted earlier, whose files something had open then.
+
+        Only folders `delete` set aside, and only once their profile is off the list: a
+        folder whose profile is still listed belongs to a delete that stopped, which the next
+        `delete` starts again."""
+        if not self.root.is_dir():
+            return
+        left = [folder for folder in self.root.glob(f"{DELETING}*") if folder.is_dir()]
+        if not left:
+            return
+        try:
+            listed = set(self.list_ids())
+        except (OSError, ValueError):
+            return  # the list can't be read: delete nothing on a guess
+        for folder in left:
+            if folder.name.removeprefix(DELETING) not in listed:
+                paths.remove_folder(folder)
 
     def _read_index(self) -> dict[str, Any]:
         if not self.index_path.exists():
@@ -353,11 +375,23 @@ class ProfileStore:
             return []
 
     def delete(self, profile_id: str) -> None:
-        """Permanently remove a profile, its evidence and its keys."""
+        """Permanently remove a profile, its evidence and its keys: all of it, or none of it."""
         if profile_id not in self.list_ids():
             raise ProfileError(f"No profile with id {profile_id}.")
-        extra = self._extra_mailbox_secrets(profile_id)  # read before the database goes
-        shutil.rmtree(self.root / profile_id)
+        folder, going = self.root / profile_id, self.root / f"{DELETING}{profile_id}"
+        try:
+            if going.exists() and not folder.exists():
+                going.rename(folder)  # a delete stopped just after setting it aside: start again
+            extra = self._extra_mailbox_secrets(profile_id)  # read before the database goes
+            if folder.exists():
+                # Setting the whole folder aside in one step is the point of no return. Windows
+                # refuses while any file in it is open, and then nothing at all has gone.
+                folder.rename(going)
+        except OSError as exc:
+            raise ProfileError(
+                "Nothing was deleted, because one of this profile's files is in use.",
+                hint="Close anything else that's using Stealth, then try again.",
+            ) from exc
         for name in extra:
             self.secrets.delete(name)
         self.secrets.delete(keys.key_name(profile_id))
@@ -369,3 +403,9 @@ class ProfileStore:
         if index["active"] == profile_id:
             index["active"] = index["profiles"][0] if index["profiles"] else None
         self._write_index(index)
+        if going.exists() and not paths.remove_folder(going):
+            raise ProfileError(
+                "The profile is deleted, but some of its files couldn't be deleted yet.",
+                hint="Something else has them open. Stealth will delete them the next time it "
+                f"starts. They are in {going}.",
+            )

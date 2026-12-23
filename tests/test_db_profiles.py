@@ -1,6 +1,10 @@
+import sys
+from pathlib import Path
+
 import pytest
 import sqlcipher3
 
+from stealth.core import paths
 from stealth.core.errors import DatabaseKeyError, ProfileError
 from stealth.db import connection, events
 from stealth.profiles import keys
@@ -123,6 +127,110 @@ def test_delete_removes_folder_and_keys(store: ProfileStore):
     store.delete(b)
     with pytest.raises(ProfileError):
         store.active_id()
+
+
+# Deleting is all or nothing --------------------------------------------------------------------
+
+
+def _files(folder: Path) -> list[str]:
+    return sorted(str(path.relative_to(folder)) for path in folder.rglob("*"))
+
+
+def _still_whole(store: ProfileStore, profile_id: str, code: str, files: list[str]) -> None:
+    assert _files(store.root / profile_id) == files
+    assert profile_id in store.list_ids()
+    store.secrets.delete(keys.key_name(profile_id))
+    store.restore_key(profile_id, code)  # the recovery code still opens it
+    with store.open(profile_id) as profile:
+        assert profile.settings() is not None
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="only Windows refuses to delete an open file")
+def test_a_profile_with_a_file_in_use_is_not_half_deleted(store: ProfileStore):
+    """Windows won't delete a file another program has open. Deleting used to stop half-way:
+    the recovery file gone, the database left, the profile still listed and its keys kept."""
+    profile_id, code = store.create()
+    folder = store.root / profile_id
+    files = _files(folder)
+    with (folder / "stealth.db").open("rb"), pytest.raises(ProfileError, match="in use"):
+        store.delete(profile_id)
+    _still_whole(store, profile_id, code, files)
+
+    store.delete(profile_id)  # and once nothing is using it, it goes
+    assert not folder.exists()
+    assert profile_id not in store.list_ids()
+
+
+def test_a_profile_that_cannot_be_moved_aside_is_left_whole(store: ProfileStore, monkeypatch):
+    """The same on any computer: if the folder can't be taken away in one go, nothing goes."""
+    profile_id, code = store.create()
+    files = _files(store.root / profile_id)
+
+    def refuse(self: Path, target: Path) -> Path:
+        raise PermissionError(5, "Access is denied")
+
+    monkeypatch.setattr(Path, "rename", refuse)
+    with pytest.raises(ProfileError, match="in use"):
+        store.delete(profile_id)
+    monkeypatch.undo()
+    _still_whole(store, profile_id, code, files)
+
+
+def test_a_profile_whose_folder_has_gone_can_still_be_deleted(store: ProfileStore):
+    """Someone tidied the folder away by hand: the profile mustn't stay in the list for ever."""
+    profile_id, _ = store.create()
+    assert paths.remove_folder(store.root / profile_id)
+    store.delete(profile_id)
+    assert profile_id not in store.list_ids()
+    assert store.secrets.get(keys.key_name(profile_id)) is None
+
+
+def test_a_delete_that_stopped_half_way_is_finished_by_the_next_one(
+    store: ProfileStore, monkeypatch
+):
+    profile_id, _ = store.create()
+    real = store.secrets.delete
+
+    def power_cut(name: str) -> None:
+        raise RuntimeError("the computer went off")
+
+    monkeypatch.setattr(store.secrets, "delete", power_cut)
+    with pytest.raises(RuntimeError):
+        store.delete(profile_id)
+    monkeypatch.setattr(store.secrets, "delete", real)
+    files = _files(store.root / f".deleting-{profile_id}")
+    ProfileStore(store.secrets, home=store.home)  # starting Stealth again touches nothing...
+    assert _files(store.root / f".deleting-{profile_id}") == files  # ...of a profile still listed
+
+    store.delete(profile_id)
+    assert profile_id not in store.list_ids()
+    assert store.secrets.get(keys.key_name(profile_id)) is None
+    assert list(store.root.iterdir()) == []
+
+
+def test_files_that_would_not_go_are_deleted_the_next_time_stealth_starts(
+    store: ProfileStore, monkeypatch
+):
+    """After the point of no return a file can still be held for a moment (a virus scanner,
+    say). The person is told, and what's left goes the next time Stealth starts."""
+    profile_id, _ = store.create()
+    monkeypatch.setattr(paths, "remove_folder", lambda folder: False)
+    with pytest.raises(ProfileError, match="couldn't be deleted"):
+        store.delete(profile_id)
+    monkeypatch.undo()
+    assert profile_id not in store.list_ids()  # it is gone as far as Stealth is concerned
+    assert store.secrets.get(keys.key_name(profile_id)) is None
+    assert list(store.root.iterdir()) != []  # but its files are still on the disk
+
+    ProfileStore(store.secrets, home=store.home)
+    assert list(store.root.iterdir()) == []
+
+
+def test_starting_stealth_leaves_every_listed_profile_alone(store: ProfileStore):
+    profile_id, code = store.create()
+    files = _files(store.root / profile_id)
+    ProfileStore(store.secrets, home=store.home)
+    _still_whole(store, profile_id, code, files)
 
 
 def test_unknown_profile_errors(store: ProfileStore):

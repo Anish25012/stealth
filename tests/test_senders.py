@@ -209,6 +209,29 @@ def test_deleting_a_profile_leaves_no_mailbox_password_behind(store, profile, ac
     assert left == []
 
 
+def test_a_delete_that_stopped_half_way_still_removes_the_mailbox_password(
+    store, profile, account, case, monkeypatch
+):
+    """The password is filed under the address, which only the database knows: the delete that
+    finishes the job has to be able to read it."""
+    senders.connect(profile, account, "app-password")
+    profile.conn.close()
+    real = store.secrets.delete
+
+    def power_cut(name: str) -> None:
+        raise RuntimeError("the computer went off")
+
+    monkeypatch.setattr(store.secrets, "delete", power_cut)
+    with pytest.raises(RuntimeError):
+        store.delete(profile.id)
+    monkeypatch.setattr(store.secrets, "delete", real)
+
+    store.delete(profile.id)
+    left = [name for name in store.secrets._values if profile.id in name]
+    assert left == []
+    assert list(store.root.iterdir()) == []
+
+
 def test_a_profile_that_cannot_be_opened_can_still_be_deleted(store, profile):
     from stealth.profiles import keys
 
