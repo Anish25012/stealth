@@ -1,159 +1,166 @@
 # Handoff
 
-**Goal now:** release 0.4.0 (the redesign), then three features, each on its own branch with a
-**draft** pull request that the maintainer reviews: multiple emails and "Your details", fewer
-and clearer "Needs you" items, and a polish pass.
+**Goal now:** one release candidate that combines every open draft pull request, for the
+maintainer to try and decide on. **Nothing may be merged, tagged, released or sent** without
+the maintainer saying so. This file, on the `release-candidate` branch, is the handoff of record.
 
-## Start here: the work moved to another computer on 23 December 2026
+## Where things stand: 23 December 2026 (newest; read this first)
 
-Everything is on GitHub. Nothing is merged, released or sent, and nothing may be without the
-maintainer saying so. This file (on the `polish` branch) is the handoff of record.
+**0.4.1 is released.** The maintainer gave permission for exactly that: #43 was merged
+(`main` is c0e21d1, tag `v0.4.1`), the installer, checksums and signature were checked, an
+upgrade of a 0.4.0 demo profile and three half-finished 0.4.0 profiles were tested with made-up
+data, and 0.4.0 sees 0.4.1 as an update. That permission is used up: everything else stays a
+draft.
 
-**Open draft pull requests**
+**The release candidate** is the branch `release-candidate`, draft pull request #44. It is
+`polish` (which holds #37, #38 and #40) with these merged in, in this order:
+`loop/status-consistency` (#42), `loop/recover-guard` (no pull request of its own),
+`loop/no-duplicate-complaint` (#39), `loop/reply-reading` (#41), `loop/installer-test` (tests only,
+no pull request of its own). Version 0.5.0 and its release notes are a suggestion for the
+maintainer to change.
 
-| PR | Branch (tip) | Base | What |
-|----|--------------|------|------|
-| #37 | `multiple-emails` (66ad523) | `main` | Several email addresses, Your details, the sending mailbox |
-| #38 | `needs-you` (7dba62f) | `multiple-emails` | Needs you as a to-do list, and less on it |
-| #40 | `polish` (this branch) | `needs-you` | Polish pass (rounds 1 to 4; round 5 not run) |
-| #39 | `loop/no-duplicate-complaint` (bedbc8a) | `main` | Never send a complaint, answer or chase twice; daily limit covers answers |
-| #41 | `loop/reply-reading` (485cbcd) | `needs-you` | Read replies more carefully before acting on them |
-| #42 | `loop/status-consistency` (1e60aeb) | `needs-you` | Small fixes that send nothing: reports, website reader, logs, profile delete |
-| #43 | `loop/recovery-rotate` (2ffbc9e) | `main` | A change of recovery code that stops half-way loses nothing |
+| PR | Branch (tip) | Base | State |
+|----|--------------|------|-------|
+| #37 | `multiple-emails` (74a5bcd) | `main` | Draft. Whole suite and GitHub's required jobs pass. |
+| #38 | `needs-you` (8eeac6a) | `multiple-emails` | Draft. Same. Its second safety review of `inbox/verify.py` and `forms/` is still owed. |
+| #40 | `polish` (d2ac2b9) | `needs-you` | Draft. Same. |
+| #42 | `loop/status-consistency` (f724ffe) | `needs-you` | Draft. Findings A1, A2, A5 to A9 fixed and reviewed. |
+| #39 | `loop/no-duplicate-complaint` (aca17c9) | `main` | Draft, NEEDS the maintainer. A3 and the test gap fixed; A4 queued. |
+| #41 | `loop/reply-reading` (72cea93) | `needs-you` | Draft, NEEDS the maintainer. Twelve review rounds in all; see its description. |
+| none | `loop/recover-guard` (e7b797b) | `main` | Pushed, no pull request of its own; reviewed (ready). In the release candidate. |
+| none | `loop/installer-test` (306d4b0) | `main` | Pushed, no pull request of its own; tests only, reviewed (ready). In the release candidate. |
+| #43 | (merged) | `main` | Released as 0.4.1. |
 
-One more branch has no pull request of its own: `loop/reread-filed` (661b92b), four commits on
-top of `loop/reply-reading`. It belongs in #41 once it is finished (see below).
+All of them carry 0.4.1. #39 to #42 and the release candidate are labelled **Codex review
+pending**: Codex was out of usage until 27 December 2026, so a fresh Claude reviewer that took
+no part in each change reviewed it instead.
 
-#39 to #43 carry the label **Codex review pending**: Codex was out of usage until 27 December
-2026, so a fresh Claude reviewer that took no part in the change reviewed them instead. Codex
-reviews every labelled pull request when it is back; the label comes off only then.
+**Overlaps settled in the release candidate**
+- `src/stealth/followups.py`: both `file_repeat` (#38) and `_details_give_phone` (#39) are kept.
+- `src/stealth_app/templates/error.html`: with `people` set the page offers "Open People" and
+  "Try the dashboard again" (#42); otherwise polish's "Go back and try again" button (#40).
+- `src/stealth/profiles/store.py`: #42's delete, 0.4.1's rotation and the recover fix merged
+  without conflict; delete removes the pending and previous keys.
 
-Other branches that exist only on the old computer (`emails-*`, `needs-*`,
-`redesign-direction-b`) were workers' branches and are wholly contained in pushed branches:
-there is nothing to carry over. The improvement loop's rules and its long log are the
-maintainer's own notes and are deliberately not in git; a new session is given them directly.
+**Checks on the release candidate**
+- On this computer at 94d7817 (the code is unchanged since; later commits only touch this file):
+  whole suite 2,389 passed, 1 skipped (a Linux and Mac permissions test), 3 failed (the
+  antivirus-only `test_loopback_tls` cases, see below); `ruff check`, `ruff format --check` and
+  `mypy` pass.
+- A copy of a 0.4.0 demo profile (made-up data) opened with this code: schema 9 to 11, every
+  case, letter and reply still there, the database opens, the recovery code can be changed and
+  used, a person can be deleted. 31 checks, all good.
+- Screenshots of every page, light and dark, from the demo: 70, no console errors.
+- Reviews: each part by a fresh Claude reviewer that took no part in it. The combined result
+  had five more rounds; the last verdict was "ready once the suite is green".
+- GitHub's own run (tests on Linux and Windows, and the Windows installer build) is on the pull
+  request. **The installer has not been run on this computer** (the antivirus); try it on the
+  laptop.
 
-**On the new computer:** clone, make the virtual environment and install as CLAUDE.md says, then
-one git worktree per branch you work on. The four checks (whole test suite, `ruff check .`,
-`ruff format --check .`, `mypy`) must pass on a branch before it is pushed. pytest's summary line
-is often hidden: go by the exit code.
+**Working on this computer.** Worktrees are under `C:\Users\anish\Desktop\Stealth-wt\<name>`;
+one virtual environment in the main clone (`C:\Users\anish\Desktop\Stealth\.venv`), run with
+`PYTHONPATH` set to the worktree's `src`.
 
-## Where things stand: desktop session, 23 December 2026 (newest; read this first)
-
-**The plan changed.** The maintainer can't review seven pull requests one by one. So: finish
-the review fixes below, start no new improvements (new problems go in the queue), then combine
-#37 to #43 into ONE release candidate branch with one draft pull request, let GitHub build the
-Windows installer from it, test upgrading a copy of a 0.4.0 demo profile, and stop with: the
-installer link, a plain-English list of changes, screenshots, and only the decisions that
-really need the maintainer. Never merge or release. If #43 is ready well before the rest, say
-so: it may be released alone as 0.4.1.
-
-Worktrees on this computer are under `C:\Users\anish\Desktop\Stealth-wt\<name>`; one
-virtual environment, in the main clone (`C:\Users\anish\Desktop\Stealth\.venv`), run with
-`PYTHONPATH` set to the worktree's `src`. On this computer `tests/test_verify_relay.py::
-test_loopback_tls` (3 cases) fails on every `needs-you`-based branch and passes on GitHub: it
-is this computer (Norton is installed), not the code. Don't count it; don't touch Norton.
-
-**Nothing below is pushed yet.** Local commits and uncommitted work, per worktree:
-
-| Worktree (branch) | State | Left to do |
-|---|---|---|
-| `recovery-rotate` (#43) | 083c703 + uncommitted fixes in `profiles/store.py`, `tests/test_backup.py` | Fifth review running. Then whole suite, commit, push, rewrite the PR text |
-| `no-duplicate-complaint` (#39) | e71765d + uncommitted simplification (`followups.py`, `tests/test_reply_types.py`) | Whole suite running. Commit, third review, push, update the PR text |
-| `status-consistency` (#42) | 5adadb9 committed, all four checks pass | Third review (of the last edits only) running. Then push, update the PR text |
-| `reread-filed` (for #41) | 661b92b + uncommitted worker fixes (classifier, reread, addresses, tests) | Worker on its second round. Then my checks, whole suite, a third review, commit, fast-forward `loop/reply-reading`, push, update #41, delete this branch |
-| `needs-you` (#38) | 974a2c2 committed: the screenshot tool's demo form uses an unseen window | Push. Fixes the red Linux check on #38, #41, #42 (to be proved by GitHub) |
-| `polish` (#40) | ca43cb5 committed: fast clicks on the theme | Whole suite, push. Fixes the red check on #40 (to be proved by GitHub) |
-
-**What the reviews of this session's fixes found, in short**
-
-- **#43.** Review 2 (of 54d4116..2ffbc9e) found the lock and waiting-file gaps, fixed in
-  083c703. Review 3 found 083c703 itself could send a database back two keys (a spare key
-  left by one change was believed by the next): fixed by noting the way back BEFORE the new
-  recovery file is written. Review 4 found that fix locked out a profile that 0.4.0 had left
-  half-way: fixed, and such a profile is now put back so the old code works again (checked
-  against real 0.4.0 code). One state can't be mended alone and is said so in the PR text:
-  0.4.0 stopped after saving its new key but before swapping the recovery file. It opens; the
-  code on paper still restores; changing the code again makes it whole.
-- **#39.** "A refused send doesn't use up the day's room" failed review twice (three bad
-  addresses could stop every answer; refusals still send the person's own copy). Dropped.
-  What is left is one change: what is due is sorted by the last day it can still go and cut
-  at the day's room. Finding A4 (an address refused every day takes a place every day) is NOT
-  fixed: it needs failures to be remembered. Queued.
-- **#42.** The storage side passed two reviews (42 stops of a delete, each retried). The pages
-  took three goes: People is now reachable whenever the profile on show can't be opened and
-  read, and nothing on it promises that the recovery code will work or points at a command the
-  installed app doesn't have.
-- **#41.** Second review of the reread work: one regression ("In this case we need..." was
-  filed) and older faults (reread hid an unread ask behind a later acknowledgement; a refusal
-  re-read as an acknowledgement still got a complaint; a controller letter could go to a
-  shared help-desk host or to a company the reply said not to contact; common closures still
-  filed). With the worker.
-
-**Building the release candidate (not started)**
-
-- Order to merge into a new branch cut from `polish` (which already holds #37, #38, #40):
-  `loop/reply-reading`, `loop/status-consistency`, `loop/no-duplicate-complaint`,
-  `loop/recovery-rotate`. Trial merges showed conflicts only in `src/stealth/followups.py`
-  (#39) and `src/stealth/profiles/store.py` (#43 against #42); expect `profiles/keys.py` and
-  `backup.py` to need a look too. #39 and #43 were cut from 0.3.4.
-- Then: all four checks, a fresh review of the combined result (the overlaps above all), push,
-  one draft pull request. The `package` job in `.github/workflows/ci.yml` builds the installer
-  for any pushed branch whose tests pass and uploads it as the artifact `stealth-Windows`.
-- Upgrade test: a 0.4.0 demo profile made with real 0.4.0 code is kept outside the repository
-  (in this session's scratch folder; remake it with 0.4.0's demo if it has gone). Open a COPY
-  with the release candidate's code: it must migrate, open again, and show its cases.
-
-**For the maintainer, so far** (each with a recommendation; none acted on)
-
-1. A second formal complaint can go in one round (`cycle._complaint_due` doesn't look at
-   `complaint_on`). A one-line fix worked in a reviewer's scratch copy. It is a sending rule,
-   so it waits. Recommend: yes.
-2. A recovery-code box in the app for a profile whose key is lost. Today only the command line
-   can do it, and the installed app has no command line. Recommend: yes, as its own change.
-3. Filing replies: a list of bad phrases can't be complete. Recommend, as its own change: file
-   a reply only when every sentence is known to be harmless, and show the rest.
-4. #39's A4 and "an email that may have gone is sent again at the next check": both need
-   Stealth to remember a try. Recommend: yes, as its own change, after the release.
-
-## In progress: the improvement loop (branches `loop/*`)
-
-Rounds 1 to 19 are done; what each found and proved is in the pull request descriptions. On
-23 December three independent reviewers read everything Codex had not seen. Their findings are
-below, with what has been done about each. A reviewer's word was never taken alone: every
-finding marked fixed or confirmed was reproduced first, with a failing test.
+**The antivirus on this computer** (BT Cyber Threat Protect, Norton underneath). Never turn it
+off, change it or add exceptions.
+- `tests/test_verify_relay.py::test_loopback_tls` (3 cases) fails here on every branch that
+  holds #38 and passes on GitHub: the antivirus swaps the test server's certificate for its own
+  ("Norton Web/Mail Shield Self-signed Root"), and Stealth is right to refuse it. Don't count it.
+- `tests/test_app_update.py::test_a_locked_installer_still_runs` used to copy Windows'
+  `whoami.exe` under an installer's name; the antivirus reported `IDP.SideLoad.whoami1` and held
+  the copy, so the tests' temporary folder couldn't be deleted. Fixed on `loop/installer-test`
+  (in the release candidate). **On a branch without that fix, leave the test out locally**
+  (`--deselect tests/test_app_update.py::test_a_locked_installer_still_runs`); GitHub runs it.
+  What the fix no longer proves: that a file in the private `updates` folder can really be
+  started. A real update ("Install now") covers that.
+- Leftover folders `%TEMP%\stealth-tests-*` each hold one blocked copy. They are the
+  maintainer's to delete or leave.
+ The whole suite takes
+7 to 11 minutes: run one at a time. pytest's summary line is often hidden: go by the exit code.
 
 ### Next steps, in this order
 
-1. **#43 `loop/recovery-rotate`.** The two newest commits (9fcdfc3, 2ffbc9e) answer the
-   reviewer's three serious findings (C1 to C3 below). On 2ffbc9e the whole suite, ruff, format
-   and mypy pass, and each new safeguard fails a test when removed. **Not yet reviewed:** the
-   second review was stopped for the move. Do: a fresh review of `git diff 54d4116..2ffbc9e`;
-   fix what is real; then rewrite the pull request description, which still describes 54d4116.
-2. **`loop/reread-filed`** (worktree on top of `loop/reply-reading`). Commits: 16806d5
-   (`stealth reread` brings back a filed acknowledgement that hid something), db3d80c (a support
-   address is never written to as the controller), ad06415 (reading again goes by what has
-   happened since, not by row numbers), 661b92b (contractions, "only possible" wordings,
-   everyday footers). **661b92b is unfinished:** the classifier, reply-type and lifecycle tests,
-   ruff, format and mypy pass, but the whole suite has not been run on it and nothing after
-   485cbcd has been reviewed. Do: run the whole suite; fresh review of
-   `git diff 485cbcd..661b92b`; fix; then fast-forward `loop/reply-reading` to it, push, add
-   sections to #41's description (reading again; the review's fixes), and delete
-   `loop/reread-filed`.
-3. **#42 `loop/status-consistency`**: findings A1, A2, A5 to A9 below. None is fixed yet.
-4. **#39 `loop/no-duplicate-complaint`**: findings A3, A4 and the test gap in A9. Not fixed yet.
-5. **The queue** (one improvement at a time, each with a failing test first):
-   - A company's page shows a "Next check" date in the past for late cases (the strip under
-     "Where this stands" in `case.html`). The newest templates are on `polish`, so base an
-     interface fix there, not on `needs-you`.
-   - Confirmation links (`inbox/verify.py`): read each rule against the list in CLAUDE.md and
-     look for one with no test.
-   - "We will respond to you by 5 January 2027" reads as unknown; making it an acknowledgement
-     would raise a reading, so check what a late date means for the deadline first.
-   - The daily check when the mailbox sign-in dies half-way: is anything left half-done?
-   - Spare: live rebuild; what `paths.remove_folder` is pointed at.
-6. **When Codex is back:** review every pull request labelled "Codex review pending", and the
-   second safety review of `inbox/verify.py` and `stealth/forms/*` that #38 still wants.
+1. The maintainer tries the installer from the release candidate's GitHub run and decides (see
+   "For the maintainer" below). **Do nothing to `main` and tag nothing until then.**
+2. From 27 December 2026 Codex is back: have it review the release candidate (and each pull
+   request labelled "Codex review pending"), and do the second safety review of
+   `src/stealth/inbox/verify.py` and `src/stealth/forms/` that #38 asks for. Fix what is real,
+   with a failing test first, on the branch the fault belongs to; merge that branch into
+   `release-candidate` again.
+3. Start no new improvements until the maintainer has decided. New problems go in the queue
+   (the maintainer's own notes, not in git).
+4. If the maintainer says to release: merge order is #37, #38, #40, then #42, #39, #41 (or the
+   release candidate as one), then tag from `main`; the release job makes a DRAFT release.
+
+### Queue (not started; none may be started without the maintainer)
+
+1. A second formal complaint can go in one round (`cycle._complaint_due` doesn't look at
+   `complaint_on`). A sending rule, so it waits for the maintainer.
+2. A recovery-code box in the app for a profile whose key is lost (only the command line can
+   do it, and the installed app has no command line).
+3. Remember a send that failed or may have gone (#39's A4: an address refused every day takes
+   a place every day; an email that may have gone is sent again at the next check).
+4. File a reply only when every sentence is known to be harmless (a list of bad wordings can't
+   be complete).
+5. Reading again never re-finds an ask after an earlier reread or an extension moved the case.
+6. The general error page says "Nothing was sent", which can be untrue after a form was sent.
+7. A read-only `recovery.lock` makes `stealth recover` fail with a raw error.
+8. `store.open` with `stealth.db` away, an old half-finished change of code and its spare key:
+   an empty database is made and the spare key tidied away (see "For the maintainer" 3).
+9. Requests from another address (`cycle._extra_mail`) go before the automatic answers, so one
+   can take an answer's last place on its last day.
+10. A phone number added later still goes in the relationship, ID and "details" answers
+    (`senders.message_for`); only the "number with its country code" answer is limited.
+11. A case that `reread` settles gets no `auto_settled` event.
+12. `delete` neither takes nor checks `recovery.lock`: safe on Windows (the open lock file
+    blocks the rename), not shown safe on Linux or macOS.
+13. A repeated question is still filed when only the subject, an attachment or text below the
+    quoted letter is new.
+14. "We have removed your details from our mailing list" is recorded as deleted (`ERASED`
+    matches "removed your details"; older than #41).
+15. "We have removed you from our mailing list. We do not have anything else about you." is
+    still chased by Autopilot (0.4.1 recorded it as deleted). See "For the maintainer" 6.
+16. No test now starts a file from inside the private `updates` folder (the old one did, with
+    a copied Windows program that the antivirus blocked). A real update covers it.
+
+### For the maintainer (each with a recommendation; none acted on)
+
+1. **Try the release candidate, then say whether to release it as 0.5.0.** Recommend: not
+   before Codex has reviewed it (from 27 December) and the links and forms code has had its
+   second safety review. Web forms are off unless switched on, and sending a form unseen is
+   locked off in code.
+2. **Reply reading shows more harmless replies** (about 13 more of 60 everyday acknowledgements
+   than #41 as first opened). Recommend: accept; a filed ask costs far more than a look.
+3. **Opening a profile whose `stealth.db` file is away can lose a spare key** left by a
+   half-finished change of recovery code from 0.4.0 or earlier. In 0.4.1 too. Rare. Recommend:
+   fix before 0.5.0 (refuse to open a missing or empty database when a recovery file exists).
+4. **A second formal complaint can go in one round.** Recommend: fix, as its own reviewed
+   change (it is a sending rule).
+5. **The version number and the release notes** are suggestions: 0.5.0, `packaging/release-notes.md`.
+6. **Should Autopilot chase "you only stopped marketing" answers at all?** It now chases
+   only when the reply says nothing else about the data, which five review rounds showed a
+   list of words can't fully decide. Recommend: keep it as it is for 0.5.0 (every gap found
+   was closed, and the known one left is rare), and turn the chase into a Needs you item when
+   queue item 4 is done.
+7. **The antivirus on the desktop** blocks nothing in Stealth itself that I could see, but
+   the published 0.4.1 installer gives "access is denied" there and I could not find out
+   why from here. Its history will say. The installed copy on the desktop looks half-updated.
+8. Later, each as its own change: a recovery-code box in the app; remembering sends that
+   failed; filing a reply only when every sentence is known to be harmless.
+
+### Dropped; don't retry without the maintainer
+
+- Ticking no answer when Stealth is unsure; whole-guard mutation runs.
+- "A refused send doesn't use up the day's room" (#39): failed review twice.
+- Narrow excuses for everyday footers in reply reading (a reason to get in touch first, "before
+  we process ... we will check our records", offices shut for a holiday): failed review five
+  times, the last with a hang. Those replies are shown.
+
+## History: the improvement loop's reviews (23 December 2026)
+
+Kept for the record. The section above is newer and wins wherever the two differ: every
+finding below marked open has since been fixed in its pull request, except A4 (queue 3) and
+the items listed under "Queue" and "For the maintainer" above.
 
 ### Review findings and where each stands
 
