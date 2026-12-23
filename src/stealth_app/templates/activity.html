@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_dash.html" import activity_list %}
+{% from "_macros.html" import icon %}
+{% block toolbar_start %}<a class="back" href="/">{{ icon("arrow-left", "s") }} Dashboard</a>{% endblock %}
+{% block main %}
+<div class="page-head">
+  <div>
+    <h1>Activity</h1>
+    <p>Everything Stealth and the companies have done, newest first.</p>
+  </div>
+</div>
+<section class="card">{{ activity_list(activity) }}</section>
+{% endblock %}

@@ -1,13 +1,12 @@
 {% from "_macros.html" import icon, csrf_field %}
 <!DOCTYPE html>
-<html lang="en-GB">
+<html lang="en-GB"{% if theme in ("dark", "light") %} data-theme="{{ theme }}"{% endif %}{% if ask_for_update %} data-ask-for-update{% endif %}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ title if title == "Stealth" else title ~ " · Stealth" }}</title>
 <link rel="stylesheet" href="/static/app.css">
-<script src="/static/theme.js"></script>
 <script src="/static/app.js" defer></script>
 {% block head %}{% endblock %}
 </head>
@@ -23,9 +22,10 @@
     <nav aria-label="Main">
       <ul class="nav">
         {% for href, label, glyph, matches in [
-          ("/", "Overview", "layout-dashboard", ["/"]),
-          ("/cases", "Companies", "building-2", ["/cases", "/companies"]),
-          ("/scan", "Scan", "search", ["/scan"]),
+          ("/", "Dashboard", "layout-dashboard", ["/", "/activity"]),
+          ("/cases", "Requests", "send", ["/cases"]),
+          ("/brokers", "Data brokers", "building-2", ["/brokers", "/companies"]),
+          ("/scan", "Exposure", "search", ["/scan"]),
           ("/protect", "Protect yourself", "shield", ["/protect", "/recovery", "/old-accounts"]),
           ("/needs", "Needs you", "inbox", ["/needs", "/approve"]),
           ("/reports", "Reports", "file-text", ["/reports"]),
@@ -54,6 +54,12 @@
       <div class="toolbar-start">{% block toolbar_start %}{% endblock %}</div>
       <div class="toolbar-end">
         {% block toolbar_end %}{% endblock %}
+        <form method="post" action="/settings/theme" class="theme-switch" role="group" aria-label="Light or dark">
+          {{ csrf_field(csrf) }}<input type="hidden" name="back" value="{{ path }}">
+          {% for value, label, glyph in [("dark","Dark","moon"),("light","Light","sun"),("system","Match Windows","monitor")] %}
+          <button type="submit" name="theme" value="{{ value }}" title="{{ label }}" aria-pressed="{{ "true" if (theme or "dark") == value else "false" }}">{{ icon(glyph, "s") }}<span class="visually-hidden">{{ label }}</span></button>
+          {% endfor %}
+        </form>
         {% if demo %}
         <span class="demo-chip" role="note">{{ icon("sparkles") }}<span>Demo: made-up data, nothing is sent</span></span>
         <form method="post" action="/demo/stop">

@@ -1,0 +1,51 @@
+name: Test signing
+# Signs with each key, the way the real jobs do, and checks the result against the public keys
+# built into the app. Publishes nothing. Run it by hand after changing a key, a signing tool or
+# its pinned packages, and before the first release that relies on them.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  update-key:
+    # Only on `main`, like the environments themselves.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release-signing
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: "python -m pip install --require-hashes --only-binary :all: -r tools/sign-requirements.txt"
+      - name: Sign a stand-in release
+        env:
+          PYTHONPATH: src
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: |
+          version=$(python -c "import stealth; print(stealth.__version__)")
+          mkdir artifacts
+          echo "stand-in" > "artifacts/Stealth-${version}-windows-setup.exe"
+          (cd artifacts && sha256sum * > SHA256SUMS)
+          python tools/sign_checksums.py artifacts
+          test -s artifacts/SHA256SUMS.sig
+
+  broker-list-key:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: broker-list
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: "python -m pip install --require-hashes --only-binary :all: -r tools/sign-list-requirements.txt"
+      - name: Sign the list without publishing it
+        env:
+          PYTHONPATH: src
+          BROKER_LIST_SIGNING_KEY: ${{ secrets.BROKER_LIST_SIGNING_KEY }}
+        run: |
+          python tools/sign_broker_list.py out
+          test -s out/brokers-2.json.sig

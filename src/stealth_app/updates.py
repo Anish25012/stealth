@@ -1,10 +1,9 @@
-"""Checking for a newer Stealth and a newer broker list, once a day.
+"""Checking for a newer Stealth and a newer broker list, at every launch and once a day.
 
 Both checks are plain downloads from GitHub: nothing about the person is sent, only the app's
-version in the user agent. A new app version is announced, never installed: the installers
-aren't code-signed, so the person downloads it themselves from the release page. A new broker
-list is installed straight away, but only after its signature is checked (see
-`stealth.registry.updater`).
+version in the user agent. A new app version is only offered: it's downloaded and installed if
+the person chooses "Install now" (see `app_update.py`). A new broker list is installed straight
+away, but only after its signature is checked (see `stealth.registry.updater`).
 
 The person can turn checking off in Settings. The state lives in the data folder, not a profile,
 because it's about this computer's copy of Stealth.
@@ -82,11 +81,18 @@ def due(state: UpdateState, now: datetime) -> bool:
     return state.enabled and (state.checked is None or now - state.checked >= EVERY)
 
 
+def newer_app(state: UpdateState, current: str = __version__) -> str | None:
+    """The newer version found by the last check, unless this copy has caught up since."""
+    latest = version_tuple(state.latest_app or "")
+    return state.latest_app if latest and latest > (version_tuple(current) or (0, 0, 0)) else None
+
+
 @dataclass(frozen=True)
 class CheckResult:
     state: UpdateState
     list_updated: bool
     new_app: str | None  # set the first time a newer version is seen, for the tray
+    ok: bool = True  # False if GitHub couldn't be reached or made no sense
 
 
 def check(
@@ -99,6 +105,7 @@ def check(
     state.checked_at = clock.now().isoformat()
     parts: list[str] = []
     list_updated = False
+    ok = True
     try:
         releases = json.loads(fetch(RELEASES_URL).decode("utf-8"))
         newest = newest_release(releases if isinstance(releases, list) else [])
@@ -115,13 +122,14 @@ def check(
         parts.append(outcome.message.rstrip(".").lower() if outcome.updated else "")
     except (StealthError, ValueError) as exc:
         message = exc.message if isinstance(exc, StealthError) else "GitHub's answer was garbled"
+        ok = False
         parts = [f"Couldn't check: {message.rstrip('.')}"]
     state.result = "; ".join(p for p in parts if p) + "."
     new_app = None
     if state.latest_app and state.announced != state.latest_app:
         new_app = state.announced = state.latest_app
     save(state, home)
-    return CheckResult(state, list_updated, new_app)
+    return CheckResult(state, list_updated, new_app, ok)
 
 
 def set_enabled(enabled: bool, home: Path | None = None) -> None:

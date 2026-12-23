@@ -1,42 +1,9 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
-{% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Companies</a>{% endblock %}
+{% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endblock %}
 {% block main %}
-<div class="page-head">
-  <div class="title">
-    {{ avatar(case.broker_name, "l") }}
-    <div>
-      <h1>{{ case.broker_name }}</h1>
-      <p>{{ case.broker_domain }} · Reference {{ case.ref }}</p>
-    </div>
-  </div>
-  <div>{{ badge(info) }}</div>
-</div>
-
-<div class="two-col">
-<div>
-  <section class="card" aria-labelledby="now-h">
-    <h2 id="now-h">Where this stands</h2>
-    <p class="lead">{{ explanation }}</p>
-    <dl class="facts">
-      {% if case.last_request_on %}<div><dt>Last letter sent</dt><dd>{{ case.last_request_on|day }}</dd></div>{% endif %}
-      {% if case.deadline_on %}<div><dt>Reply due by</dt><dd>{{ case.deadline_on|day }}</dd></div>{% endif %}
-      {% if case.complaint_on %}<div><dt>Complaint sent</dt><dd>{{ case.complaint_on|day }}</dd></div>{% endif %}
-      {% if case.next_action_on and case.next_action_on != case.deadline_on %}<div><dt>Next step</dt><dd>{{ case.next_action_on|day }}</dd></div>{% endif %}
-      <div><dt>Contact</dt><dd>{{ case.contact or "Web form only" }}</dd></div>
-    </dl>
-    {% if dead_contact %}
-    <div class="notice problem">
-      {{ icon("flag") }}
-      <p><strong>This company's address didn't work.</strong> Let the Stealth project know so the
-      list can be fixed for everyone: <a href="{{ dead_contact }}" target="_blank" rel="noopener noreferrer">report it on GitHub</a>
-      (opens in your web browser). Only the company's details are filled in, nothing about you,
-      and you see it before it's posted.</p>
-    </div>
-    {% endif %}
-  </section>
-
-  {% if case.status.value == "draft" %}
+{% set actions %}
+  {% if case.status.value == "draft" and info.group == "approve" %}
   <section class="card attention" aria-labelledby="draft-h">
     <h2 id="draft-h">This letter is waiting for your OK</h2>
     <p class="muted">Nothing is sent until you approve it.</p>
@@ -69,7 +36,7 @@
       {{ icon("sparkles") }}
       <div>
         <p><strong>Stealth's reading: {{ suggestion.label|lower }}.</strong>{% if not suggestion.confident %} It isn't sure, so check the reply yourself.{% endif %}</p>
-        {% if suggestion.quote %}<p class="reading-quote">“{{ suggestion.quote }}”</p>{% endif %}
+        {% if suggestion.quote and (not reply or reply.body|length > 400) %}<p class="reading-quote">“{{ suggestion.quote }}”</p>{% endif %}
         {% if suggestion.advice %}<p>{{ suggestion.advice }}</p>{% endif %}
         {% if suggestion.link %}<p>Their form: <a href="{{ suggestion.link }}" target="_blank" rel="noopener noreferrer">{{ suggestion.link }}</a> (opens in your web browser)</p>
         {% elif suggestion.kind == "form_required" %}<p>Stealth won't link to an address in an email it can't check. Use the privacy page on {{ case.broker_domain }} instead.</p>{% endif %}
@@ -110,36 +77,68 @@
   </section>
   {% endif %}
 
-  <section class="card" aria-labelledby="history-h">
-    <h2 id="history-h">History</h2>
-    {% if timeline %}
-    <ol class="timeline">
-      {% for entry in timeline %}
-      {% if entry.message_id and entry.who == "Stealth" %}{% set glyph, tone = "send", "accent" %}
-      {% elif entry.message_id %}{% set glyph, tone = "mail-open", "waiting" %}
-      {% elif entry.who == "You" %}{% set glyph, tone = "user", "" %}
-      {% elif "Removed" in entry.text or "Held nothing" in entry.text %}{% set glyph, tone = "circle-check", "good" %}
-      {% elif "failed" in entry.text or "Refused" in entry.text or "didn't arrive" in entry.text %}{% set glyph, tone = "circle-alert", "problem" %}
-      {% else %}{% set glyph, tone = "clock", "" %}{% endif %}
-      <li>
-        <span class="glyph{{ " tone-" ~ tone if tone }}">{{ icon(glyph) }}</span>
-        <div class="timeline-body">
-          <p class="what">
-            {% if entry.message_id %}<a href="/cases/{{ case.broker_id|urlencode }}/messages/{{ entry.message_id }}">{{ entry.text }}</a>{% else %}{{ entry.text }}{% endif %}
-          </p>
-          <p class="when">{{ entry.at|when }} · {{ entry.who }}</p>
-          {% if entry.detail %}<p class="detail">{{ entry.detail }}</p>{% endif %}
-        </div>
-      </li>
-      {% endfor %}
-    </ol>
-    {% else %}
-    <p class="muted">Nothing has happened yet.</p>
-    {% endif %}
-  </section>
-</div>
+{% endset %}
 
-<div>
+{% set about %}
+{% if kind %}<p class="kind"><strong>{{ kind[0] }}.</strong> {{ kind[1] }}</p>{% endif %}
+<dl class="ratings">
+  <div>
+    <dt>Risk to you</dt>
+    <dd><span class="rating risk-{{ risk.level|lower|replace(" ", "-") }}">{{ risk.level }}</span></dd>
+    <dd class="rating-why">{{ risk.reason }}</dd>
+  </div>
+  <div>
+    <dt>Their record with you</dt>
+    <dd><span class="rating record-{{ record.tone }}">{{ record.label }}</span></dd>
+    <dd class="rating-why">{{ record.explanation }}</dd>
+  </div>
+</dl>
+{% endset %}
+
+{% set history %}
+{% if story %}
+<ol class="timeline">
+  {% for step in story %}
+  <li>
+    <span class="glyph{{ " tone-" ~ step.tone if step.tone }}">{{ icon(step.glyph) }}</span>
+    <div class="timeline-body">
+      <p class="what">
+        {% if step.message_id %}<a href="/cases/{{ case.broker_id|urlencode }}/messages/{{ step.message_id }}">{{ step.text }}</a>{% else %}{{ step.text }}{% endif %}
+      </p>
+      <p class="when">{{ step.day }}, {{ step.time }} · {{ step.who }}</p>
+      {% if step.detail %}<p class="detail">{{ step.detail }}</p>{% endif %}
+    </div>
+  </li>
+  {% endfor %}
+</ol>
+{% else %}
+<p class="muted">Nothing has happened yet.</p>
+{% endif %}
+{% endset %}
+
+{% set journey_bar %}
+{% if stage %}
+<ol class="journey" aria-label="How far this request has got">
+  {% for name in journey %}
+  <li{% if loop.index == stage %} aria-current="step"{% elif loop.index < stage %} class="done"{% endif %}><span class="journey-dot">{% if loop.index < stage or stage == 4 %}{{ icon("check", "s") }}{% endif %}</span><span class="journey-name">{{ name }}</span></li>
+  {% endfor %}
+</ol>
+{% endif %}
+{% endset %}
+
+{% set notice %}
+    {% if dead_contact %}
+    <div class="notice problem">
+      {{ icon("flag") }}
+      <p><strong>This company's address didn't work.</strong> Let the Stealth project know so the
+      list can be fixed for everyone: <a href="{{ dead_contact }}" target="_blank" rel="noopener noreferrer">report it on GitHub</a>
+      (opens in your web browser). Only the company's details are filled in, nothing about you,
+      and you see it before it's posted.</p>
+    </div>
+    {% endif %}
+{% endset %}
+
+{% set escalate %}
   {% if can_complain or can_ico %}
   <section class="card" aria-labelledby="escalate-h">
     <h2 id="escalate-h">Take it further</h2>
@@ -168,13 +167,18 @@
   </section>
   {% endif %}
 
+{% endset %}
+
+{% set evidence %}
   <section class="card" aria-labelledby="evidence-h">
     <h2 id="evidence-h">Evidence</h2>
     <p class="muted">A zip with every email exactly as sent or received, and a tamper-evident log.
     It's what you'd attach to a complaint to the ICO.</p>
     <a class="button secondary" href="/cases/{{ case.broker_id|urlencode }}/evidence.zip" download>{{ icon("download") }} Download evidence pack</a>
   </section>
+{% endset %}
 
+{% set skip %}
   {% if can_skip %}
   <section class="card quiet" aria-labelledby="skip-h">
     <h2 id="skip-h">Don't contact this company</h2>
@@ -185,7 +189,48 @@
     </form>
   </section>
   {% endif %}
-</div>
+{% endset %}
+
+<section class="card band" aria-labelledby="now-h">
+  <div class="band-head">
+    <div class="title">
+      {{ avatar(case.broker_name, "l") }}
+      <div>
+        <h1>{{ case.broker_name }}</h1>
+        <p class="muted">{{ case.broker_domain }}{% if kind %} · {{ kind[0] }}{% endif %}</p>
+      </div>
+    </div>
+    {{ badge(info) }}
+  </div>
+  <h2 id="now-h" class="visually-hidden">Where this stands</h2>
+  <p class="lead">{{ explanation }}</p>
+  {{ journey_bar }}
+  {{ notice }}
+  <dl class="strip four">
+    <div class="strip-cell"><dt>Last letter sent</dt><dd><span class="strip-value">{{ case.last_request_on|day if case.last_request_on else "Not sent yet" }}</span></dd></div>
+    <div class="strip-cell"><dt>Reply due by</dt><dd><span class="strip-value">{{ case.deadline_on|day if case.deadline_on else "No deadline running" }}</span></dd></div>
+    <div class="strip-cell"><dt>{{ "Complaint sent" if case.complaint_on else "Next check" }}</dt><dd><span class="strip-value">{% if case.complaint_on %}{{ case.complaint_on|day }}{% elif case.next_action_on %}{{ case.next_action_on|day }}{% else %}Nothing booked{% endif %}</span></dd></div>
+    <div class="strip-cell"><dt>Reference</dt><dd><span class="strip-value mono">{{ case.ref }}</span></dd></div>
+  </dl>
+</section>
+
+{# Two balanced columns: the browser fills the first, then the second, so neither is left half empty. #}
+<div class="balanced">
+  {{ actions }}
+  <section class="card" aria-labelledby="history-h">
+    <div class="card-head"><h2 id="history-h">History</h2><span class="muted small">Newest first</span></div>
+    {{ history }}
+  </section>
+  <section class="card" aria-labelledby="about-h">
+    <h2 id="about-h">About this company</h2>
+    {{ about }}
+    <dl class="facts-list inline">
+      <div><dt>Contact</dt><dd>{{ case.contact or "Web form only" }}</dd></div>
+    </dl>
+  </section>
+  {{ escalate }}
+  {{ evidence }}
+  {{ skip }}
 </div>
 
 {% call help() %}
@@ -197,7 +242,10 @@ that only claims to be from the company, waits here for you, with Stealth's best
 chosen.</p>
 <p>If a company asks for ID or more details, Stealth drafts an answer for you to read and send. It
 asks for nothing a company isn't entitled to.</p>
-<p><strong>History</strong> is every step, in order. Select an email to read it. The evidence pack
+<p><strong>History</strong> is every step, newest first. Select an email to read it. The evidence pack
 is what you'd attach to a complaint to the ICO.</p>
+<p><strong>Their record</strong> comes only from your own requests to this company: whether it
+answered by the legal deadline, how long it took, and whether it refused. Stealth has no server, so it can't compare
+with other people's. <strong>Risk</strong> is a simple rule based on the kind of company it is.</p>
 {% endcall %}
 {% endblock %}

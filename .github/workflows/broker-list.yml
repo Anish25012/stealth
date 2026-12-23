@@ -1,7 +1,7 @@
 name: Publish broker list
-# Signs the broker list and publishes it as the `broker-list` release, where every copy of
-# Stealth looks for updates. Copies only accept it if the signature matches the key built into
-# them and the version is higher than any list they've seen.
+# Signs the broker list and publishes it on the `broker-list` release, where every copy of Stealth
+# from 0.3.5 looks for updates. Copies only accept it if the signature matches the broker-list key
+# built into them and the version is higher than any list they've seen.
 on:
   push:
     branches: [main]
@@ -11,19 +11,33 @@ on:
 permissions:
   contents: write
 
+# One at a time, in order: two runs uploading at once could leave a list beside the other's signature.
+concurrency:
+  group: broker-list
+  cancel-in-progress: false
+
 jobs:
   publish:
+    # A run started by hand on another branch does nothing. The environment refuses it too.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    # The key is this environment's secret, and only `main` can use the environment.
+    environment: broker-list
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install -e .
+      # Whatever is installed here can reach the key, so it's only what signing needs, at exact
+      # versions with known hashes.
+      - run: "python -m pip install --require-hashes --only-binary :all: -r tools/sign-list-requirements.txt"
       - name: Sign
         env:
-          BROKER_LIST_KEY: ${{ secrets.BROKER_LIST_KEY }}
+          PYTHONPATH: src
+          BROKER_LIST_SIGNING_KEY: ${{ secrets.BROKER_LIST_SIGNING_KEY }}
         run: python tools/sign_broker_list.py out
+      # `brokers.json` and its signature, already on the release, are the last list signed with
+      # the first key. They stay as they are for copies of Stealth up to 0.3.4.
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -32,4 +46,4 @@ jobs:
             gh release create broker-list --prerelease --title "Broker list" \
               --notes "The signed broker list Stealth downloads. Not an app release."
           fi
-          gh release upload broker-list out/brokers.json out/brokers.json.sig --clobber
+          gh release upload broker-list out/brokers-2.json out/brokers-2.json.sig --clobber

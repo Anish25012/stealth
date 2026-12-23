@@ -3,16 +3,21 @@
 {% block main %}
 <div class="page-head">
   <div>
-    <h1>Scan</h1>
-    <p>See what people-search sites show about you. You search; Stealth keeps a picture of the
-    results as evidence and writes to any site that lists you.</p>
+    <h1>Exposure</h1>
+    <p>How much of you is still out there, and how to find more of it.</p>
   </div>
+  <a class="button secondary" href="/companies/add">{{ icon("building-2") }} Add a company or site</a>
 </div>
+
+{% set score_wide = true %}
+{% include "_score.html" %}
 
 <div class="two-col">
 <div class="stack">
   <section class="card" aria-labelledby="how-h">
-    <h2 id="how-h">How it works</h2>
+    <h2 id="how-h">Scan a people-search site</h2>
+    <p class="muted">See what these sites show about you. You search; Stealth keeps a picture of
+    the results as evidence and writes to any site that lists you.</p>
     <ol class="steps-list">
       <li><strong>Open a site.</strong> Stealth opens it in a separate browser window, with none of your own browsing, cookies or passwords.</li>
       <li><strong>Search for yourself</strong> in that window, as you would anywhere: your name and town.</li>
@@ -108,8 +113,28 @@
   {% endif %}
 </div>
 
-<aside class="stack">
-  {% include "_score.html" %}
+<aside class="rail">
+  <section class="card" aria-labelledby="add-h">
+    <h2 id="add-h">Add a company or site</h2>
+    <p class="muted">Found a company that holds your details and isn't on Stealth's list? Add it.
+    Stealth checks it's safe to write to before any letter goes.</p>
+    <p><a class="button secondary" href="/companies/add">{{ icon("building-2") }} Add a company</a></p>
+  </section>
+  <section class="card" aria-labelledby="more-h">
+    <h2 id="more-h">More ways to cut your exposure</h2>
+    <ul class="rows">
+      <li><a class="row" href="/protect">
+        <span class="glyph tone-accent">{{ icon("shield") }}</span>
+        <span class="row-main"><span class="row-title">Protect yourself</span><span class="row-text">Breach checks, credit reports and fraud markers</span></span>
+        <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
+      </a></li>
+      <li><a class="row" href="/old-accounts">
+        <span class="glyph tone-accent">{{ icon("history") }}</span>
+        <span class="row-main"><span class="row-title">Find my old accounts</span><span class="row-text">Sign-ups you've forgotten, found in your own inbox</span></span>
+        <span class="row-end">{{ icon("chevron-right", "s chevron") }}</span>
+      </a></li>
+    </ul>
+  </section>
 </aside>
 </div>
 
@@ -119,7 +144,7 @@ opens the site in a window of its own and you search, just as you would in your 
 you press Capture, Stealth keeps a screenshot, the page's address and its text, with a fingerprint
 (SHA-256) so you can show later that it wasn't changed.</p>
 <p>Only you can say whether a page shows you: many people share a name. If it does, Stealth writes
-to that site and puts the page's address in the letter. If they'd already said they removed you,
+to that site and puts the page's address in the letter. If they'd already said they deleted your data,
 it's a new listing, and a new letter waits for your OK.</p>
 <p>After a site removes you, check it again here. A capture that no longer shows you is your proof
 it's gone.</p>

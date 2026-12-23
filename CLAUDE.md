@@ -118,6 +118,15 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   sent letters' `[Ref STL-...]`, replaying letters and replies in date order with the clock set
   to each one's time. The dry run replays into a throwaway profile. A live rebuild pauses
   Autopilot. Letters to companies not in the broker list are listed, never guessed.
+- In-app updates (`stealth_app/app_update.py`): checked at launch and daily, installed only after
+  "Install now", Windows installed copies only. The installer comes from GitHub only, must match
+  `SHA256SUMS`, and `SHA256SUMS` must be signed with the update key (`SHA256SUMS.sig`, made by
+  `tools/sign_checksums.py` in the release job). The installer opens as a normal window, never
+  silently. Releases before 0.3.5 have no signature, so they can't be installed this way.
+- Signing keys (`registry/signing.py`, `docs/installing.md`): one for updates, one for the broker
+  list, each a secret in its own GitHub environment with no other copy. Signing jobs install only
+  hash-pinned packages. From 0.3.5 the app reads `brokers-2.json`; `brokers.json` stays frozen for
+  older copies, which trust the retired first key. Never print, copy or back up a private key.
 - Phase 4 (form pre-fill, mobile app) is plan-only: ask before building.
 
 ## Where things stand
@@ -127,8 +136,12 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   Backups to Google Drive and Rebuild from Gmail came in v0.3.2; v0.3.3 adds `stealth recovery
   rotate`, waiting out Gmail's rate limit, one case per company in a rebuild, and
   `forms --done --on`; v0.3.4 teaches Autopilot more reply types (above), new addresses after
-  bounces, and the advertising-ID checklist step. v0.3.1 to v0.3.4 are draft releases (not
-  published); older drafts were deleted, their git tags kept.
+  bounces, and the advertising-ID checklist step; v0.3.5 adds in-app updates with consent and a
+  signing key each for updates and the broker list (both above); v0.4.0 is the redesign of
+  the desktop app (navy and blue, a progress dashboard, Requests, Data brokers, Exposure and
+  Reports; UI and read-only queries only, PR #34). v0.3.4, v0.3.5 and v0.4.0 are
+  published; v0.3.1 to v0.3.3 are still drafts; older drafts were deleted, their git tags kept.
+  Each release's notes are written in `packaging/release-notes.md` before tagging.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
   Branding page, publish the app (no verification), sign in again, then publish a release.

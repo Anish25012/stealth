@@ -50,6 +50,8 @@ PAGES = [
     ("setup-finish", "/setup/finish"),
     ("overview", "/"),
     ("companies", "/cases"),
+    ("brokers", "/brokers"),
+    ("activity", "/activity"),
     ("company", "/cases/chatty-data"),
     ("company-refused", "/cases/refusing-corp"),
     ("message", "/cases/chatty-data"),
@@ -224,6 +226,10 @@ def _shoot_theme(
     scale: float = 1,
 ) -> list[Shot]:
     shots: list[Shot] = []
+    # The person's choice is kept by the server, so pin it there as Settings would.
+    from stealth_app import appearance
+
+    appearance.set_theme(theme)
     context = browser.new_context(  # type: ignore[attr-defined]
         viewport={"width": viewport[0], "height": viewport[1]},
         device_scale_factor=scale,
@@ -247,6 +253,9 @@ def _shoot_theme(
     # Browsers ask for /favicon.ico on their own; the app window never shows one.
     page.route("**/favicon.ico", lambda route: route.fulfill(status=204))
     page.goto(server.login_url())  # type: ignore[attr-defined]
+    # Let each page settle before moving on: leaving one mid-load cancels its requests, which would
+    # be reported as failed ones on the next page.
+    page.wait_for_load_state("networkidle")
     base, csrf = server.base_url, server.dashboard.csrf  # type: ignore[attr-defined]
     demo_started = False
     setup_done: list[str] = []
@@ -258,6 +267,7 @@ def _shoot_theme(
             _advance_setup(page, server, name, setup_done, ports)
         problems.clear()
         page.goto(base + path)
+        page.wait_for_load_state("networkidle")
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
         elif name == "job":
