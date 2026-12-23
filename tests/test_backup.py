@@ -309,3 +309,114 @@ def test_an_interrupted_new_code_finishes_next_time(google_profile, store, monke
     with store.open(profile.id) as reopened:
         assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
     assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+
+
+@pytest.mark.parametrize("step", ["save_db_key", "replace"])
+def test_after_an_interrupted_new_code_the_old_code_still_recovers_everything(
+    google_profile, store, monkeypatch, tmp_path, step
+):
+    """The new code is only shown at the very end. If Stealth stops before that, the code the
+    person holds must keep working: for this computer's recovery file and for the next backup.
+    Otherwise no code they know opens anything, and a lost computer loses the lot."""
+    from pathlib import Path
+
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("power cut")
+
+    if step == "save_db_key":  # the database has the new key; the keychain doesn't yet
+        monkeypatch.setattr(keys, "save_db_key", crash)
+    else:  # the keychain has it too; the recovery file hasn't been swapped yet
+        monkeypatch.setattr(Path, "replace", crash)
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    drive = FakeDrive()
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+        current = keys.load_db_key(store.secrets, profile.id)
+        assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == current
+        backup.back_up(reopened, drive)
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    ((_name, data, _when),) = drive.stored.values()
+    assert backup.open_backup(_new_computer(tmp_path), data, old_code) == profile.id
+
+
+def test_a_change_that_stops_before_the_database_is_touched_leaves_no_trace(
+    google_profile, store, monkeypatch
+):
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    key = keys.load_db_key(store.secrets, profile.id)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(store_module, "_rekey", crash)
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+    assert (profile.folder / "key.wrapped.new").exists()  # what the crash left behind
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == key
+    assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == key
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_a_new_code_can_be_made_after_one_that_stopped(
+    google_profile, store, monkeypatch, tmp_path
+):
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    monkeypatch.setattr(keys, "save_db_key", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    new_code = store.rotate_recovery(profile.id)  # straight away, without opening in between
+    current = keys.load_db_key(store.secrets, profile.id)
+    assert keys.unwrap_key(new_code, profile.folder / "key.wrapped") == current
+    with pytest.raises(DatabaseKeyError):
+        keys.unwrap_key(old_code, profile.folder / "key.wrapped")
+    drive = FakeDrive()
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+        backup.back_up(reopened, drive)
+    ((_name, data, _when),) = drive.stored.values()
+    assert backup.open_backup(_new_computer(tmp_path), data, new_code) == profile.id
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None  # the old key is gone
+
+
+def test_a_half_way_state_left_by_an_earlier_version_still_opens(google_profile, store):
+    """Earlier versions kept no way back. Their half-way state (the database under the new key,
+    which waits in the keychain) must still open."""
+    from stealth.db.connection import open_db
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, _code = google_profile
+    profile.conn.close()
+    new_key = keys.new_db_key()
+    conn = open_db(profile.folder / "stealth.db", keys.load_db_key(store.secrets, profile.id))
+    store_module._rekey(conn, new_key)
+    conn.close()
+    store.secrets.set(keys.pending_key_name(profile.id), new_key.hex())
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == new_key

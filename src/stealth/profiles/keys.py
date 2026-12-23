@@ -36,6 +36,12 @@ def pending_key_name(profile_id: str) -> str:
     return f"db-key-pending:{profile_id}"
 
 
+def previous_key_name(profile_id: str) -> str:
+    """Where the old key waits until a new recovery code is fully in place, so a change that
+    stops half-way can be undone and the code the person holds keeps working."""
+    return f"db-key-previous:{profile_id}"
+
+
 def new_db_key() -> bytes:
     return os.urandom(KEY_BYTES)
 

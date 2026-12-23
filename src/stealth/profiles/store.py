@@ -163,6 +163,22 @@ class Profile:
         return f"mail-password:{self.id}"
 
 
+def _rekey(conn: Connection, key: bytes) -> None:
+    """Re-encrypt the whole database under `key`."""
+    # SQLCipher re-encrypts every page. Leave WAL mode first, so no page stays in the
+    # write-ahead log under the old key; `open_db` turns it back on next time.
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    try:
+        conn.execute("PRAGMA journal_mode = DELETE")
+    except sqlcipher3.OperationalError as exc:
+        raise ProfileError(
+            "Stealth is using this profile right now.",
+            hint="Quit the Stealth app (right-click its icon by the clock, then Quit), "
+            "then try again.",
+        ) from exc
+    conn.execute(f"""PRAGMA rekey = "x'{key.hex()}'" """)
+
+
 class ProfileStore:
     """Creates, opens and deletes profiles under the app-data folder."""
 
@@ -233,19 +249,69 @@ class ProfileStore:
             conn.close()
 
     def _unlock(self, profile_id: str, folder: Path) -> Connection:
-        """Open the database with the keychain's key, finishing an interrupted re-key if needed."""
+        """Open the database with the keychain's key, first undoing a change of recovery code
+        that stopped half-way."""
+        self._undo_unfinished_rotation(profile_id, folder)
         try:
             return open_db(folder / "stealth.db", keys.load_db_key(self.secrets, profile_id))
         except DatabaseKeyError:
             pending = self.secrets.get(keys.pending_key_name(profile_id))
             if pending is None:
                 raise
-            # A new recovery code was being made when Stealth stopped, after the database took
-            # the new key. Finish the switch.
+            # Left by an earlier version, which kept no way back: the database took the new key
+            # when Stealth stopped. Finish the switch, so the data at least opens here.
             conn = open_db(folder / "stealth.db", bytes.fromhex(pending))
             keys.save_db_key(self.secrets, profile_id, bytes.fromhex(pending))
             self.secrets.delete(keys.pending_key_name(profile_id))
             return conn
+
+    def _undo_unfinished_rotation(self, profile_id: str, folder: Path) -> None:
+        """Put things back as they were if a new recovery code never took effect.
+
+        The new code is shown to the person only once everything is in place, and the last step
+        is swapping in the new recovery file (`key.wrapped.new` becomes `key.wrapped`). So while
+        `key.wrapped.new` is still there, the code the person holds is the old one, and the
+        recovery file and every backup must keep matching it: the database goes back under the
+        old key. Without this, no code the person knows would open the next backup.
+        """
+        waiting = folder / "key.wrapped.new"
+        previous = self.secrets.get(keys.previous_key_name(profile_id))
+        pending = self.secrets.get(keys.pending_key_name(profile_id))
+        if not waiting.exists():
+            if previous is not None:
+                # The swap happened: the new code is the one. Only tidying was left.
+                self.secrets.delete(keys.previous_key_name(profile_id))
+                if pending is not None:
+                    self.secrets.delete(keys.pending_key_name(profile_id))
+            return
+        if previous is None:
+            return  # nothing to go back to (see `_unlock`)
+        old_key = bytes.fromhex(previous)
+        database = folder / "stealth.db"
+        candidates = [old_key, keys.load_db_key(self.secrets, profile_id)]
+        if pending is not None:
+            candidates.append(bytes.fromhex(pending))
+        for key in candidates:
+            try:
+                conn = open_db(database, key)
+            except DatabaseKeyError:
+                continue
+            try:
+                if key != old_key:
+                    _rekey(conn, old_key)
+            finally:
+                conn.close()
+            break
+        else:
+            raise DatabaseKeyError(
+                "Stealth couldn't unlock this profile's data.",
+                hint="If you moved to a new computer, restore it with your recovery code.",
+            )
+        keys.save_db_key(self.secrets, profile_id, old_key)
+        waiting.unlink()
+        if pending is not None:
+            self.secrets.delete(keys.pending_key_name(profile_id))
+        self.secrets.delete(keys.previous_key_name(profile_id))
 
     def rotate_recovery(self, profile_id: str) -> str:
         """A new recovery code, and a new database key under it. Returns the code, shown once.
@@ -254,38 +320,37 @@ class ProfileStore:
         made before now, which carries the old wrapped key, but such a backup holds the old
         database key: it doesn't open the database from now on, nor any later backup, which is
         sealed under the new key. Callers delete the old backups (`backup.replace_all`).
+
+        If Stealth stops before the end, the next time the profile is opened everything goes
+        back under the old key, so the old code keeps working (`_undo_unfinished_rotation`).
         """
         if profile_id not in self.list_ids():
             raise ProfileError(f"No profile with id {profile_id}.")
         folder = self.root / profile_id
+        self._undo_unfinished_rotation(profile_id, folder)  # an earlier try that stopped
         old_key = keys.load_db_key(self.secrets, profile_id)
         new_key = keys.new_db_key()
         code = keys.new_recovery_code()
         pending = folder / "key.wrapped.new"
-        keys.wrap_key(new_key, code, pending)
-        self.secrets.set(keys.pending_key_name(profile_id), new_key.hex())
         conn = open_db(folder / "stealth.db", old_key)
         try:
-            # SQLCipher re-encrypts every page. Leave WAL mode first, so no page stays in the
-            # write-ahead log under the old key; `open_db` turns it back on next time.
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            keys.wrap_key(new_key, code, pending)
+            self.secrets.set(keys.previous_key_name(profile_id), old_key.hex())
+            self.secrets.set(keys.pending_key_name(profile_id), new_key.hex())
             try:
-                conn.execute("PRAGMA journal_mode = DELETE")
-            except sqlcipher3.OperationalError as exc:
+                _rekey(conn, new_key)
+            except ProfileError:
                 # Something else has the profile open. Nothing has changed yet: undo and say so.
                 self.secrets.delete(keys.pending_key_name(profile_id))
+                self.secrets.delete(keys.previous_key_name(profile_id))
                 pending.unlink()
-                raise ProfileError(
-                    "Stealth is using this profile right now.",
-                    hint="Quit the Stealth app (right-click its icon by the clock, then Quit), "
-                    "then try again.",
-                ) from exc
-            conn.execute(f"""PRAGMA rekey = "x'{new_key.hex()}'" """)
+                raise
         finally:
             conn.close()
         keys.save_db_key(self.secrets, profile_id, new_key)
-        pending.replace(folder / "key.wrapped")
+        pending.replace(folder / "key.wrapped")  # from here on, the new code is the one
         self.secrets.delete(keys.pending_key_name(profile_id))
+        self.secrets.delete(keys.previous_key_name(profile_id))
         return code
 
     def adopt(self, profile_id: str, db_key: bytes) -> None:
