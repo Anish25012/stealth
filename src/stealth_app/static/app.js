@@ -198,10 +198,18 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
       })
       .catch(() => {});
   };
+  let chosen = null; // the newest choice: whatever runs late shows this, never an older one
   const apply = (theme, csrf) => {
     save(theme, csrf);
-    // A second click while the first is still fading: finish that one at once, then start again.
-    if (running) running.skipTransition();
+    chosen = theme;
+    if (running) {
+      // A second click while the first is still fading: finish that one at once and show this
+      // one straight away. A browser may run the first one's change after this line; it shows
+      // the newest choice too, so the order they run in can't matter.
+      running.skipTransition();
+      show(theme);
+      return;
+    }
     root.classList.add("theme-changing");
     const done = (mine) => {
       if (running === mine) {
@@ -215,7 +223,7 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
       requestAnimationFrame(() => requestAnimationFrame(() => done(mine)));
       return;
     }
-    const mine = (running = document.startViewTransition(() => show(theme)));
+    const mine = (running = document.startViewTransition(() => show(chosen)));
     mine.ready.catch(() => {}); // skipped by a faster click: expected, not an error
     mine.finished.then(() => done(mine), () => done(mine));
   };
