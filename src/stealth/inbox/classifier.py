@@ -128,7 +128,9 @@ DOUBT = re.compile(
     r"(but|however|although)\b[^.!?]{0,60}\bmay\b|"
     # a ticket or message was deleted, not the data
     r"(ticket|case|message|e-?mail|enquiry|inquiry|query|thread) (has|have|was|were) "
-    r"(been )?(deleted|removed|closed)\b|"
+    r"(been )?(deleted|removed)\b|"
+    r"(deleted|removed) (your|the|this) (ticket|case|message|e-?mail|enquiry|inquiry|query|"
+    r"thread)\b|"
     # a refusal, or a denial of having answered
     r"(decline|refuse|reject)s?\b|never said\b"
     r")"
@@ -136,19 +138,23 @@ DOUBT = re.compile(
 # Something is kept. "Will not be retained" and "no copies are kept" say the opposite.
 KEPT = re.compile(
     r"\b(still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains)|"
-    r"(is|are|been|be) (retained|kept)|(will|shall|must|to) (keep|retain)|"
-    r"we (retain|keep)|remains? (active|open))\b"
+    r"(is|are|been|be) (retained|kept)|"
+    r"(will|shall|must|to) (keep|retain)(?! you\b)|we (retain|keep)(?! you\b)|"
+    r"remains? (active|open))\b"
 )
 NOT_KEPT = re.compile(r"\b(no|not|never|nothing|none|neither|nor)\b")
 # Our own request, said back to us: "you asked us to delete...".
-ECHO = re.compile(r"\byou(?: have| had|'ve)? (asked|requested|want(ed)?) (us|that|for|to)\b")
+ECHO = re.compile(
+    r"(?<!\bas )\byou(?: have| had|'ve)? (asked|requested|want(ed)?) (us|that|for|to)\b"
+)
 SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
 MARKETING_LIST = re.compile(
     r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
-    r"\b(lists?|e-?mails|marketing|newsletters?)\b"
+    r"\b(lists?|e-?mails|marketing|newsletters?|campaigns?|promotions?)\b"
 )
 ERASED = re.compile(
-    r"\b(deleted|erased|purged|anonymi[sz]ed)\b|"
+    r"\b(deleted|erased|purged|anonymi[sz]ed)\b(?!\s+(your|the|this)\s+(subscription|ticket|"
+    r"message|e-?mail|enquiry|query))|"
     r"\bremoved\s+(all\s+)?(of\s+)?(your|the)\s+(personal\s+)?"
     r"(data|information|details|records?|profile|account)\b"
 )

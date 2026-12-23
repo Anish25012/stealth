@@ -703,6 +703,11 @@ NOT_AN_ANSWER = {
     "part deleted, the rest retained": (
         "We have deleted your profile. We retain your purchase history."
     ),
+    "a message deleted": "We have deleted your message.",
+    "off the list, subscription deleted": (
+        "We have removed you from our mailing list and deleted your subscription."
+    ),
+    "campaigns only": "We have removed you from our promotional campaigns only.",
     "nothing in one system, maybe elsewhere": (
         "We do not hold any data about you in our marketing system, but our parent company "
         "may. Please contact them."
@@ -738,6 +743,13 @@ STILL_AN_ANSWER = {
     ),
     "asked, and done": (
         "You asked us to delete your data. Your data has been erased from all our systems."
+    ),
+    "nothing held, ticket closed": (
+        "We do not hold any personal data about you. Your ticket has been closed."
+    ),
+    "as you asked": "As you asked us to do, we have deleted your personal data.",
+    "erased, will keep you informed": (
+        "We have deleted your personal data and will keep you informed."
     ),
     "data and mailing list": (
         "We have removed all your data and removed you from our mailing list."
