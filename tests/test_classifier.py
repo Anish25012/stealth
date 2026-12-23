@@ -691,6 +691,18 @@ NOT_AN_ANSWER = {
     "our request restated, still under review": (
         "You asked us to confirm that we have deleted your data. Your request is awaiting review."
     ),
+    "off the list, and they say not deleted": (
+        "We have removed you from our mailing list but have not deleted your data."
+    ),
+    "only the address, only the list": (
+        "We have removed your email address from our mailing list."
+    ),
+    "our request restated, contracted": (
+        "You've asked us to confirm that we have deleted your data."
+    ),
+    "part deleted, the rest retained": (
+        "We have deleted your profile. We retain your purchase history."
+    ),
     "nothing in one system, maybe elsewhere": (
         "We do not hold any data about you in our marketing system, but our parent company "
         "may. Please contact them."
@@ -718,6 +730,18 @@ STILL_AN_ANSWER = {
         "mailing list."
     ),
     "erased as asked": "As you requested, we have erased your personal data from our systems.",
+    "erased, nothing retained": "Your data has been erased and will not be retained.",
+    "erased, no copies kept": ("We have deleted your data. No copies are retained in backups."),
+    "erased, confirmed by post": "We have deleted your data. We will confirm this by post.",
+    "erased whether or not": (
+        "We have deleted your data whether or not you had an account with us."
+    ),
+    "asked, and done": (
+        "You asked us to delete your data. Your data has been erased from all our systems."
+    ),
+    "data and mailing list": (
+        "We have removed all your data and removed you from our mailing list."
+    ),
 }
 
 

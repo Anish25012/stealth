@@ -115,18 +115,13 @@ EXPECTED = re.compile(
 # checks. Each line is a way a reply used the words of an answer without giving one.
 DOUBT = re.compile(
     r"\b("
-    # our own request, said back to us
-    r"you (have |had |'ve )?(asked|requested|want(ed)?) (us|that|for|to)\b|"
     # still being looked at, or not known yet
     r"(reviewing|under review|awaiting|await|pending|in progress|being (processed|reviewed|"
-    r"considered))\b|will (respond|reply|confirm|be in touch|update you|let you know)\b|"
-    r"not yet\b|whether\b|depends? on\b|"
+    r"considered))\b|will (respond|reply|be in touch|update you|let you know)\b|"
+    r"will confirm (once|when|after|whether|if)\b|not yet\b|depends? on\b|"
+    r"(establish\w*|determin\w*|check\w*|investigat\w*|know|sure|clear|confirm\w*) whether\b|"
     # not done yet: "will have deleted", "will be deleted"
     r"will (have|be) (deleted|erased|removed|purged)\b|"
-    # something is kept
-    r"still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains)\b|"
-    r"(is|are|been|be) (retained|kept)\b|(will|shall|must|to) (keep|retain)\b|"
-    r"remains? (active|open)\b|"
     # a different person, account or address; or perhaps held somewhere else
     r"(previous|another|other|different) (tenant|customer|person|user|individual|account)\b|"
     r"(another|other|different) (e-?mail )?address(es)?\b|may (hold|have|still)\b|"
@@ -138,10 +133,24 @@ DOUBT = re.compile(
     r"(decline|refuse|reject)s?\b|never said\b"
     r")"
 )
+# Something is kept. "Will not be retained" and "no copies are kept" say the opposite.
+KEPT = re.compile(
+    r"\b(still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains)|"
+    r"(is|are|been|be) (retained|kept)|(will|shall|must|to) (keep|retain)|"
+    r"we (retain|keep)|remains? (active|open))\b"
+)
+NOT_KEPT = re.compile(r"\b(no|not|never|nothing|none|neither|nor)\b")
+# Our own request, said back to us: "you asked us to delete...".
+ECHO = re.compile(r"\byou(?: have| had|'ve)? (asked|requested|want(ed)?) (us|that|for|to)\b")
 SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
 MARKETING_LIST = re.compile(
-    r"\b(removed|unsubscribed|taken)\s+(you\s+)?(from|off)\s+[\w\s]{0,30}"
-    r"(list|emails|marketing|newsletter)"
+    r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
+    r"\b(lists?|e-?mails|marketing|newsletters?)\b"
+)
+ERASED = re.compile(
+    r"\b(deleted|erased|purged|anonymi[sz]ed)\b|"
+    r"\bremoved\s+(all\s+)?(of\s+)?(your|the)\s+(personal\s+)?"
+    r"(data|information|details|records?|profile|account)\b"
 )
 CONDITIONAL = re.compile(r"\b(if|once|unless|until|provided that|subject to|after you)\b")
 
@@ -640,10 +649,22 @@ def _sentences(text: str) -> list[str]:
 
 def _list_only(sentence: str) -> bool:
     """ "We have removed you from our mailing list": removal from a list, with no word of data
-    being deleted in the same sentence."""
-    return bool(MARKETING_LIST.search(sentence)) and not re.search(
-        r"\b(deleted|erased|purged|anonymi[sz]ed)\b", sentence
+    being deleted in the same sentence ("but have not deleted your data" is no such word)."""
+    if not MARKETING_LIST.search(sentence):
+        return False
+    return not any(not _negated(sentence, m.start()) for m in ERASED.finditer(sentence))
+
+
+def _kept(sentence: str) -> bool:
+    """The sentence says something is kept, and doesn't say that nothing is."""
+    return any(
+        not NOT_KEPT.search(sentence[max(0, m.start() - 40) : m.start()])
+        for m in KEPT.finditer(sentence)
     )
+
+
+def _settles(kind: str, sentence: str) -> bool:
+    return any(r.kind == kind and r.weight >= STRONG and _matches(r, sentence) for r in RULES)
 
 
 def _negated(sentence: str, start: int) -> bool:
@@ -715,8 +736,13 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         text,
     ):
         confident = False
-    if kind in SETTLES and DOUBT.search(text):
+    if kind in SETTLES and (DOUBT.search(text) or any(_kept(s) for s in sentences)):
         confident = False
+    if kind in SETTLES and any(ECHO.search(s) for s in sentences):
+        # Our request said back to us isn't an answer; one in a sentence of its own still is.
+        said = [s for s in sentences if _settles(kind, s)]
+        if all(ECHO.search(s) for s in said):
+            confident = False
     if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
         confident = False  # off a mailing list, and nothing else: that isn't erasure
     if kind == VERIFY_LINK and not urls:
