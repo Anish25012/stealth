@@ -349,8 +349,8 @@ def _must_be_there(database: Path, did: str) -> None:
         raise DatabaseAwayError(
             f"This profile's information isn't in its folder, so {did}. Nothing was changed.",
             hint=f"Put the profile's stealth.db file back in {database.parent}, then try again. "
-            "If the file is lost for good, delete this person under People, then restore them "
-            "from a backup.",
+            "If the file is lost for good and you have a backup, delete this person under "
+            "People, then restore them from the backup.",
         )
 
 

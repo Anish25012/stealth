@@ -711,7 +711,9 @@ def test_a_backup_folder_without_its_database_is_not_listed(store, tmp_path):
     assert not (store.root / "abcdef123456" / "stealth.db").exists()
 
 
-def test_the_way_out_of_a_lost_database_is_one_that_works(google_profile, store, tmp_path):
+def test_the_way_out_given_for_a_lost_database_starts_with_deleting(
+    google_profile, store, tmp_path
+):
     """The hint used to say "restore from a backup", which is refused while the person is
     still listed. It says to delete them first."""
     from stealth.core.errors import ProfileError
@@ -721,7 +723,11 @@ def test_the_way_out_of_a_lost_database_is_one_that_works(google_profile, store,
     (profile.folder / "stealth.db").replace(tmp_path / "kept.db")
     with pytest.raises(ProfileError) as refused, store.open(profile.id):
         pass
-    assert "delete this person under People, then restore them from a backup" in refused.value.hint
+    # Only with a backup to restore from: deleting takes the letters and the recovery file too.
+    assert (
+        "If the file is lost for good and you have a backup, delete this person under People, "
+        "then restore them from the backup." in refused.value.hint
+    )
 
 
 def test_a_new_profile_still_gets_its_database(store):
