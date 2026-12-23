@@ -2,19 +2,22 @@
 phone numbers with a country code, bounced addresses and companies that only process data."""
 
 import json
+import smtplib
 from dataclasses import replace
 from datetime import timedelta
 
 import pytest
 
-from stealth import addresses, autopilot, cycle
+from stealth import addresses, autopilot, cycle, followups
 from stealth.cases.state import Status, all_cases, find_case, transition
+from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
 from stealth.custom import store as custom
 from stealth.custom.blocklist import FixedBlocklist
 from stealth.custom.policy_fetch import Page
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, bounce_of
 from stealth.inbox import classifier, reread
+from stealth.inbox.processor import process_inbox
 from tests.helpers import email_broker, registry
 from tests.test_lifecycle import NO_SLEEP, START, World, at, go_to
 
@@ -159,6 +162,270 @@ def test_how_do_you_know_us_gets_an_answer_with_the_first_letters_details(world)
     assert case.status is Status.SENT and case.deadline_on == deadline
 
 
+def test_automatic_answers_count_towards_the_days_limit(world):
+    """Settings says "Emails a day, at most". An automatic answer is an email like any other:
+    once the day's limit is used up it waits for tomorrow, and then goes."""
+    world.profile.save_settings(daily_send_limit=1)  # the first letter went today: that's the one
+    go_to(START)
+    world.reply("acme", RELATIONSHIP, day=START)
+    report = world.cycle()
+    assert report.followups == []
+    assert len(world.bodies_to(COMPANY)) == 1
+    assert world.case().status is Status.REPLIED  # still theirs to be answered
+
+    go_to(START + timedelta(days=1))
+    assert world.cycle().followups == ["acme Ltd"]
+    assert len(world.bodies_to(COMPANY)) == 2
+
+
+def two_written_a_day_apart(profile, smtp, imap):
+    """Two companies, written to a day apart, with room for one email a day from then on.
+    "acme" comes first by name but joined the list a day later, so its deadline is the later
+    one."""
+    w = AutoWorld(profile, smtp, imap, registry(email_broker("zeta")))
+    profile.save_settings(autopilot=True, auto_complaints=False)
+    w.cycle()
+    go_to(START + timedelta(days=1))
+    w.brokers = registry(email_broker("zeta"), email_broker("acme"))
+    w.cycle()
+    assert w.case("zeta").deadline_on < w.case("acme").deadline_on
+    profile.save_settings(daily_send_limit=1)
+    return w
+
+
+def test_when_the_limit_holds_an_answer_back_the_nearest_deadline_goes_first(profile):
+    """Two answers are due and the day has room for one. An answer isn't sent once its
+    company's deadline has passed, so the one whose time is nearly up can't be the one left
+    for tomorrow: it used to be whichever name came first."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = two_written_a_day_apart(profile, smtp, imap)
+        last_day = w.case("zeta").deadline_on  # zeta's last day; acme has one more
+        go_to(last_day)
+        w.reply("acme", RELATIONSHIP, day=last_day)
+        w.reply("zeta", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert len(w.bodies_to("privacy@acme.example")) == 1  # held back, not lost
+        go_to(last_day + timedelta(days=1))
+        assert "acme Ltd" in w.cycle().followups
+        assert len(w.bodies_to("privacy@acme.example")) == 2
+        assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
+def test_no_more_answers_go_than_the_day_has_room_for(profile):
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = two_written_a_day_apart(profile, smtp, imap)
+        day = START + timedelta(days=5)
+        go_to(day)
+        w.reply("acme", RELATIONSHIP, day=day)
+        w.reply("zeta", RELATIONSHIP, day=day)
+        assert len(w.cycle().followups) == 1
+        assert w.cycle().followups == []  # the same day: the room is used
+        go_to(day + timedelta(days=1))
+        assert len(w.cycle().followups) == 1
+
+
+def several_waiting(profile, smtp, imap, count, limit):
+    """`count` companies have each asked how we know them, and the day has room for `limit`
+    answers. Their replies are read; nothing has been answered yet."""
+    names = [f"c{number:02d}" for number in range(count)]
+    w = AutoWorld(profile, smtp, imap, registry(*[email_broker(name) for name in names]))
+    profile.save_settings(autopilot=True, auto_complaints=False)
+    w.cycle()
+    go_to(LATER)
+    for name in names:
+        w.reply(name, RELATIONSHIP, day=LATER)
+    process_inbox(profile, w.mailbox, w.brokers, follow_links=True)
+    profile.save_settings(daily_send_limit=limit)
+    assert len(followups.due(profile)) == count
+    return w
+
+
+class Failing:
+    """A mailbox every send fails on, in one way. It remembers who it was asked to write to."""
+
+    wants_bcc = True
+
+    def __init__(self, error):
+        self.error, self.asked = error, []
+
+    def send(self, message, bcc=None):
+        self.asked.append(str(message["To"]))
+        raise self.error("It didn't go.")
+
+
+@pytest.mark.parametrize("error", [MailConnectionError, MailAuthError, MailSendError])
+def test_a_mailbox_that_is_not_working_is_tried_no_more_than_the_day_has_room_for(profile, error):
+    """With the mail server down, the sign-in failing or the provider saying "too much today",
+    every answer fails the same way. Trying them all means a sign-in refused over and over,
+    and a check that takes minutes."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        several_waiting(profile, smtp, imap, count=6, limit=2)
+        mailbox = Failing(error)
+        sent, failed = followups.send_due(profile, mailbox, NO_SLEEP)
+        assert sent == []
+        assert len(mailbox.asked) == 2
+        assert len(failed) == 2
+
+
+def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeypatch):
+    """The server takes the message and the line drops before it says so. Stealth can't know it
+    went, so it records nothing, but the email has left: it has to count, or six can go on a
+    day with room for two."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = several_waiting(profile, smtp, imap, count=6, limit=2)
+        before = len(smtp.delivered)
+        really_send = smtplib.SMTP.data
+
+        def send_then_lose_the_line(self, message):
+            really_send(self, message)
+            self.close()
+            raise smtplib.SMTPServerDisconnected("The line dropped.")
+
+        monkeypatch.setattr(smtplib.SMTP, "data", send_then_lose_the_line)
+        sent, failed = followups.send_due(profile, w.transport, NO_SLEEP)
+        assert sent == [] and len(failed) == 2
+        assert len(smtp.delivered) - before == 2
+
+
+def test_refused_addresses_never_make_more_leave_the_mailbox_than_the_day_has_room_for(profile):
+    """When a company's address is refused, the person's own copy of that email still goes. So
+    a refusal uses one of the day's places like any other try: with room for three, three
+    messages leave, whoever they reach, and the rest wait for a later day."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = several_waiting(profile, smtp, imap, count=6, limit=3)
+        smtp.reject |= {"privacy@c00.example", "privacy@c01.example"}
+        before = len(smtp.delivered)
+        pauses = []
+        profile.save_settings(send_delay_seconds=20)
+        sent, failed = followups.send_due(profile, w.transport, pauses.append)
+        assert (sent, failed) == (["c02 Ltd"], ["c00 Ltd", "c01 Ltd"])
+        assert len(smtp.delivered) - before == 3
+        assert pauses == [20, 20]  # a pause between tries, none before the first or after the last
+        assert len(w.bodies_to("privacy@c03.example")) == 1  # only the first letter: it waits
+
+
+def test_a_settled_companys_phone_answer_waits_behind_one_whose_time_is_nearly_up(profile):
+    """A company that has said it holds nothing is still given the phone number after its
+    deadline, so that answer can wait a day. An answer to "how do you know us?" can't: after
+    its company's last day it is never sent. Their deadlines here are the same day, and the
+    phone answer's name comes first: it used to take the day's one place."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = AutoWorld(profile, smtp, imap, registry(email_broker("acme"), email_broker("zeta")))
+        profile.save_settings(autopilot=True, auto_complaints=False)
+        w.cycle()
+        last_day = w.case("zeta").deadline_on
+        assert w.case("acme").deadline_on == last_day
+        profile.save_settings(daily_send_limit=1)
+        go_to(last_day)
+        w.reply("acme", PHONE, day=last_day)  # "not stored in our database": settled
+        w.reply("zeta", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("acme").status is Status.NO_DATA
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["acme Ltd"]
+        assert len(w.bodies_to("privacy@acme.example")) == 2
+        assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
+ONLY_THE_NUMBER = (
+    "Thank you for your request. We could not process the phone number because it does not "
+    "include a country code. Please reply with the number in international format."
+)
+
+
+def test_a_phone_answer_for_a_company_still_open_does_not_wait(profile):
+    """Here the company's reply is waiting to be dealt with: soon after its deadline it goes
+    to the person, and the number is no longer sent by itself. So this phone answer is as
+    urgent as its deadline, and goes before one with a day to spare."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = two_written_a_day_apart(profile, smtp, imap)  # zeta's deadline is a day before acme's
+        last_day = w.case("zeta").deadline_on
+        go_to(last_day)
+        w.reply("zeta", ONLY_THE_NUMBER, day=last_day)
+        w.reply("acme", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("zeta").status is Status.REPLIED
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["acme Ltd"]
+        assert len(w.bodies_to("privacy@acme.example")) == 2
+        assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
+ACKNOWLEDGED_AND_THE_NUMBER = (
+    "This is to acknowledge receipt of your request. We will respond within one month. Please "
+    "reply with your phone number in international format."
+)
+DELETED_AND_THE_NUMBER = (
+    "We have deleted your personal data. We could not process the phone number because it does "
+    "not include a country code. Please reply with the number in international format."
+)
+
+
+def test_a_phone_answer_to_an_acknowledgement_waits_behind_one_whose_time_is_nearly_up(profile):
+    """An acknowledgement that asks for the number leaves the case waiting, and the number is
+    still sent after the deadline. So it can wait a day. Sorted by its deadline (here already
+    past) it took the day's one place, and the other company's answer was never sent."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = two_written_a_day_apart(profile, smtp, imap)  # zeta's deadline is a day before acme's
+        last_day = w.case("acme").deadline_on
+        go_to(last_day)
+        w.reply("zeta", ACKNOWLEDGED_AND_THE_NUMBER, day=last_day)
+        w.reply("acme", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["acme Ltd"]
+        assert w.case("zeta").status is Status.SENT
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert len(w.bodies_to("privacy@acme.example")) == 2
+        assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
+def test_a_phone_answer_after_a_deletion_waits_behind_one_whose_time_is_nearly_up(profile):
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = AutoWorld(profile, smtp, imap, registry(email_broker("acme"), email_broker("zeta")))
+        profile.save_settings(autopilot=True, auto_complaints=False)
+        w.cycle()
+        last_day = w.case("zeta").deadline_on
+        profile.save_settings(daily_send_limit=1)
+        go_to(last_day)
+        w.reply("acme", DELETED_AND_THE_NUMBER, day=last_day)
+        w.reply("zeta", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("acme").status is Status.REMOVED
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["acme Ltd"]
+
+
+def test_an_answer_to_an_id_request_waits_behind_one_whose_time_is_nearly_up(profile):
+    """A case waiting on an ID request has no deadline, so its answer can go any day."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = AutoWorld(profile, smtp, imap, registry(email_broker("acme"), email_broker("zeta")))
+        profile.save_settings(autopilot=True, auto_complaints=False)
+        w.cycle()
+        last_day = w.case("zeta").deadline_on
+        profile.save_settings(daily_send_limit=1)
+        go_to(last_day)
+        w.reply(
+            "acme",
+            "Before we can action your request we need to verify your identity.",
+            day=last_day,
+        )
+        w.reply("zeta", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("acme").status is Status.ID_REQUESTED
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["acme Ltd"]
+
+
 # Phone numbers -----------------------------------------------------------------------------------
 
 
@@ -190,6 +457,75 @@ def test_no_phone_number_goes_where_the_first_letter_had_none(profile):
         report = answer(world, PHONE)
         assert report.followups == []
         assert all("Phone:" not in body for body in world.bodies_to(COMPANY))
+
+
+def test_a_number_added_since_the_letter_is_never_given_to_them(world):
+    """Only the number the first letter gave goes again. One added to the profile afterwards
+    was never theirs to have."""
+    person = world.profile.person()
+    world.profile.save_person(replace(person, phones=[*person.phones, "07700 900999"]))
+    report = answer(world, PHONE)
+    assert report.followups == ["acme Ltd"]
+    letter = flat(world.bodies_to(COMPANY)[-1])
+    assert "Phone: +44 7700 900123" in letter
+    assert "900999" not in letter
+
+
+@pytest.mark.parametrize("verb", ["providing", "sharing"])
+def test_thanks_for_the_number_is_not_a_request_for_it(world, verb):
+    report = answer(
+        world,
+        f"We have deleted your personal data. Thank you for {verb} your phone number with "
+        "the country code.",
+    )
+    assert world.case().status is Status.REMOVED
+    assert report.followups == []
+    assert len(world.bodies_to(COMPANY)) == 1  # the first letter, and nothing more
+
+
+def test_thanks_in_one_sentence_does_not_hide_a_request_in_the_next():
+    reading = classifier.classify(
+        "Re",
+        "Thank you for providing your details. Please send your phone number with the "
+        "country code.",
+    )
+    assert reading.phone_format
+
+
+def test_a_number_with_an_extension_is_not_mistaken_for_a_longer_number(world):
+    from stealth.inbox import responses
+
+    case = world.case()
+    assert responses.phones_to_give(world.profile, case) == ["+44 7700 900123"]
+    person = world.profile.person()
+    world.profile.save_person(replace(person, phones=["+44 7700 900 123 ext 4", "+447700900123"]))
+    # The same number written without spaces still counts; the one with an extension is new.
+    assert responses.phones_to_give(world.profile, case) == ["+447700900123"]
+
+
+def test_an_old_request_for_the_number_is_not_answered_again_next_time_round(world):
+    answer(world, PHONE)
+    assert len(world.bodies_to(COMPANY)) == 2  # the letter, and the number
+    go_to(world.case().next_action_on)
+    world.cycle()  # the repeat request goes
+    case = world.case()
+    assert case.status is Status.SENT and case.round == 2
+    letters = len(world.bodies_to(COMPANY))
+    assert world.cycle().followups == []  # they haven't asked again
+    assert len(world.bodies_to(COMPANY)) == letters
+
+
+def test_one_reply_asking_for_details_and_the_number_gets_one_answer(world):
+    report = answer(
+        world,
+        "Please provide more details about your request. Please send your phone number in "
+        "international format.",
+    )
+    assert report.followups == ["acme Ltd"]
+    letters = world.bodies_to(COMPANY)
+    assert len(letters) == 2 and "Phone: +44 7700 900123" in flat(letters[-1])
+    assert world.cycle().followups == []
+    assert len(world.bodies_to(COMPANY)) == 2
 
 
 # A bounced address ---------------------------------------------------------------------------

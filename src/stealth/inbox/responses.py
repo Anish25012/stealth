@@ -11,6 +11,7 @@ from __future__ import annotations
 import email
 import email.policy
 import json
+import re
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 
@@ -23,13 +24,19 @@ from stealth.cases.engine import (
     details_for,
     jurisdiction_of,
 )
-from stealth.cases.state import TRANSITIONS, Case, Status, transition
+from stealth.cases.state import TRANSITIONS, Case, Status, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.inbox import classifier
 from stealth.mail.base import Transport, compose
 from stealth.profiles.store import Profile
-from stealth.templates.render import format_date, has_letter, identity_context, render
+from stealth.templates.render import (
+    format_date,
+    has_letter,
+    identity_context,
+    international,
+    render,
+)
 
 ASKS = {classifier.ID_REQUESTED: "id", classifier.INFO_REQUESTED: "info"}
 
@@ -128,6 +135,7 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
 def send_response(
     profile: Profile, case: Case, transport: Transport, *, actor: str = "you"
 ) -> Case:
+    case = find_case(profile.conn, case.broker_id)  # as it stands now: never answer twice
     asked = what_they_asked(profile, case)
     if asked is None:
         raise ProfileError(f"{case.broker_name} hasn't asked for anything Stealth can answer.")
@@ -150,6 +158,7 @@ def send_response(
 
 def send_chase(profile: Profile, case: Case, transport: Transport, *, actor: str) -> Case:
     """Ask a company whose reply was vague to confirm the erasure. Their deadline doesn't move."""
+    case = find_case(profile.conn, case.broker_id)  # as it stands now: never chase twice
     if case.status is not Status.REPLIED or not case.deadline_on:
         raise ProfileError(f"{case.broker_name} has no reply to chase.")
     message = response_message(profile, case, "chase")
@@ -178,26 +187,58 @@ def can_follow_up(profile: Profile, kind: str) -> bool:
     return has_letter(jurisdiction_of(profile), FOLLOW_UP_LETTERS[kind])
 
 
-def phone_allowed(profile: Profile, case: Case) -> bool:
-    """The letter Stealth sent them already gave the phone number: only then does it answer
-    "send your number with the country code"."""
-    if not profile.person().phones or case.tier == "extended":
-        return False
+def phones_given(profile: Profile, case: Case) -> list[str]:
+    """The phone numbers the latest request letter to this company gave, as written there."""
     row = profile.conn.execute(
         "SELECT path FROM message WHERE case_id = ? AND direction = 'out' AND kind = 'request' "
         "ORDER BY occurred_at DESC, id DESC LIMIT 1",
         (case.id,),
     ).fetchone()
     if row is None:
-        return False
+        return []
     path = profile.folder / row["path"]
     if not path.exists():
-        return False
+        return []
     letter = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
     body = letter.get_body(preferencelist=("plain",))
     if body is None:
-        return False
-    return any(line.startswith("Phone: ") for line in str(body.get_content()).splitlines())
+        return []
+    lines = str(body.get_content()).splitlines()
+    return [line[len("Phone: ") :].strip() for line in lines if line.startswith("Phone: ")]
+
+
+def _same_number(phone: str) -> str:
+    """A number without its spacing, for comparing. Anything else in it (an extension) stays,
+    so "...0958 ext 12" is never taken for "...095812"."""
+    return re.sub(r"[\s().-]", "", phone).lower()
+
+
+def phones_to_give(profile: Profile, case: Case) -> list[str]:
+    """The person's numbers, in international form, that the letter already gave this company.
+    A number added to the profile since then was never theirs to have, so it isn't here."""
+    person = profile.person()
+    if case.tier == "extended":
+        return []
+    given = {_same_number(phone) for phone in phones_given(profile, case)}
+    numbers = [international(phone, person.country) for phone in person.phones]
+    return [number for number in numbers if _same_number(number) in given]
+
+
+def phone_allowed(profile: Profile, case: Case) -> bool:
+    """The letter Stealth sent them already gave the phone number: only then does it answer
+    "send your number with the country code"."""
+    return bool(phones_to_give(profile, case))
+
+
+def after_latest_request(profile: Profile, case: Case, reading: Reading) -> bool:
+    """Whether this reply came after the latest request letter. A reply from an earlier round
+    isn't a question about this one."""
+    row = profile.conn.execute(
+        "SELECT MAX(id) AS id FROM message "
+        "WHERE case_id = ? AND direction = 'out' AND kind = 'request'",
+        (case.id,),
+    ).fetchone()
+    return row is None or row["id"] is None or reading.message_id > row["id"]
 
 
 def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
@@ -206,13 +247,21 @@ def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
     details = details_for(profile, case)
     if kind == "phone":
         details = details | {"phone"}  # only reached when their first letter already had it
+    context = identity_context(person, account, extended=case.tier == "extended", details=details)
+    if kind == "phone":
+        # Only the numbers that letter gave: never one added to the profile since.
+        context["phones"] = phones_to_give(profile, case)
+        if not context["phones"]:
+            raise ProfileError(
+                f"Stealth's letter to {case.broker_name} gave no phone number, so none is sent."
+            )
     letter = render(
         jurisdiction,
         FOLLOW_UP_LETTERS[kind],
         ref=case.ref,
         request_date=format_date(case.last_request_on),
         deadline=format_date(case.deadline_on) if case.deadline_on else "",
-        **identity_context(person, account, extended=case.tier == "extended", details=details),
+        **context,
     )
     message = compose(letter, account.address, case.contact)
     reading = latest_reading(profile, case)
@@ -227,6 +276,7 @@ def send_follow_up(
 ) -> Case:
     """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
     waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
+    case = find_case(profile.conn, case.broker_id)  # as it stands now
     if kind in ("form", "relationship") and (
         case.status is not Status.REPLIED or not case.deadline_on
     ):

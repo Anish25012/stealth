@@ -145,6 +145,7 @@ def _send_complaints(
     for index, case in enumerate(due[:remaining]):
         if index:
             sleep(settings.send_delay_seconds)
+        case = find_case(profile.conn, case.broker_id)  # as it stands now, as the engine reads it
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
         try:
@@ -152,6 +153,8 @@ def _send_complaints(
         except MailSendError:
             report.complaints_held += 1
             continue
+        except engine.ComplaintNotDueError:
+            continue  # it changed since the list was made (sent or settled elsewhere): move on
         report.complaints.append(case.broker_name)
         if on_autopilot:
             reason = "they refused" if grievance == engine.REFUSED else "no reply by the deadline"

@@ -320,6 +320,68 @@ def test_refusal_after_complaint_is_ico_ready_immediately(world):
     assert engine.confirm(world.profile, "acme", "refused").status is Status.ICO_READY
 
 
+def test_a_complaint_is_never_sent_twice(world):
+    """Asked twice (a double-click, two windows, a retry), the company gets one complaint: the
+    case is checked as it stands now, before anything is sent."""
+    world.cycle()
+    engine.confirm(world.profile, "acme", "refused")
+    before = world.case()  # as a second request would have read it, before the first one sent
+    engine.send_complaint(world.profile, before, world.transport, grievance=engine.REFUSED)
+    sent = len(world.smtp.delivered)
+    for stale_or_fresh in (before, world.case()):
+        with pytest.raises(ProfileError, match="already"):
+            engine.send_complaint(
+                world.profile, stale_or_fresh, world.transport, grievance=engine.REFUSED
+            )
+    assert len(world.smtp.delivered) == sent
+    assert world.case().status is Status.COMPLAINT_SENT
+
+
+def test_a_complaint_after_a_refusal_never_says_they_did_not_reply(world):
+    """The grievance follows the case as it stands, not what the caller last saw."""
+    world.cycle()
+    before = world.case()  # still waiting for an answer
+    engine.confirm(world.profile, "acme", "refused")
+    engine.send_complaint(world.profile, before, world.transport, grievance=engine.NO_REPLY)
+    assert "refused" in world.bodies_to("privacy@acme.example")[-1]
+
+
+def test_the_daily_check_carries_on_past_a_complaint_already_sent(profile, monkeypatch):
+    """Two companies are overdue; the first one's complaint went from elsewhere after the list
+    was made. The check moves on to the second instead of stopping."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = World(profile, smtp, imap, registry(email_broker("one"), email_broker("two")))
+        w.cycle()
+        go_to(date(2026, 2, 16))
+        profile.save_settings(auto_complaints=True)
+        real = engine.send_complaint
+        calls = []
+
+        def gone_already(profile, case, transport, **kwargs):
+            calls.append(case.broker_name)
+            if len(calls) == 1:
+                raise engine.ComplaintNotDueError("A formal complaint has already been sent.")
+            return real(profile, case, transport, **kwargs)
+
+        monkeypatch.setattr(engine, "send_complaint", gone_already)
+        report = w.cycle()
+        assert len(calls) == 2 and report.complaints == calls[1:]
+        assert report.complaints_held == 0
+
+
+def test_a_complaint_goes_only_to_a_case_that_can_take_one(world):
+    """A settled company is never sent a complaint, however stale the request."""
+    world.cycle()
+    before = world.case()
+    engine.confirm(world.profile, "acme", "removed")
+    sent = len(world.smtp.delivered)
+    with pytest.raises(ProfileError, match="nothing was sent"):
+        engine.send_complaint(world.profile, before, world.transport)
+    assert len(world.smtp.delivered) == sent
+    assert world.case().status is Status.REMOVED
+
+
 def test_ico_draft_refused_until_ready_and_says_when(world):
     world.cycle()
     go_to(date(2026, 2, 16))
@@ -706,6 +768,35 @@ def test_the_answer_to_an_id_request_cites_the_law_and_restarts_the_clock(world)
     assert "Article 12(6)" in body
     assert "I do not consent to sending a copy of a passport" in body
     assert case.ref in sent["Subject"]
+
+
+def test_an_answer_to_an_id_request_is_never_sent_twice(world):
+    """Asked twice with the case as it was before the first answer went, nothing more is sent."""
+    world.cycle()
+    world.reply(text="Please send a copy of your passport so we can verify your identity.")
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    go_to(date(2026, 1, 25))
+    before = world.case()
+    responses.send_response(world.profile, before, world.transport)
+    sent = len(world.smtp.delivered)
+    with pytest.raises(ProfileError, match="hasn't asked"):
+        responses.send_response(world.profile, before, world.transport)
+    assert len(world.smtp.delivered) == sent
+
+
+def test_a_chase_is_never_sent_twice(world):
+    world.cycle()
+    world.reply(text="We have unsubscribed you from our newsletter.")
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    before = world.case()
+    if before.status is not Status.REPLIED:
+        engine.confirm(world.profile, "acme", "replied")
+        before = world.case()
+    responses.send_chase(world.profile, before, world.transport, actor="stealth")
+    sent = len(world.smtp.delivered)
+    with pytest.raises(ProfileError, match="no reply to chase"):
+        responses.send_chase(world.profile, before, world.transport, actor="stealth")
+    assert len(world.smtp.delivered) == sent
 
 
 def test_nothing_to_answer_is_refused(world):

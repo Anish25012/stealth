@@ -525,6 +525,20 @@ PHONE_FORMAT = re.compile(
 )
 
 
+PHONE_GIVEN = re.compile(
+    r"\b(thank you|thanks|grateful)\s+for\s+(providing|sending|supplying|confirming|giving|"
+    r"sharing|letting us have|including)|"
+    r"\bwe\s+(have\s+|'ve\s+)?(now\s+)?(received|got)\s+your\b",
+    re.IGNORECASE,
+)
+
+
+def _sentence_up_to(text: str, start: int, end: int) -> str:
+    """From the start of the sentence that `start` is in, to `end`."""
+    begins = max(text.rfind(mark, 0, start) for mark in (".", "!", "?", "\n"))
+    return text[begins + 1 : end]
+
+
 @dataclass(frozen=True)
 class Classification:
     kind: str
@@ -677,7 +691,11 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         confident = False  # only "unsubscribed" or "no more marketing": not an erasure
     quote = best.get(kind, (0.0, ""))[1]
     documents = DOCUMENTS.search(text) is not None
-    phone_format = PHONE_FORMAT.search(text) is not None
+    # "Thank you for providing your number with the country code" isn't a request for it.
+    phone_format = any(
+        not PHONE_GIVEN.search(_sentence_up_to(text, found.start(), found.end()))
+        for found in PHONE_FORMAT.finditer(text)
+    )
     addresses = tuple(dict.fromkeys(a.lower() for a in EMAIL_RE.findall(words)))
     return Classification(
         kind,

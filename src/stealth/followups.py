@@ -32,9 +32,10 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 
 from stealth import autopilot
-from stealth.cases.engine import jurisdiction_of
+from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
@@ -82,12 +83,19 @@ def _already(profile: Profile, case: Case, kind: str) -> bool:
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
         if (
-            event["type"] == autopilot.EVENT
-            and payload.get("what") in ("response", "chase")
-            and payload.get("round") == case.round
-            and (payload.get("asked") != "phone") == (kind != "phone")
+            event["type"] != autopilot.EVENT
+            or payload.get("what") not in ("response", "chase")
+            or payload.get("round") != case.round
         ):
+            continue
+        if (payload.get("asked") != "phone") == (kind != "phone"):
             return True
+        if (
+            kind == "phone"
+            and payload.get("asked") == "info"
+            and _details_give_phone(profile, case)
+        ):
+            return True  # the details already sent this round gave the number
     return False
 
 
@@ -152,6 +160,11 @@ def file_repeat(profile: Profile, case: Case, reading: classifier.Classification
     return False
 
 
+def _details_give_phone(profile: Profile, case: Case) -> bool:
+    """Whether the "here are my details" answer to this company includes the phone number."""
+    return "phone" in details_for(profile, case) and bool(profile.person().phones)
+
+
 def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
     if case.status is Status.ID_REQUESTED and reading.kind == classifier.ID_REQUESTED:
         return None if reading.documents else "id"
@@ -176,6 +189,7 @@ def _phone(profile: Profile, case: Case, reading: Reading) -> bool:
         reading.phone_format
         and not reading.documents
         and case.status in (Status.REPLIED, Status.NO_DATA, Status.REMOVED, Status.SENT)
+        and responses.after_latest_request(profile, case, reading)  # not last round's question
         and responses.phone_allowed(profile, case)
     )
 
@@ -200,6 +214,7 @@ def due(profile: Profile) -> list[FollowUp]:
             found.append(FollowUp(case, kind, reading))
         if (
             _phone(profile, case, reading)
+            and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
             and responses.can_follow_up(profile, "phone")
             and not _already(profile, case, "phone")
         ):
@@ -207,13 +222,37 @@ def due(profile: Profile) -> list[FollowUp]:
     return found
 
 
+def _last_chance(item: FollowUp) -> date:
+    """The last day this answer can still go, for putting the nearest first.
+
+    Most answers go only while the company's reply is waiting to be dealt with ("replied"): at
+    the first check after the deadline, it goes to a person instead. Two kinds can wait. An
+    answer to an ID request: that case has no deadline while it waits. And a phone number for
+    a case in any other status: the number is still sent after the deadline."""
+    deadline = item.case.deadline_on
+    waits = item.kind == "phone" and item.case.status is not Status.REPLIED
+    if deadline is None or waits:
+        return date.max
+    return deadline
+
+
 def send_due(
     profile: Profile, transport: Transport, sleep: Callable[[float], None]
 ) -> tuple[list[str], list[str]]:
     """Send what's due. Returns (companies followed up, companies where sending failed)."""
-    sent, failed = [], []
-    delay = profile.settings().send_delay_seconds
-    for number, item in enumerate(due(profile)):
+    sent: list[str] = []
+    failed: list[str] = []
+    settings = profile.settings()
+    delay = settings.send_delay_seconds
+    # "Emails a day, at most" covers these too. What doesn't fit stays due and goes on a later
+    # day, unless its last chance passes first: so the nearest goes first, and the one held
+    # back is the one with time to spare. Sorting keeps a company's two answers in their order.
+    #
+    # Every try uses one of the day's places, whether or not it goes. A refusal can leave a
+    # copy in the person's own mailbox, a dropped line can mean the email went, and a server
+    # that is down fails them all alike: so a check never tries more than the day has room for.
+    room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
+    for number, item in enumerate(sorted(due(profile), key=_last_chance)[:room]):
         if number:
             sleep(delay)
         round_ = item.case.round
