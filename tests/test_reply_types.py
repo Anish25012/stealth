@@ -447,6 +447,60 @@ def test_an_old_refusal_that_now_reads_as_unclear_goes_back_to_a_reply_to_read(p
         assert world.case().status is Status.REPLIED  # so Autopilot sends no complaint
 
 
+def test_reread_brings_back_an_acknowledgement_that_hid_something(world):
+    """An older Stealth filed it as "just confirming they got it" and showed nothing. Reading
+    it again is the only way the person ever sees it."""
+    answer(world, PORTAL_ONLY)
+    as_if_read_by_an_older_version(world, classifier.ACKNOWLEDGED, Status.SENT)
+    deadline = world.case().deadline_on
+
+    preview = reread.reread(world.profile)
+    assert [(c.before, c.after) for c in preview.changes] == [(Status.SENT, Status.REPLIED)]
+    assert world.case().status is Status.SENT  # a dry run changes nothing
+
+    reread.reread(world.profile, live=True)
+    case = world.case()
+    assert case.status is Status.REPLIED and case.deadline_on == deadline
+    from stealth_app import views
+
+    suggestion = views.suggestion(world.profile, case, {"acme.example"})
+    assert not suggestion.confident and "Read it" in suggestion.advice  # the new reading shows
+    assert reread.reread(world.profile).changes == []  # and once is enough
+    assert len(world.bodies_to(COMPANY)) == 1  # nothing was sent
+
+
+def test_reread_leaves_a_plain_acknowledgement_filed(world):
+    answer(world, "We acknowledge receipt of your request. We will respond within one month.")
+    assert world.case().status is Status.SENT
+    assert reread.reread(world.profile, live=True).changes == []
+    assert world.case().status is Status.SENT
+
+
+def test_reread_leaves_alone_what_the_person_filed_themselves(world):
+    """They read the reply and said it was only an acknowledgement. Stealth's own doubts about
+    it were on the page then; reading it again must not undo their answer."""
+    answer(world, PORTAL_ONLY)
+    case = world.case()
+    assert case.status is Status.REPLIED
+    transition(
+        world.profile.conn, case, Status.SENT, actor="user", reason="just an acknowledgement"
+    )
+    assert reread.reread(world.profile, live=True).changes == []
+    assert world.case().status is Status.SENT
+
+
+def test_reread_leaves_alone_a_reply_stealth_has_written_after(world):
+    """Filed by an older Stealth, and a complaint has gone since: that complaint is the latest
+    word, and the case's dates belong to it."""
+    answer(world, PORTAL_ONLY)
+    as_if_read_by_an_older_version(world, classifier.ACKNOWLEDGED, Status.SENT)
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == ["acme Ltd"]
+    assert world.case().status is Status.COMPLAINT_SENT
+    assert reread.reread(world.profile, live=True).changes == []
+    assert world.case().status is Status.COMPLAINT_SENT
+
+
 def test_reread_never_sends_anything(world):
     answer(world, FORM)
     before = len(world.smtp.delivered)

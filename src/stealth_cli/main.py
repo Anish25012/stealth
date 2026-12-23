@@ -835,7 +835,10 @@ def reread_command(
     live: Annotated[bool, typer.Option("--live", help="Save the changes.")] = False,
     profile_id: ProfileOption = None,
 ) -> None:
-    """Read the replies waiting for you again, with Stealth's newer rules. Sends nothing.
+    """Read stored replies again with Stealth's newer rules. Sends nothing.
+
+    That is the replies waiting for you, and any reply Stealth filed by itself as an
+    acknowledgement and hasn't written about since.
 
     Without --live, it only lists what would change.
     """
