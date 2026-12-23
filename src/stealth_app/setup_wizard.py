@@ -36,7 +36,7 @@ from stealth.profiles.models import (
     google_account,
     provider_account,
 )
-from stealth.profiles.store import HALF_DELETED, Profile
+from stealth.profiles.store import HALF_DELETED, DatabaseAwayError, Profile
 from stealth.registry.loader import counts, select_brokers
 from stealth.setup import Consent, new_profile
 from stealth_app import autostart
@@ -769,7 +769,6 @@ def install(app: FastAPI, state: State) -> None:
         for profile_id in store.list_ids():
             shown: dict[str, Any]
             folder = store.root / profile_id
-            # Looked at first: opening makes an empty database where there was none.
             has_data = (folder / "stealth.db").exists()
             opened_it = False
             try:
@@ -794,6 +793,11 @@ def install(app: FastAPI, state: State) -> None:
                 blank = opened_it and isinstance(exc, ProfileError)
                 if half:
                     left = ""
+                elif isinstance(exc, DatabaseAwayError):
+                    # The database is missing or empty, and wasn't opened. Its letters may be
+                    # there still; if not, deleting would at least take the key it would need
+                    # if it was only moved.
+                    left = "letters" if _has_letters(folder) else "key"
                 elif has_data and not blank:
                     left = "information"
                 else:
@@ -858,9 +862,16 @@ def _why_not(half_deleted: bool, exc: Exception, left: str, folder: Path) -> str
         return f"{HALF_DELETED} Delete them again to finish."
     if not folder.exists():
         return "This person's files are missing from this computer."
+    away = isinstance(exc, DatabaseAwayError)
+    back = f" If their stealth.db file was moved, put it back in {folder}." if away else ""
     if left == "letters":
         said = f"{exc.message} " if isinstance(exc, DatabaseKeyError) else ""
-        return f"{said}{LETTERS_LEFT} Don't delete them if you want to keep those."
+        return f"{said}{LETTERS_LEFT} Don't delete them if you want to keep those.{back}"
+    if away:
+        return (
+            "This person's information isn't in its folder, so Stealth can't open it."
+            f"{back} Don't delete them unless the file is lost for good: its key would go too."
+        )
     if isinstance(exc, DatabaseKeyError):
         said = exc.message  # not its hint: see CANT_UNLOCK_HERE
     elif isinstance(exc, StealthError):

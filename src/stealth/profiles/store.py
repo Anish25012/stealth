@@ -325,6 +325,17 @@ def _recovery_lock(folder: Path) -> Iterator[bool]:
         yield True  # closing the file lets go of it
 
 
+class DatabaseAwayError(ProfileError):
+    """The profile's database file is missing or empty, so nothing was opened or changed."""
+
+
+def _is_there(database: Path) -> bool:
+    try:
+        return database.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def _must_be_there(database: Path, did: str) -> None:
     """Refuse to go on when the profile's database is missing or empty.
 
@@ -334,15 +345,12 @@ def _must_be_there(database: Path, did: str) -> None:
     key that opens the real file (moved for a while, held by an antivirus, not copied back
     yet). And the person would see an empty profile where theirs had been. So nothing is
     opened, made or tidied until the file is back."""
-    try:
-        there = database.stat().st_size > 0
-    except OSError:
-        there = False
-    if not there:
-        raise ProfileError(
+    if not _is_there(database):
+        raise DatabaseAwayError(
             f"This profile's information isn't in its folder, so {did}. Nothing was changed.",
             hint=f"Put the profile's stealth.db file back in {database.parent}, then try again. "
-            "If the file is lost, restore the profile from a backup with your recovery code.",
+            "If the file is lost for good, delete this person under People, then restore them "
+            "from a backup.",
         )
 
 
@@ -467,7 +475,9 @@ class ProfileStore:
         """Open the database with the keychain's key, first undoing a change of recovery code
         that stopped half-way."""
         database = folder / "stealth.db"
-        _must_be_there(database, "Stealth didn't open it")
+        if not _is_there(database):
+            keys.load_db_key(self.secrets, profile_id)  # a key that is lost too is said first
+            _must_be_there(database, "Stealth didn't open it")
         self._undo_unfinished_rotation(profile_id, folder)
         key = keys.load_db_key(self.secrets, profile_id)
         try:
@@ -659,6 +669,7 @@ class ProfileStore:
 
         The database is opened first, so a folder that doesn't match the key is never listed.
         """
+        _must_be_there(self.root / profile_id / "stealth.db", "it wasn't added")
         conn = open_db(self.root / profile_id / "stealth.db", db_key)
         try:
             migrate(conn)

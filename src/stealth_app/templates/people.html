@@ -47,6 +47,9 @@
     computer.</strong> Once it is deleted, the recovery code can't bring it back.</p>
     {% elif p.left == "letters" %}
     <p><strong>{{ p.letters_left }}</strong> Once they are deleted, nothing can bring them back.</p>
+    {% elif p.left == "key" %}
+    <p><strong>This person's information isn't in its folder.</strong> If the file was only
+    moved, it can never be opened again once they are deleted: its key is deleted too.</p>
     {% endif %}
     <div class="field">
       <label for="confirm-{{ p.id }}">Type DELETE to confirm</label>

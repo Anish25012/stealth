@@ -698,6 +698,32 @@ def test_opening_a_profile_whose_database_is_away_makes_nothing_and_loses_no_key
             assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
 
 
+def test_a_backup_folder_without_its_database_is_not_listed(store, tmp_path):
+    """Putting a profile back from a backup opens its database first. A folder that has none
+    used to get a new, empty one, and was listed as a person."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+
+    (store.root / "abcdef123456").mkdir(parents=True)
+    with pytest.raises(ProfileError, match="isn't in its folder"):
+        store.adopt("abcdef123456", keys.new_db_key())
+    assert "abcdef123456" not in store.list_ids()
+    assert not (store.root / "abcdef123456" / "stealth.db").exists()
+
+
+def test_the_way_out_of_a_lost_database_is_one_that_works(google_profile, store, tmp_path):
+    """The hint used to say "restore from a backup", which is refused while the person is
+    still listed. It says to delete them first."""
+    from stealth.core.errors import ProfileError
+
+    profile, _code = google_profile
+    profile.conn.close()
+    (profile.folder / "stealth.db").replace(tmp_path / "kept.db")
+    with pytest.raises(ProfileError) as refused, store.open(profile.id):
+        pass
+    assert "delete this person under People, then restore them from a backup" in refused.value.hint
+
+
 def test_a_new_profile_still_gets_its_database(store):
     profile_id, _code = store.create()
     with store.open(profile_id) as profile:

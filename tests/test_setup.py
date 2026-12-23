@@ -361,6 +361,36 @@ def test_people_warns_before_deleting_letters_that_outlived_the_database(client,
     assert page.count("letters and replies are still on this computer") == 2  # row and sheet
     assert "nothing can bring them back" in page
     assert "recovery code" not in page  # it has nothing to do with these
+    assert f"If their stealth.db file was moved, put it back in {folder}." in page
+    assert "information is still on this computer" not in page  # an empty file holds none
+
+
+@pytest.mark.parametrize("database", ["missing", "empty"])
+def test_people_says_to_put_a_missing_database_back_and_what_deleting_would_cost(
+    client, store, database
+):
+    """The database file is away and there are no letters to speak of. It isn't opened (a new,
+    empty one used to be made in its place), and the row says what to do. Delete is the only
+    button beside it, and deleting takes the key the file would need if it came back."""
+    away, _ = store.create()
+    with store.open(away) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    folder = store.root / away
+    for name in ("stealth.db-wal", "stealth.db-shm"):
+        (folder / name).unlink(missing_ok=True)
+    (folder / "stealth.db").unlink()
+    if database == "empty":
+        (folder / "stealth.db").write_bytes(b"")
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert "no personal details yet" not in page
+    assert "This person's information isn't in its folder, so Stealth can't open it." in page
+    assert f"put it back in {folder}" in page
+    assert "Don't delete them unless the file is lost for good" in page
+    assert "it can never be opened again once they are deleted" in page  # the Delete sheet
+    assert "is still on this computer" not in page
+    assert "recovery code" not in page
+    assert not (folder / "stealth.db").exists() or (folder / "stealth.db").stat().st_size == 0
+    assert f'data-open="delete-{away}"' in page  # and it can still be deleted
 
 
 def _lose_the_database_but_keep_a_letter(store):
