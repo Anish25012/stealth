@@ -34,7 +34,7 @@ from stealth.core.errors import ProfileError, StealthError
 from stealth.mail.google_drive import StoredFile
 from stealth.profiles import keys
 from stealth.profiles.models import GOOGLE_PROVIDER
-from stealth.profiles.store import Profile, ProfileStore
+from stealth.profiles.store import RECOVERY_LOCK, Profile, ProfileStore
 
 MAGIC = b"STEALTH-BACKUP\n"
 FORMAT = 1
@@ -83,8 +83,8 @@ def _zip_folder(folder: Path) -> bytes:
             relative = path.relative_to(folder)
             if not path.is_file() or relative.parts[0] in _SKIP_DIRS:
                 continue
-            if path.name.endswith(_SKIP_SUFFIXES):
-                continue
+            if path.name.endswith(_SKIP_SUFFIXES) or path.name == RECOVERY_LOCK:
+                continue  # the lock is no data, and can't be read while a change of code holds it
             archive.write(path, relative.as_posix())
     return buffer.getvalue()
 
