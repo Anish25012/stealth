@@ -197,15 +197,6 @@ def first(form: dict[str, list[str]], name: str, default: str = "") -> str:
     return form.get(name, [default])[0]
 
 
-# For a profile that won't unlock. The usual hint ("restore it with the recovery code") names
-# something this window has no way to do, and the code only helps if the key was what was lost:
-# a database another program is holding, or a damaged one, reads the same.
-CANT_UNLOCK_HERE = (
-    "If its key was lost, the recovery code from setup can unlock it, but this window can't "
-    "do that yet. Close anything else that's using Stealth and try again."
-)
-
-
 @contextmanager
 def opened(state: State) -> Iterator[Profile | None]:
     """The active profile of the current workspace, or None if there isn't one yet."""

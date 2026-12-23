@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Any
 
+import sqlcipher3
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
@@ -46,7 +47,7 @@ from stealth_app import (
     setup_wizard,
     styleguide,
 )
-from stealth_app.workspace import Workspace
+from stealth_app.workspace import Workspace, unlock_hint
 
 log = logging.getLogger("stealth.app.server")
 
@@ -118,15 +119,20 @@ def error_page(request: Request, exc: BaseException) -> Response:
         status = 403 if isinstance(exc, dashboard.CsrfError) else 400
         heading, message, hint, details = "That didn't work", exc.message, exc.hint, ""
         if isinstance(exc, DatabaseKeyError):
-            hint = dashboard.CANT_UNLOCK_HERE
+            hint = unlock_hint(request.app.state.dashboard.workspace.store)
     else:
         log.exception("page failed: %s", request.url.path, exc_info=exc)
         status, heading = 500, "Something went wrong"
         message = "Stealth hit a problem it didn't expect. Your data is safe, and nothing was sent."
-        hint, details = (
-            "Try again. If it keeps happening, copy the details below.",
-            diagnostics(exc),
-        )
+        hint = "Try again. If it keeps happening, copy the details below."
+        if isinstance(exc, sqlcipher3.DatabaseError):
+            # The database itself said no: "safe" is more than Stealth knows.
+            message = "Stealth couldn't read this person's information. Nothing was sent."
+            hint = (
+                "Try again. If it keeps happening, the information may be damaged: copy the "
+                "details below."
+            )
+        details = diagnostics(exc)
     try:
         return dashboard.render(
             request,
@@ -138,7 +144,11 @@ def error_page(request: Request, exc: BaseException) -> Response:
             hint=hint,
             details=details,
             # After an error nobody expected, it may be the profile on show that is damaged.
-            people=status == 500 or _showing_wont_open(request),
+            # A profile that won't unlock isn't tried again: held by another program, each
+            # try waits five seconds, and this one would hold every other page up too.
+            people=status == 500
+            or isinstance(exc, DatabaseKeyError)
+            or _showing_wont_open(request),
         )
     except Exception:  # the error page itself failed: fall back to plain text
         log.exception("error page failed")

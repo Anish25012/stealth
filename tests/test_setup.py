@@ -329,12 +329,148 @@ def test_people_only_says_information_is_still_here_when_it_is(client, store, mo
     never_set_up, _ = store.create()  # setup stopped before any details were saved
     half, _ = store.create()
     _stopped_half_way(store, half, monkeypatch)
-    page = client.get("/people").text
+    page = " ".join(html.unescape(client.get("/people").text).split())  # as read, not as wrapped
     assert "still on this computer" not in page
+    assert "bring it back" not in page and "bring them back" not in page  # no Delete warning
     assert "This profile has no personal details yet" in page
+    assert f"Profile {no_folder}. This person's files are missing from this computer." in page
     assert "Stealth stopped while it was deleting this person" in page
     for broken in (no_folder, never_set_up, half):
         assert f'data-open="delete-{broken}"' in page
+
+
+@pytest.mark.parametrize("database", ["missing", "empty"])
+def test_people_warns_before_deleting_letters_that_outlived_the_database(client, store, database):
+    """Letters and replies are kept as files of their own beside the database, readable without
+    any key. With the database gone a new blank one is made, and the row used to say that this
+    person had never been set up, with Delete beside it and no word of what it would destroy."""
+    lost, _ = store.create()
+    with store.open(lost) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    folder = store.root / lost
+    (folder / "evidence" / "acme").mkdir(parents=True)
+    (folder / "evidence" / "acme" / "reply.eml").write_bytes(b"Subject: made up\r\n\r\nHello.\r\n")
+    for name in ("stealth.db-wal", "stealth.db-shm"):
+        (folder / name).unlink(missing_ok=True)
+    if database == "missing":
+        (folder / "stealth.db").unlink()
+    else:
+        (folder / "stealth.db").write_bytes(b"")
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert "no personal details yet" not in page
+    assert page.count("letters and replies are still on this computer") == 2  # row and sheet
+    assert "nothing can bring them back" in page
+    assert "recovery code" not in page  # it has nothing to do with these
+
+
+def test_people_does_not_offer_the_recovery_code_when_its_file_has_gone(client, store):
+    """With the key lost AND the recovery file missing, the code can unlock nothing."""
+    lost, _ = store.create()
+    with store.open(lost) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    store.secrets.delete(keys.key_name(lost))
+    (store.root / lost / "key.wrapped").unlink()
+    for path in ("/people", "/"):
+        page = " ".join(html.unescape(client.get(path).text).split())
+        assert "the recovery code from setup can unlock it" not in page, path
+        assert "Restore it with the recovery code" not in page, path
+        assert "Close anything else that's using Stealth" in page, path
+    page = " ".join(html.unescape(client.get("/people").text).split())
+    assert "still on this computer" in page
+    assert "don't delete them if you want to keep it" in page
+
+
+def test_people_opens_when_the_password_store_fails_in_a_way_of_its_own(client, store, monkeypatch):
+    """Windows' password store raises its own kind of error, which is none of the kinds Stealth
+    knows. It used to take the whole page down, and with it the way to anyone else."""
+
+    class CredentialError(Exception):
+        pass
+
+    whole, _ = store.create()
+    with store.open(whole) as profile:
+        profile.save_person(Person(display_name="Whole Person", names=["Whole Person"], emails=[]))
+    broken, _ = store.create()
+    store.set_active(whole)
+    really_get = store.secrets.get
+
+    def get(name):
+        if broken in name:
+            raise CredentialError(1312, "CredRead", "A specified logon session does not exist.")
+        return really_get(name)
+
+    monkeypatch.setattr(store.secrets, "get", get)
+    page = client.get("/people")
+    assert page.status_code == 200
+    assert "Whole Person" in page.text
+    assert f'data-open="delete-{broken}"' in page.text
+    assert f"Profile {broken}. Stealth can't open this person's information." in html.unescape(
+        page.text
+    )
+
+
+def test_a_profile_that_will_not_unlock_is_not_opened_a_second_time_for_the_error_page(
+    client, store, monkeypatch
+):
+    """A database held by another program makes each try wait five seconds, and the error page's
+    own look at the profile ran where it holds up every other page."""
+    only, _ = store.create()
+    store.secrets.delete(keys.key_name(only))
+    tries = []
+    really_open = store.open
+
+    def counting(*args, **kwargs):
+        tries.append(args)
+        return really_open(*args, **kwargs)
+
+    monkeypatch.setattr(store, "open", counting)
+    page = client.get("/")
+    assert page.status_code == 400 and 'href="/people"' in page.text
+    assert len(tries) == 1
+
+
+def test_a_damaged_database_is_never_called_safe(client, store, monkeypatch):
+    import sqlcipher3
+
+    from stealth_app import dashboard
+
+    only, _ = store.create()
+    with store.open(only) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+
+    def damaged(*args, **kwargs):
+        raise sqlcipher3.DatabaseError("database disk image is malformed")
+
+    monkeypatch.setattr(dashboard.tasks, "for_profile", damaged)
+    quiet = TestClient(client.app, base_url=BASE, raise_server_exceptions=False)
+    quiet.cookies = client.cookies
+    page = quiet.get("/")
+    assert page.status_code == 500
+    assert "Your data is safe" not in page.text
+    assert "may be damaged" in page.text
+    assert 'href="/people"' in page.text
+
+
+def test_a_job_that_cannot_unlock_the_profile_points_at_nothing_the_window_cannot_do(client, store):
+    from stealth.core.errors import DatabaseKeyError
+
+    only, _ = store.create()
+    with store.open(only) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    state = client.app.state.dashboard
+
+    def work(job):
+        raise DatabaseKeyError(
+            "This profile's key isn't in your computer's password store.",
+            hint="Restore it with the recovery code you saved during setup.",
+        )
+
+    job = state.jobs.start(state.workspace, "Checking", work)
+    state.jobs.wait(job.id)
+    page = html.unescape(client.get(f"/jobs/{job.id}").text)
+    assert "This profile's key isn't in your computer's password store." in page
+    assert "Restore it with the recovery code" not in page
+    assert "this window can't do that yet" in page
 
 
 def test_the_way_to_people_is_offered_whatever_stops_the_person_showing_from_opening(client, store):

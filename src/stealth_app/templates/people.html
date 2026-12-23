@@ -41,9 +41,11 @@
     <h2 id="delete-h-{{ p.id }}">Delete {{ p.name }}{% if p.broken %} (profile {{ p.id }}){% endif %}?</h2>
     <p>This removes their details, every letter and reply, and the evidence, from this computer.
     It can't be undone. Companies already written to keep their own copies.</p>
-    {% if p.still_here %}
+    {% if p.left == "information" %}
     <p><strong>Stealth can't open this person's information just now, but it is still on this
     computer.</strong> Once it is deleted, the recovery code can't bring it back.</p>
+    {% elif p.left == "letters" %}
+    <p><strong>{{ p.letters_left }}</strong> Once they are deleted, nothing can bring them back.</p>
     {% endif %}
     <div class="field">
       <label for="confirm-{{ p.id }}">Type DELETE to confirm</label>
