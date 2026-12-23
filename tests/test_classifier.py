@@ -761,3 +761,71 @@ STILL_AN_ANSWER = {
 def test_a_clear_answer_is_still_read_confidently(text):
     reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
     assert reading.kind in (c.REMOVED, c.NO_DATA) and reading.confident, reading
+
+
+# A confident "refused" makes Autopilot send a formal complaint, and a confident "wants ID"
+# makes it push back. A reply that doesn't say so must never be read that way with confidence.
+NOT_A_REFUSAL_OR_ID_REQUEST = {
+    "says it has not refused": (
+        c.REFUSED,
+        "We have not refused your request. We are still working on it.",
+    ),
+    "nothing to delete, not a refusal": (
+        c.REFUSED,
+        "We are unable to delete data for people who are not customers, because we hold none.",
+    ),
+    "what they would do if they refused": (
+        c.REFUSED,
+        "We never decline a request without giving reasons. Yours is with our privacy team.",
+    ),
+    "says it has not rejected": (c.REFUSED, "We have not rejected your request."),
+    "says it is not excessive": (c.REFUSED, "Your request is not manifestly excessive."),
+    "if they were unable": (c.REFUSED, "If we are unable to comply, we will explain why."),
+    "ID check finished": (c.ID_REQUESTED, "Identity verification is complete."),
+    "ID check passed": (c.ID_REQUESTED, "Your identity check was successful."),
+    "ID only if needed later": (
+        c.ID_REQUESTED,
+        "If we need proof of identity we will contact you.",
+    ),
+    "no ID wanted": (
+        c.ID_REQUESTED,
+        "There is no need to verify your identity for this request. We are dealing with it.",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"), NOT_A_REFUSAL_OR_ID_REQUEST.values(), ids=NOT_A_REFUSAL_OR_ID_REQUEST.keys()
+)
+def test_a_reply_that_is_not_a_refusal_or_an_id_request_never_reads_as_a_sure_one(kind, text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert not (reading.kind == kind and reading.confident), reading
+
+
+STILL_A_REFUSAL_OR_ID_REQUEST = {
+    "refused": (c.REFUSED, "We are unable to comply with your request to erase your data."),
+    "declined": (c.REFUSED, "We decline your request as we rely on legitimate interests."),
+    "refused, not a customer excuse": (
+        c.REFUSED,
+        "We refuse your request. We do not delete data unless you are a customer.",
+    ),
+    "passport": (c.ID_REQUESTED, "We need a copy of your passport."),
+    "verify": (
+        c.ID_REQUESTED,
+        "Before we can proceed we need to verify your identity. Please send photo ID.",
+    ),
+    "cannot until verified": (
+        c.ID_REQUESTED,
+        "We cannot delete your data until you verify your identity with a driving licence.",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"),
+    STILL_A_REFUSAL_OR_ID_REQUEST.values(),
+    ids=STILL_A_REFUSAL_OR_ID_REQUEST.keys(),
+)
+def test_a_real_refusal_or_id_request_is_still_read_confidently(kind, text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert reading.kind == kind and reading.confident, reading

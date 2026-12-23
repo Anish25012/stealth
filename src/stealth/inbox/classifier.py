@@ -147,6 +147,22 @@ NOT_KEPT = re.compile(r"\b(no|not|never|nothing|none|neither|nor)\b")
 ECHO = re.compile(
     r"(?<!\bas )\byou(?: have| had|'ve)? (asked|requested|want(ed)?) (us|that|for|to)\b"
 )
+# A confident "refused" has Autopilot send a formal complaint, and a confident "wants ID" has
+# it push back. These make either reading unsure: the reply says the opposite, or only what
+# would happen.
+NOT_REFUSED = re.compile(
+    r"\b((not|never|n't)\s+(yet\s+)?(been\s+)?(refus|declin|reject)\w*|not\s+manifestly|"
+    r"if we (are |were )?(unable|not able|refuse|decline|reject|cannot|can't)|"
+    r"(still|currently)\s+(working|processing|reviewing|looking|dealing)|"
+    r"we (hold|have|store) (none|nothing))\b"
+)
+NO_ID_WANTED = re.compile(
+    r"\b(if we (need|require)|(no|not|n't)\s+(need|require)\w*|"
+    r"(verification|check)\s+(is\s+|was\s+|has been\s+)?(now\s+)?"
+    r"(complete|completed|successful|passed|done)|"
+    r"identity\s+(has been|was|is)\s+(now\s+)?(verified|confirmed)|"
+    r"(have|has)\s+(now\s+)?(successfully\s+)?verified your identity)\b"
+)
 SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
 MARKETING_LIST = re.compile(
     r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
@@ -749,6 +765,10 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         said = [s for s in sentences if _settles(kind, s)]
         if all(ECHO.search(s) for s in said):
             confident = False
+    if kind == REFUSED and NOT_REFUSED.search(text):
+        confident = False
+    if kind == ID_REQUESTED and NO_ID_WANTED.search(text):
+        confident = False
     if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
         confident = False  # off a mailing list, and nothing else: that isn't erasure
     if kind == VERIFY_LINK and not urls:
