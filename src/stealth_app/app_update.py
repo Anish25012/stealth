@@ -181,7 +181,8 @@ def _stream(
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
         if tls.refused(exc):  # the connection is fine; something in the middle answered for GitHub
             host = urlsplit(url).hostname or "github.com"
-            message, hint = tls.blocked("GitHub", host)
+            direct = not urllib.request.getproxies().get("https")
+            message, hint = tls.blocked("GitHub", host, exc=exc, direct=direct)
             raise UpdateError(message, hint=hint) from exc
         raise UpdateError(f"Couldn't download {name}: {getattr(exc, 'reason', exc)}.") from exc
     # A connection that drops early just looks like the end of the file.

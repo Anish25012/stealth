@@ -195,7 +195,9 @@ def http_get(url: str) -> Page:
             if tls.refused(exc):
                 # Who signed it is asked of the address that was checked as public, not of
                 # wherever the name points by now.
-                message, hint = tls.blocked(host, host, port, address=found[0])
+                message, hint = tls.blocked(
+                    host, host, port, exc=exc, address=found[0], browse=f"https://{parts.netloc}"
+                )
                 raise StealthError(message, hint=hint) from exc
             reason = getattr(exc, "reason", exc)
             raise StealthError(

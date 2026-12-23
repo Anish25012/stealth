@@ -7,6 +7,8 @@ doesn't have it, which broke update checks on machines running it.
 import ssl
 import urllib.request
 
+import pytest
+
 from stealth.core import tls
 from stealth.custom import policy_fetch
 from stealth.registry import updater
@@ -134,7 +136,19 @@ def test_an_unknown_issuer_keeps_the_general_message():
 
 # Naming the antivirus when it blocks a website, an update check or an update -----------------
 
-UNTRUSTED = ssl.SSLCertVerificationError("terminated in a root certificate which is not trusted")
+
+def _failure(code=None):
+    exc = ssl.SSLCertVerificationError("the certificate could not be trusted")
+    if code is not None:
+        exc.verify_code = code
+    return exc
+
+
+UNTRUSTED_ROOT = 0x800B0109  # what Windows says of a signer it doesn't know
+WRONG_NAME = 0x800B010F
+OUT_OF_DATE = 0x800B0101
+UNTRUSTED = _failure(UNTRUSTED_ROOT)
+NORTON = "Your antivirus (Norton, or BT Cyber Threat Protect) is blocking Stealth's connection to "
 
 
 def _norton(host, port, **_):
@@ -152,60 +166,126 @@ def test_a_refused_certificate_is_told_from_no_connection():
     assert not tls.refused(urllib.error.URLError(OSError("no route to host")))
     assert not tls.refused(TimeoutError())
     assert not tls.refused(ssl.SSLError("handshake failure"))
+    round_and_round = OSError("a")
+    round_and_round.__cause__ = round_and_round
+    assert not tls.refused(round_and_round)
 
 
 def test_a_refusal_names_the_antivirus_and_says_nothing_was_sent():
-    message, hint = tls.blocked("GitHub", "api.github.com", issuer=_norton)
-    assert message == (
-        "Your antivirus (Norton, or BT Cyber Threat Protect) is blocking Stealth's connection "
-        "to GitHub."
+    message, hint = tls.blocked("GitHub", "api.github.com", exc=UNTRUSTED, issuer=_norton)
+    assert message == NORTON + "GitHub."
+    assert "nothing was sent over that connection" in hint
+    assert "web browser" not in hint  # nothing a browser would show the same way
+    message, hint = tls.blocked(
+        "acme.test",
+        "acme.test",
+        8443,
+        exc=UNTRUSTED,
+        browse="https://acme.test:8443",
+        issuer=lambda *a, **k: "Avast Web Shield",
     )
-    assert "othing was sent" in hint and "https://api.github.com" in hint
-    message, hint = tls.blocked("acme.test", "acme.test", issuer=lambda *a, **k: "Avast Web Shield")
     assert message == "Your antivirus (Avast) is blocking Stealth's connection to acme.test."
+    assert "Open https://acme.test:8443 in your web browser" in hint
 
 
 def test_a_refusal_nobody_can_be_named_for_still_says_what_happened():
-    message, hint = tls.blocked("acme.test", "acme.test", issuer=lambda *a, **k: None)
+    message, hint = tls.blocked(
+        "acme.test", "acme.test", exc=UNTRUSTED, issuer=lambda *a, **k: None
+    )
     assert message == "Stealth couldn't confirm it was really talking to acme.test, so it stopped."
-    assert "ntivirus" in hint and "othing was sent" in hint
+    assert "ntivirus" in hint and "Nothing was sent over that connection" in hint
     assert "internet connection" not in hint  # the connection is fine: that advice misleads
 
 
-def _refusing(monkeypatch):
+@pytest.mark.parametrize("code", [WRONG_NAME, OUT_OF_DATE, 10, 62])
+def test_the_antivirus_is_not_blamed_for_a_sites_own_bad_certificate(code):
+    """Out of date, or made out to another name: the antivirus only passed it on."""
+
+    def never(*_, **__):
+        raise AssertionError("no need to look at who signed it")
+
+    message, hint = tls.blocked("acme.test", "acme.test", exc=_failure(code), issuer=never)
+    assert message.startswith("Stealth couldn't confirm it was really talking to acme.test")
+    assert "out of date, made out to another name" in hint
+
+
+@pytest.mark.parametrize("code", [UNTRUSTED_ROOT, 0x800B010A, 0x800B0112, 18, 19, 20, 21, None])
+def test_the_antivirus_is_named_when_the_signer_is_the_trouble_or_nobody_says(code):
+    import urllib.error
+
+    wrapped = urllib.error.URLError(_failure(code))
+    assert tls.blocked("GitHub", "github.com", exc=wrapped, issuer=_norton)[0] == NORTON + "GitHub."
+    assert tls.unknown_signer(wrapped) is (None if code is None else True)
+
+
+def test_explaining_a_refusal_never_fails_and_never_takes_long():
+    def broken(*_, **__):
+        raise ValueError("a certificate nobody can read")
+
+    asked = []
+
+    def slow(host, port, **how):
+        asked.append(how)
+
+    assert tls.blocked("a.test", "a.test", exc=UNTRUSTED, issuer=broken)[0].startswith("Stealth c")
+    tls.blocked("a.test", "a.test", exc=UNTRUSTED, issuer=slow)
+    assert asked == [{"timeout": tls.PROBE_TIMEOUT, "address": None}] and tls.PROBE_TIMEOUT <= 5
+    # Through a proxy, Stealth's own connection didn't go straight there, so neither does a look.
+    asked.clear()
+    tls.blocked("GitHub", "github.com", exc=UNTRUSTED, direct=False, issuer=slow)
+    assert asked == []
+
+
+def test_a_certificate_nobody_can_read_has_no_known_signer(monkeypatch, tmp_path):
+    """Any website can be asked who signed its certificate, and can answer with anything."""
+    from cryptography import x509
+
+    from tests.test_mail import _untrusted_tls_port
+
+    def unreadable(_der):
+        raise ValueError("error parsing asn1 value")
+
+    port = _untrusted_tls_port(tmp_path)
+    monkeypatch.setattr(x509, "load_der_x509_certificate", unreadable)
+    assert tls.presented_issuer("127.0.0.1", port) is None
+
+
+def _refusing(monkeypatch, proxies=None):
     import urllib.error
 
     def refuse(*_, **__):
         raise urllib.error.URLError(UNTRUSTED)
 
     monkeypatch.setattr(urllib.request, "urlopen", refuse)
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies or {})
     monkeypatch.setattr(tls, "presented_issuer", _norton)
 
 
 def test_an_update_check_the_antivirus_blocks_says_so(monkeypatch, tmp_path):
-    import pytest
-
     from stealth.core.errors import StealthError
     from stealth_app import updates
 
     _refusing(monkeypatch)
     with pytest.raises(StealthError) as err:
         updater.fetch_bytes(updater.LIST_URL)
-    assert "Norton, or BT Cyber Threat Protect" in err.value.message
-    assert "GitHub" in err.value.message and "internet connection" not in (err.value.hint or "")
+    assert err.value.message == NORTON + "GitHub."
+    assert "internet connection" not in err.value.hint
     # What Settings then shows under "Last checked".
     result = updates.check(home=tmp_path)
     assert not result.ok
-    assert result.state.result == (
-        "Couldn't check: Your antivirus (Norton, or BT Cyber Threat Protect) is blocking "
-        "Stealth's connection to GitHub."
-    )
+    assert result.state.result == "Couldn't check: " + NORTON + "GitHub."
+
+
+def test_an_update_check_through_a_proxy_does_not_go_round_it_to_look(monkeypatch):
+    from stealth.core.errors import StealthError
+
+    _refusing(monkeypatch, proxies={"https": "http://proxy.test:3128"})
+    with pytest.raises(StealthError, match="couldn't confirm it was really talking to GitHub"):
+        updater.fetch_bytes(updater.LIST_URL)
 
 
 def test_an_update_check_with_no_connection_still_says_that(monkeypatch):
     import urllib.error
-
-    import pytest
 
     from stealth.core.errors import StealthError
 
@@ -220,8 +300,6 @@ def test_an_update_check_with_no_connection_still_says_that(monkeypatch):
 
 
 def test_a_website_the_antivirus_blocks_says_so_and_looks_only_where_it_was_allowed(monkeypatch):
-    import pytest
-
     from stealth.core.errors import StealthError
 
     public = "93.184.216.34"
@@ -231,22 +309,20 @@ def test_a_website_the_antivirus_blocks_says_so_and_looks_only_where_it_was_allo
     def send(host, port, addresses, target):
         raise UNTRUSTED
 
-    def issuer(host, port, **where):
-        looked.append((host, port, where))
+    def issuer(host, port, **how):
+        looked.append((host, port, how["address"]))
         return "Norton Web/Mail Shield"
 
     monkeypatch.setattr(policy_fetch, "_send", send)
     monkeypatch.setattr(tls, "presented_issuer", issuer)
     with pytest.raises(StealthError) as err:
-        policy_fetch.http_get("https://company.test/privacy")
-    assert err.value.message == (
-        "Your antivirus (Norton, or BT Cyber Threat Protect) is blocking Stealth's connection "
-        "to company.test."
-    )
+        policy_fetch.http_get("https://company.test:8443/privacy")
+    assert err.value.message == NORTON + "company.test."
     assert "internet connection" not in err.value.hint
+    assert "Open https://company.test:8443 in your web browser" in err.value.hint
     # The look at who signed it goes to the address that was checked as public, never to
     # wherever the name points by then.
-    assert looked == [("company.test", 443, {"address": public})]
+    assert looked == [("company.test", 8443, public)]
 
 
 def test_the_look_at_who_signed_it_goes_to_the_address_it_is_given(monkeypatch):

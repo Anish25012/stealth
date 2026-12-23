@@ -68,8 +68,10 @@ certificate in Windows: that would make every PC program trust connections Norto
 ### An update check, an update or a company's website is blocked
 
 The same thing can happen to an HTTPS connection: if the antivirus can't vouch for a website, it
-hands Stealth a certificate Windows doesn't trust. Stealth stops, sends nothing, and says "Your
-antivirus (...) is blocking Stealth's connection to GitHub" (or to the website's name). Open the
+hands Stealth a certificate Windows doesn't trust. Stealth stops, sends nothing over that
+connection, and says "Your antivirus (...) is blocking Stealth's connection to GitHub" (or to
+the website's name). A certificate that is out of date or made out to another name is the
+site's own fault, and Stealth says only that it couldn't confirm who it was talking to. Open the
 same address in your web browser. If the browser warns you too, the trouble is with the site or
 the network you're on, and Stealth was right to stop. If the browser is happy, it's the
 antivirus's web scanning: try again later, and for an update you can always download the

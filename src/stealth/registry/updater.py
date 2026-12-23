@@ -53,7 +53,8 @@ def fetch_bytes(url: str) -> bytes:
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
         if tls.refused(exc):  # the connection is fine; something in the middle answered for GitHub
             host = urllib.parse.urlsplit(url).hostname or "github.com"
-            message, hint = tls.blocked("GitHub", host)
+            direct = not urllib.request.getproxies().get("https")
+            message, hint = tls.blocked("GitHub", host, exc=exc, direct=direct)
             raise StealthError(message, hint=hint) from exc
         raise StealthError(
             "Couldn't reach GitHub to check for updates.",

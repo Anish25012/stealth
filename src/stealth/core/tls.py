@@ -51,15 +51,15 @@ def presented_issuer(
             probe.wrap_socket(raw, server_hostname=host) as sock,
         ):
             der = sock.getpeercert(binary_form=True)
-    except (OSError, ssl.SSLError):
+        if not der:
+            return None
+        names = x509.load_der_x509_certificate(der).issuer
+        parts = names.get_attributes_for_oid(
+            NameOID.ORGANIZATION_NAME
+        ) or names.get_attributes_for_oid(NameOID.COMMON_NAME)
+        return str(parts[0].value) if parts else None
+    except Exception:  # any server can be asked this, and may answer with anything at all
         return None
-    if not der:
-        return None
-    names = x509.load_der_x509_certificate(der).issuer
-    parts = names.get_attributes_for_oid(NameOID.ORGANIZATION_NAME) or names.get_attributes_for_oid(
-        NameOID.COMMON_NAME
-    )
-    return str(parts[0].value) if parts else None
 
 
 # Names that appear in the issuer when antivirus re-signs a connection, and what to call it.
@@ -88,44 +88,97 @@ def known_as(product: str) -> str:
     return ALSO_SOLD_AS.get(product, product)
 
 
+def _verification_failure(exc: BaseException | None) -> ssl.SSLCertVerificationError | None:
+    """The certificate failure inside `exc`, if there is one. urllib hands it over wrapped."""
+    seen: set[int] = set()
+    while exc is not None and id(exc) not in seen:
+        if isinstance(exc, ssl.SSLCertVerificationError):
+            return exc
+        seen.add(id(exc))
+        reason = getattr(exc, "reason", None)
+        exc = reason if isinstance(reason, BaseException) else exc.__cause__ or exc.__context__
+    return None
+
+
 def refused(exc: BaseException | None) -> bool:
     """Whether a connection failed because the certificate it was shown couldn't be trusted.
 
     That is a different thing from no connection, and "check your internet connection" is the
-    wrong advice for it. urllib hands the failure over wrapped, so the wrappers are looked through.
+    wrong advice for it.
     """
-    seen: set[int] = set()
-    while exc is not None and id(exc) not in seen:
-        if isinstance(exc, ssl.SSLCertVerificationError):
-            return True
-        seen.add(id(exc))
-        reason = getattr(exc, "reason", None)
-        exc = reason if isinstance(reason, BaseException) else exc.__cause__ or exc.__context__
-    return False
+    return _verification_failure(exc) is not None
+
+
+# Why a certificate failed, where the checker says. Windows gives CERT_E_UNTRUSTEDROOT,
+# CERT_E_CHAINING or CERT_E_UNTRUSTEDCA; OpenSSL gives 18 to 21 (self-signed, or no issuer found).
+_WINDOWS_UNKNOWN_SIGNER = {0x800B0109, 0x800B010A, 0x800B0112}
+_OPENSSL_UNKNOWN_SIGNER = {18, 19, 20, 21}
+
+
+def unknown_signer(exc: BaseException | None) -> bool | None:
+    """Whether the certificate failed because nobody this computer trusts signed it.
+
+    False for a certificate that is out of date or made out to another name: that is the
+    site's own fault, whoever passed it on. None where the checker doesn't say.
+    """
+    failure = _verification_failure(exc)
+    code = getattr(failure, "verify_code", None)
+    if not isinstance(code, int) or code == 0:
+        return None
+    code &= 0xFFFFFFFF
+    if code < 100:
+        return code in _OPENSSL_UNKNOWN_SIGNER
+    if code & 0xFFFF0000 == 0x800B0000:
+        return code in _WINDOWS_UNKNOWN_SIGNER
+    return None
+
+
+PROBE_TIMEOUT = 3.0  # this only chooses the words of a message, so it mustn't hold things up
 
 
 def blocked(
-    where: str, host: str, port: int = 443, address: str | None = None, issuer: Any = None
+    where: str,
+    host: str,
+    port: int = 443,
+    *,
+    exc: BaseException | None = None,
+    address: str | None = None,
+    browse: str | None = None,
+    direct: bool = True,
+    issuer: Any = None,
 ) -> tuple[str, str]:
     """What to tell the person when `host` showed a certificate that couldn't be trusted.
 
     Gives the message and its hint. `where` is what to call the place: "GitHub", or the site's
-    name. Stealth has already stopped, and stays stopped: this only explains.
+    name. `browse` is an address the person can open in a browser to see whose fault it is.
+    `direct` is False where Stealth's own connection went through a proxy, so there is no
+    looking at who signed the certificate. Stealth has already stopped, and stays stopped:
+    this only explains, and never raises.
     """
-    look = issuer or presented_issuer
-    product = antivirus_named(look(host, port, address=address))
+    product = None
+    if direct and unknown_signer(exc) is not False:
+        try:
+            look = issuer or presented_issuer
+            product = antivirus_named(look(host, port, timeout=PROBE_TIMEOUT, address=address))
+        except Exception:
+            product = None
     checking = (
-        f"Open https://{host} in your web browser: if the browser warns you too, the trouble "
-        "is with the site or your network, not Stealth."
+        f" Open {browse} in your web browser: if the browser warns you too, the trouble is "
+        "with the site or your network, not Stealth."
+        if browse
+        else ""
     )
     if product:
         return (
             f"Your antivirus ({known_as(product)}) is blocking Stealth's connection to {where}.",
-            "It gave Stealth a certificate that Windows doesn't trust, which it does when it "
-            f"can't vouch for a connection. Stealth stopped. Nothing was sent. {checking}",
+            "It gave Stealth a certificate that this computer doesn't trust, which it does when "
+            "it can't vouch for a connection. Stealth stopped, and nothing was sent over that "
+            f"connection.{checking}",
         )
     return (
         f"Stealth couldn't confirm it was really talking to {where}, so it stopped.",
-        "The certificate it was shown isn't one this computer trusts. Antivirus web scanning, "
-        f"or a network that inspects connections, is the usual cause. Nothing was sent. {checking}",
+        "The certificate it was shown didn't pass this computer's checks: it may be out of "
+        "date, made out to another name, or signed by someone this computer doesn't trust. "
+        "The site itself, antivirus web scanning or the network you're on can each cause that. "
+        f"Nothing was sent over that connection.{checking}",
     )

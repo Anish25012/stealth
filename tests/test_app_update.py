@@ -496,7 +496,7 @@ def test_a_download_the_antivirus_blocks_says_so(install, monkeypatch, tmp_path)
         "to GitHub."
     )
     assert "wasn't installed" in err.value.hint and "download it yourself" in err.value.hint
-    assert "othing was sent" in err.value.hint
+    assert "nothing was sent over that connection" in err.value.hint
     install.run.assert_not_called()
     assert not (tmp_path / "updates").exists()
 
