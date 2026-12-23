@@ -7,8 +7,6 @@ doesn't have it, which broke update checks on machines running it.
 import ssl
 import urllib.request
 
-import pytest
-
 from stealth.core import tls
 from stealth.custom import policy_fetch
 from stealth.registry import updater
@@ -22,14 +20,7 @@ def test_the_context_is_the_operating_systems_and_still_strict():
     assert ctx.minimum_version >= ssl.TLSVersion.TLSv1_2
 
 
-@pytest.mark.parametrize(
-    "fetch",
-    [
-        lambda: updater.fetch_bytes("https://example.test/x"),
-        lambda: policy_fetch.http_get("https://example.test/x"),
-    ],
-)
-def test_downloads_use_it(monkeypatch, fetch):
+def test_downloads_use_it(monkeypatch):
     seen = []
 
     class Answer:
@@ -53,8 +44,41 @@ def test_downloads_use_it(monkeypatch, fetch):
         return Answer()
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
-    fetch()
+    updater.fetch_bytes("https://example.test/x")
     assert seen and type(seen[0]).__module__.startswith("truststore")
+
+
+def test_reading_a_companys_website_uses_it(monkeypatch):
+    # The website reader dials the address it checked, so it doesn't go through urlopen. This
+    # runs its real request step and records the context that wraps the connection.
+    import socket
+
+    wrapped = []
+
+    class Sock:
+        def sendall(self, data):
+            pass
+
+        def makefile(self, *a, **k):
+            import io
+
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+        def close(self):
+            pass
+
+    def wrap(self, raw, server_hostname=None, **kwargs):
+        wrapped.append((self, server_hostname))
+        return Sock()
+
+    monkeypatch.setattr(policy_fetch, "_addresses", lambda host, port=443: ["93.184.216.34"])
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: object())
+    monkeypatch.setattr(type(tls.context()), "wrap_socket", wrap)
+    assert policy_fetch.http_get("https://example.test/x").text == "ok"
+    ((context, name),) = wrapped
+    assert type(context).__module__.startswith("truststore")
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert name == "example.test"
 
 
 def test_mail_uses_it(monkeypatch):

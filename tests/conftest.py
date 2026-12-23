@@ -199,3 +199,12 @@ def profile(store: ProfileStore, person: Person) -> Iterator[Profile]:
             password="pw",
         )
         yield opened
+
+
+@pytest.fixture(autouse=True)
+def no_details_left_with_the_log_scrubber() -> Iterator[None]:
+    """Opening a profile tells the log scrubber its details; one test's mustn't reach the next."""
+    from stealth.core import logging_scrub
+
+    yield
+    logging_scrub.clear_known_values()

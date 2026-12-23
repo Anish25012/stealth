@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Any
 
+import sqlcipher3
 import uvicorn
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
@@ -32,7 +33,7 @@ from starlette.middleware.base import BaseHTTPMiddleware, RequestResponseEndpoin
 from starlette.responses import Response
 
 from stealth import __version__
-from stealth.core.errors import StealthError
+from stealth.core.errors import DatabaseKeyError, StealthError
 from stealth.core.logging_scrub import scrub
 from stealth_app import (
     dashboard,
@@ -46,7 +47,7 @@ from stealth_app import (
     setup_wizard,
     styleguide,
 )
-from stealth_app.workspace import Workspace
+from stealth_app.workspace import Workspace, unlock_hint
 
 log = logging.getLogger("stealth.app.server")
 
@@ -129,14 +130,31 @@ def error_page(request: Request, exc: BaseException) -> Response:
     if isinstance(exc, StealthError):
         status = 403 if isinstance(exc, dashboard.CsrfError) else 400
         heading, message, hint, details = "That didn't work", exc.message, exc.hint, ""
+        if isinstance(exc, DatabaseKeyError):
+            hint = unlock_hint(request.app.state.dashboard.workspace.store)
     else:
         log.exception("page failed: %s", request.url.path, exc_info=exc)
         status, heading = 500, "Something went wrong"
         message = "Stealth hit a problem it didn't expect. Your data is safe, and nothing was sent."
-        hint, details = (
-            "Try again. If it keeps happening, copy the details below.",
-            diagnostics(exc),
-        )
+        hint = "Try again. If it keeps happening, copy the details below."
+        if type(exc) is sqlcipher3.DatabaseError:
+            # The database says it is damaged, or isn't a database: exactly this kind of error,
+            # none of the kinds below. "Safe" is more than Stealth knows.
+            message = "Stealth couldn't read this person's information."
+            hint = (
+                "Try again. If it keeps happening, the information may be damaged: copy the "
+                "details below."
+            )
+        elif isinstance(exc, sqlcipher3.Error):
+            # "Not now": locked by another program, no room on the disk, the disk misbehaving.
+            # These last as long as their cause does, and say nothing about damage.
+            message = "Stealth couldn't read or save this person's information just now."
+            hint = (
+                "Another program may be using it, or the disk may be full. Close anything else "
+                "that's using Stealth, check there is free space, and try again. If it keeps "
+                "happening, copy the details below."
+            )
+        details = diagnostics(exc)
     try:
         return dashboard.render(
             request,
@@ -147,10 +165,30 @@ def error_page(request: Request, exc: BaseException) -> Response:
             message=message,
             hint=hint,
             details=details,
+            # After an error nobody expected, it may be the profile on show that is damaged.
+            # A profile that won't unlock isn't tried again: held by another program, each
+            # try waits five seconds, and this one would hold every other page up too.
+            people=status == 500
+            or isinstance(exc, DatabaseKeyError)
+            or _showing_wont_open(request),
         )
     except Exception:  # the error page itself failed: fall back to plain text
         log.exception("error page failed")
         return PlainTextResponse(f"{heading}. {message}", status_code=status)
+
+
+def _showing_wont_open(request: Request) -> bool:
+    """True if the profile on show can't be opened and read: then hardly a page but People
+    works, and the error page has to lead there."""
+    store = request.app.state.dashboard.workspace.store
+    try:
+        if not store.list_ids():
+            return False
+        with store.open() as profile:
+            profile.person()  # every page reads this first; setup may have stopped before it
+            return False
+    except Exception:
+        return True
 
 
 def _has_token(request: Request, token: str) -> bool:

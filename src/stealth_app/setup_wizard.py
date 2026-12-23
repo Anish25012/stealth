@@ -9,8 +9,11 @@ says they've kept it.
 from __future__ import annotations
 
 import ipaddress
+import logging
+import os
 import re
 from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -19,7 +22,7 @@ from starlette.responses import Response
 
 from stealth import backup, emails
 from stealth.cases import engine
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.jurisdictions import choices
 from stealth.db import events
 from stealth.mail import gmail_api, google_oauth, providers
@@ -33,7 +36,7 @@ from stealth.profiles.models import (
     google_account,
     provider_account,
 )
-from stealth.profiles.store import Profile
+from stealth.profiles.store import HALF_DELETED, Profile
 from stealth.registry.loader import counts, select_brokers
 from stealth.setup import Consent, new_profile
 from stealth_app import autostart
@@ -46,6 +49,9 @@ from stealth_app.dashboard import (
     redirect,
     render,
 )
+from stealth_app.workspace import hint_for
+
+log = logging.getLogger("stealth.app")
 
 STEPS = ["Who it's for", "Your details", "Sending mailbox", "Recovery code", "Companies", "Review"]
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
@@ -761,16 +767,46 @@ def install(app: FastAPI, state: State) -> None:
         active = store.active_id() if store.list_ids() else None
         people = []
         for profile_id in store.list_ids():
-            with store.open(profile_id) as profile:
-                people.append(
-                    {
-                        "id": profile_id,
+            shown: dict[str, Any]
+            folder = store.root / profile_id
+            # Looked at first: opening makes an empty database where there was none.
+            has_data = (folder / "stealth.db").exists()
+            opened_it = False
+            try:
+                with store.open(profile_id) as profile:
+                    opened_it = True
+                    shown = {
                         "name": profile.person().display_name,
                         "account": profile.mail_account(),
                         "consents": profile.consents(),
-                        "active": profile_id == active,
+                        "broken": "",
                     }
-                )
+            except Exception as exc:
+                # One profile that won't open mustn't take the page, and its Delete, with it:
+                # whatever went wrong, the password store's own kinds of error included.
+                if not isinstance(exc, StealthError):
+                    log.warning("People: a profile wouldn't open", exc_info=exc)
+                half = store.half_deleted(profile_id)
+                # What deleting it would lose, for the row and the Delete sheet to say.
+                # Nothing when its files have gone or setup stopped before anything was saved.
+                # A profile that opens and has no details in it was either never set up or
+                # has lost its database: its letters, kept as files of their own, tell which.
+                blank = opened_it and isinstance(exc, ProfileError)
+                if half:
+                    left = ""
+                elif has_data and not blank:
+                    left = "information"
+                else:
+                    left = "letters" if _has_letters(folder) else ""
+                shown = {
+                    "name": "Unknown person",
+                    "account": None,
+                    "consents": [],
+                    "broken": _why_not(half, exc, left, folder),
+                    "left": left,
+                    "letters_left": LETTERS_LEFT,
+                }
+            people.append({"id": profile_id, "active": profile_id == active, **shown})
         return render(request, "people.html", title="People", people=people)
 
     @app.post("/people/switch")
@@ -793,6 +829,51 @@ def install(app: FastAPI, state: State) -> None:
         finally:
             state.workspace.lock.release()
         return redirect("/people")
+
+
+LETTERS_LEFT = (
+    "Stealth can't find this person's details, but their letters and replies are still on "
+    "this computer."
+)
+
+
+def _has_letters(folder: Path) -> bool:
+    """Whether any letter or reply is kept for this profile. They are files of their own
+    beside the database, and outlive it."""
+
+    def stop(error: OSError) -> None:
+        raise error  # left alone, a folder that can't be read looks like an empty one
+
+    try:
+        return any(files for _root, _folders, files in os.walk(folder / "evidence", onerror=stop))
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True  # can't tell: say they may be there before anything is deleted
+
+
+def _why_not(half_deleted: bool, exc: Exception, left: str, folder: Path) -> str:
+    """Why a profile won't open and what can be done, for the row beside its Delete button."""
+    if half_deleted:
+        return f"{HALF_DELETED} Delete them again to finish."
+    if not folder.exists():
+        return "This person's files are missing from this computer."
+    if left == "letters":
+        said = f"{exc.message} " if isinstance(exc, DatabaseKeyError) else ""
+        return f"{said}{LETTERS_LEFT} Don't delete them if you want to keep those."
+    if isinstance(exc, DatabaseKeyError):
+        said = exc.message  # not its hint: see CANT_UNLOCK_HERE
+    elif isinstance(exc, StealthError):
+        said = " ".join(part for part in (exc.message, exc.hint) if part)
+    else:
+        said = "Stealth can't open this person's information."
+    if not left:
+        return said
+    # Delete is the only button beside this, and it is not the way out.
+    said += " Their information is still on this computer."
+    if isinstance(exc, DatabaseKeyError):
+        return f"{said} {hint_for(folder)[:-1]}, and don't delete them if you want to keep it."
+    return f"{said} Don't delete them if you want to keep it."
 
 
 def _everything(settings: Settings) -> Settings:

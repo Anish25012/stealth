@@ -21,7 +21,7 @@ from stealth import senders
 from stealth.breaches.hibp import HibpProvider
 from stealth.breaches.provider import Breach, BreachProvider, FakeProvider
 from stealth.core import clock
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.paths import app_home, remove_folder
 from stealth.core.secrets import KeyringStore, MemoryStore
 from stealth.custom import policy_fetch
@@ -281,6 +281,34 @@ class Job:
 
 Work = Callable[[Job], None]
 
+# For a profile that won't unlock. The usual hint ("restore it with the recovery code") names
+# something this window has no way to do, and the code only helps if the key was what was lost:
+# a database another program is holding, or a damaged one, reads the same.
+CLOSE_AND_RETRY = "Close anything else that's using Stealth and try again."
+CANT_UNLOCK_HERE = (
+    "If its key was lost, the recovery code from setup can unlock it, but this window can't "
+    f"do that yet. {CLOSE_AND_RETRY}"
+)
+
+
+def hint_for(folder: Path) -> str:
+    """What to try for a profile folder that won't unlock. The recovery code is only mentioned
+    while there is something for it to unlock: its recovery file, and a database."""
+    try:
+        database = folder / "stealth.db"
+        there = (folder / "key.wrapped").exists() and database.exists() and database.stat().st_size
+    except OSError:
+        there = False
+    return CANT_UNLOCK_HERE if there else CLOSE_AND_RETRY
+
+
+def unlock_hint(store: ProfileStore, profile_id: str | None = None) -> str:
+    """What to try for a profile that won't unlock (the one on show, if none is named)."""
+    try:
+        return hint_for(store.root / (profile_id or store.active_id()))
+    except Exception:  # which profile is on show can't be read either
+        return CLOSE_AND_RETRY
+
 
 class Jobs:
     """Runs one job at a time on a background thread, holding the workspace lock throughout."""
@@ -316,6 +344,8 @@ class Jobs:
             job.state = "done"
         except StealthError as exc:
             job.state, job.error, job.hint = "failed", exc.message, exc.hint
+            if isinstance(exc, DatabaseKeyError):
+                job.hint = unlock_hint(workspace.store)
         except Exception:
             log.exception("background job failed")
             job.state = "failed"

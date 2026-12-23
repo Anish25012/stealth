@@ -7,9 +7,9 @@ opaque ids, so nothing personal is readable without a key.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
-import shutil
 import sys
 import uuid
 from collections.abc import Iterator
@@ -22,6 +22,7 @@ import sqlcipher3
 
 from stealth.core import clock, paths
 from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
+from stealth.core.logging_scrub import add_known_values
 from stealth.core.secrets import SecretStore
 from stealth.db import events
 from stealth.db.connection import Connection, migrate, open_db
@@ -29,6 +30,32 @@ from stealth.profiles import keys
 from stealth.profiles.models import DEFAULT_SETTINGS, MailAccount, Person, Settings
 
 CONSENT_WORDING_VERSION = "1"
+
+log = logging.getLogger("stealth.profiles")
+
+
+def mailbox_list_name(profile_id: str) -> str:
+    """Where the password store lists a profile's extra mailbox passwords (see
+    `Profile.set_mailbox_password`)."""
+    return f"mail-passwords:{profile_id}"
+
+
+def listed_mailbox_secrets(secrets: SecretStore, profile_id: str) -> list[str]:
+    """Where a profile's extra mailbox passwords are, going by the password store's own list.
+
+    Only names of the right shape for this profile are given back, so a damaged list can never
+    point a delete at anything else."""
+    try:
+        digests = json.loads(secrets.get(mailbox_list_name(profile_id)) or "[]")
+    except ValueError:
+        return []
+    if not isinstance(digests, list):
+        return []
+    return [
+        f"mail-password:{profile_id}:{digest}"
+        for digest in digests
+        if isinstance(digest, str) and len(digest) == 64 and digest.isalnum()
+    ]
 
 
 @dataclass
@@ -68,6 +95,17 @@ class Profile:
             dob_opt_in=bool(row["dob_opt_in"]),
         )
 
+    def keep_out_of_logs(self) -> None:
+        """Tell the log scrubber this person's names, addresses and date of birth, so nothing
+        that opens the profile (the app, the command line) can write them to the log."""
+        try:
+            person = self.person()
+        except ProfileError:
+            return  # no details yet: nothing to keep out
+        add_known_values(
+            [*person.names, *person.addresses, person.display_name, person.date_of_birth or ""]
+        )
+
     def save_person(self, person: Person) -> None:
         """Replace the stored personal details."""
         self.conn.execute("BEGIN")
@@ -98,6 +136,7 @@ class Profile:
         except Exception:
             self.conn.execute("ROLLBACK")
             raise
+        self.keep_out_of_logs()  # new details are kept out of the log from now on
 
     def record_consent(self, subject_name: str, given_by: str, method: str) -> None:
         self.conn.execute(
@@ -173,6 +212,49 @@ class Profile:
     @property
     def mail_secret_name(self) -> str:
         return f"mail-password:{self.id}"
+
+    def mailbox_secret_name(self, address: str) -> str:
+        """Where an extra mailbox's password is kept. The address itself isn't in the name."""
+        digest = hashlib.sha256(address.lower().encode()).hexdigest()
+        return f"{self.mail_secret_name}:{digest}"
+
+    @property
+    def mailbox_list_name(self) -> str:
+        return mailbox_list_name(self.id)
+
+    def mailbox_secrets(self) -> list[str]:
+        """Where the extra mailboxes' passwords are, as the password store's own list has it."""
+        return listed_mailbox_secrets(self.secrets, self.id)
+
+    def _list_mailbox_secrets(self, names: list[str]) -> None:
+        if names:
+            digests = [name.rpartition(":")[2] for name in names]
+            self.secrets.set(self.mailbox_list_name, json.dumps(digests))
+        else:
+            self.secrets.delete(self.mailbox_list_name)
+
+    def set_mailbox_password(self, address: str, password: str) -> None:
+        """Keep an extra mailbox's password, noting where it is first.
+
+        The password is filed under the address, which only the database knows. The note is
+        how a profile that can no longer be opened (its key is lost) is still deleted with no
+        password left behind. Listed first, so a stop between the two leaves a note of a
+        password that isn't there, never a password nothing points to."""
+        name = self.mailbox_secret_name(address)
+        names = self.mailbox_secrets()
+        if name not in names:
+            self._list_mailbox_secrets([*names, name])
+        self.secrets.set(name, password)
+
+    def forget_mailbox_password(self, address: str) -> None:
+        """Remove an extra mailbox's password, then the note of where it was."""
+        name = self.mailbox_secret_name(address)
+        self.secrets.delete(name)
+        self._list_mailbox_secrets([kept for kept in self.mailbox_secrets() if kept != name])
+
+
+DELETING = ".deleting-"  # before a profile's id: its folder on the way out, never opened
+HALF_DELETED = "Stealth stopped while it was deleting this person."
 
 
 log = logging.getLogger("stealth.profiles")
@@ -254,6 +336,42 @@ class ProfileStore:
         self.home = home or paths.app_home()
         self.root = paths.profiles_dir(self.home)
         self.index_path = self.home / "index.json"
+        self._finish_deletes()
+
+    def _finish_deletes(self) -> None:
+        """Delete what's left of profiles deleted earlier, whose files something had open then.
+
+        Only folders `delete` set aside, and only once their profile is off the list: a
+        folder whose profile is still listed belongs to a delete that stopped, which the next
+        `delete` starts again. The one exception is a listed profile whose own folder is there
+        too: it was put back from a backup after its delete, and the folder set aside is what
+        that delete couldn't clear."""
+        if not self.root.is_dir():
+            return
+        left = [folder for folder in self.root.glob(f"{DELETING}*") if folder.is_dir()]
+        if not left or not self.index_path.exists():
+            return  # no list isn't an empty list: delete nothing on a guess
+        try:
+            listed = self._read_index()["profiles"]
+        except (OSError, ValueError, LookupError, TypeError):
+            return  # the list can't be read: the same
+        if not isinstance(listed, list) or not all(isinstance(item, str) for item in listed):
+            return
+        for folder in left:
+            profile_id = folder.name.removeprefix(DELETING)
+            if profile_id not in listed or (self.root / profile_id).is_dir():
+                paths.remove_folder(folder)
+
+    def half_deleted(self, profile_id: str) -> bool:
+        """True if a delete of this profile stopped after its folder was set aside."""
+        return (self.root / f"{DELETING}{profile_id}").is_dir() and not (
+            self.root / profile_id
+        ).exists()
+
+    def clear_leftovers(self, profile_id: str) -> bool:
+        """Remove what an earlier delete of this profile couldn't. True if nothing is left."""
+        left = self.root / f"{DELETING}{profile_id}"
+        return not left.exists() or paths.remove_folder(left)
 
     def _read_index(self) -> dict[str, Any]:
         if not self.index_path.exists():
@@ -307,11 +425,15 @@ class ProfileStore:
         pid = profile_id or self.active_id()
         folder = self.root / pid
         if pid not in self.list_ids() or not folder.exists():
+            if pid in self.list_ids() and self.half_deleted(pid):
+                raise ProfileError(HALF_DELETED, hint="Open People and delete them again.")
             raise ProfileError(f"No profile with id {pid}.")
         conn = self._unlock(pid, folder)
         try:
             migrate(conn)
-            yield Profile(id=pid, folder=folder, conn=conn, secrets=self.secrets)
+            profile = Profile(id=pid, folder=folder, conn=conn, secrets=self.secrets)
+            profile.keep_out_of_logs()
+            yield profile
         finally:
             conn.close()
 
@@ -526,11 +648,69 @@ class ProfileStore:
         key = keys.unwrap_key(code, self.root / profile_id / "key.wrapped")
         keys.save_db_key(self.secrets, profile_id, key)
 
+    def _extra_mailbox_secrets(self, profile_id: str, folder: Path) -> list[str]:
+        """Where the passwords of this profile's extra mailboxes are kept. They're named after
+        each address, which only the database knows, so the password store keeps a list too
+        (`Profile.set_mailbox_password`). Both are read: the list for a profile that can't be
+        opened (its key is lost or damaged), the database for mailboxes connected before the
+        list was kept. Deleting goes ahead either way.
+
+        `folder` is where the profile's files are now: its own folder, or the one set aside by
+        a delete that stopped. It is read where it lies, never moved back first."""
+        names = listed_mailbox_secrets(self.secrets, profile_id)
+        if not (folder / "stealth.db").exists():
+            return names
+        try:
+            conn = self._unlock(profile_id, folder)
+            try:
+                migrate(conn)
+                profile = Profile(id=profile_id, folder=folder, conn=conn, secrets=self.secrets)
+                rows = conn.execute("SELECT address FROM extra_mailbox").fetchall()
+                names += [profile.mailbox_secret_name(row["address"]) for row in rows]
+            finally:
+                conn.close()
+        except (StealthError, sqlcipher3.Error, ValueError, OSError):
+            log.warning(
+                "A profile being deleted couldn't be opened: going by the password store's "
+                "list of its extra mailboxes"
+            )
+        return list(dict.fromkeys(names))
+
     def delete(self, profile_id: str) -> None:
-        """Permanently remove a profile, its evidence and its keys."""
+        """Permanently remove a profile, its evidence and its keys: all of it, or none of it."""
         if profile_id not in self.list_ids():
             raise ProfileError(f"No profile with id {profile_id}.")
-        shutil.rmtree(self.root / profile_id)
+        folder, going = self.root / profile_id, self.root / f"{DELETING}{profile_id}"
+        if folder.exists() and not self.clear_leftovers(profile_id):
+            # This profile was deleted before and put back from a backup since.
+            raise ProfileError(
+                "Nothing was deleted, because files left by an earlier delete are still in use.",
+                hint="Close anything else that's using Stealth, or restart the computer, then "
+                f"try again. They are in {going}.",
+            )
+        # A delete that stopped just after setting the folder aside starts again from there.
+        # Read before the database goes.
+        extra = self._extra_mailbox_secrets(profile_id, folder if folder.exists() else going)
+        try:
+            if folder.exists():
+                # Setting the whole folder aside in one step is the point of no return. Windows
+                # refuses while any file in it is open, and then nothing at all has gone.
+                folder.rename(going)
+        except PermissionError as exc:
+            raise ProfileError(
+                "Nothing was deleted, because one of this profile's files is in use.",
+                hint="Close anything else that's using Stealth, then try again.",
+            ) from exc
+        except OSError as exc:
+            raise ProfileError(
+                "Nothing was deleted, because Stealth couldn't move this profile's folder.",
+                hint=f"Try again. The computer's reason: {exc.strerror or type(exc).__name__}.",
+            ) from exc
+        for name in extra:
+            self.secrets.delete(name)
+        # The list goes after the passwords it lists and before the key: until both are gone,
+        # one of them can still say where the passwords are if this stops here.
+        self.secrets.delete(mailbox_list_name(profile_id))
         self.secrets.delete(keys.key_name(profile_id))
         self.secrets.delete(keys.pending_key_name(profile_id))
         self.secrets.delete(keys.previous_key_name(profile_id))
@@ -541,3 +721,9 @@ class ProfileStore:
         if index["active"] == profile_id:
             index["active"] = index["profiles"][0] if index["profiles"] else None
         self._write_index(index)
+        if going.exists() and not paths.remove_folder(going):
+            raise ProfileError(
+                "The profile is deleted, but some of its files couldn't be deleted yet.",
+                hint="Something else has them open. Stealth will delete them the next time it "
+                f"starts. They are in {going}.",
+            )

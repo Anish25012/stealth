@@ -196,3 +196,138 @@ def test_only_sent_from_never_reads_as_nothing_held(profile, case):
     process_inbox(profile, inbox(reply(case)), BROKERS)
     reread.reread(profile, live=True)
     assert get_case(profile.conn, case.id).status == Status.REPLIED
+
+
+def test_deleting_a_profile_leaves_no_mailbox_password_behind(store, profile, account, case):
+    """ "Permanently remove a profile, its evidence and its keys" includes the app passwords of
+    the extra mailboxes, which live in the computer's password store."""
+    senders.connect(profile, account, "app-password")
+    assert profile.secrets.get(senders.secret_name(profile, ADDRESS)) == "app-password"
+    profile.conn.close()
+    store.delete(profile.id)
+    left = [name for name in store.secrets._values if profile.id in name]
+    assert left == []
+
+
+def test_a_delete_that_stopped_half_way_still_removes_the_mailbox_password(
+    store, profile, account, case, monkeypatch
+):
+    """The password is filed under the address, which only the database knows: the delete that
+    finishes the job has to be able to read it."""
+    senders.connect(profile, account, "app-password")
+    profile.conn.close()
+    real = store.secrets.delete
+
+    def power_cut(name: str) -> None:
+        raise RuntimeError("the computer went off")
+
+    monkeypatch.setattr(store.secrets, "delete", power_cut)
+    with pytest.raises(RuntimeError):
+        store.delete(profile.id)
+    monkeypatch.setattr(store.secrets, "delete", real)
+
+    store.delete(profile.id)
+    left = [name for name in store.secrets._values if profile.id in name]
+    assert left == []
+    assert list(store.root.iterdir()) == []
+
+
+def test_a_profile_that_cannot_be_opened_leaves_no_mailbox_password_behind(
+    store, profile, account, case
+):
+    """The passwords are filed under each address, which only the database knows. A profile
+    whose key is lost can't say, so the password store keeps its own list of where they are."""
+    from stealth.profiles import keys
+
+    senders.connect(profile, account, "app-password")
+    profile.conn.close()
+    store.secrets.set(keys.key_name(profile.id), "00" * 32)  # the wrong key: it won't open
+    store.delete(profile.id)
+    left = [name for name in store.secrets._values if profile.id in name]
+    assert left == []
+
+
+def test_disconnecting_a_mailbox_forgets_where_its_password_was(store, profile, account, case):
+    senders.connect(profile, account, "app-password")
+    senders.connect(profile, account, "a-newer-password")  # connecting again adds nothing
+    assert profile.mailbox_secrets() == [senders.secret_name(profile, ADDRESS)]
+    senders.disconnect(profile, ADDRESS)
+    assert profile.mailbox_secrets() == []
+    left = [name for name in store.secrets._values if "mail-password" in name and ":" in name]
+    assert left == [profile.mail_secret_name]  # only the sending mailbox's own password
+
+
+def test_a_mailbox_password_is_noted_before_it_is_kept(store, profile, account, case):
+    """If Stealth stops between the two, the note points at a password that isn't there. The
+    other way round, a password would be left that nothing knows about once the key is lost."""
+    order = []
+    real = store.secrets.set
+
+    def watch(name: str, value: str) -> None:
+        order.append(name)
+        real(name, value)
+
+    store.secrets.set = watch
+    try:
+        senders.connect(profile, account, "app-password")
+    finally:
+        del store.secrets.set
+    assert order == [profile.mailbox_list_name, senders.secret_name(profile, ADDRESS)]
+
+
+@pytest.mark.parametrize("stop_at", ["a password", "the list", "the key"])
+def test_a_delete_stopped_among_the_mailbox_passwords_leaves_none_behind(
+    store, profile, account, case, stop_at
+):
+    """The key is lost, so only the password store's list says where the passwords are: it
+    goes after them, and the next delete finishes whatever the first left."""
+    from stealth.profiles import keys
+
+    senders.connect(profile, account, "app-password")
+    profile.conn.close()
+    store.secrets.set(keys.key_name(profile.id), "00" * 32)  # the wrong key: it won't open
+    stops = {
+        "a password": senders.secret_name(profile, ADDRESS),
+        "the list": profile.mailbox_list_name,
+        "the key": keys.key_name(profile.id),
+    }
+    real, gone = store.secrets.delete, []
+
+    def power_cut(name: str) -> None:
+        if name == stops[stop_at]:
+            raise RuntimeError("the computer went off")
+        gone.append(name)
+        real(name)
+
+    store.secrets.delete = power_cut
+    try:
+        with pytest.raises(RuntimeError):
+            store.delete(profile.id)
+    finally:
+        del store.secrets.delete
+    if stop_at != "a password":
+        assert gone.index(stops["a password"]) == 0  # the passwords go before their list
+    store.delete(profile.id)
+    assert [name for name in store.secrets._values if profile.id in name] == []
+
+
+def test_a_mailbox_connected_before_the_list_was_kept_still_loses_its_password(
+    store, profile, account, case
+):
+    """Profiles made before the password store kept a list: the database still says."""
+    senders.connect(profile, account, "app-password")
+    store.secrets.delete(profile.mailbox_list_name)
+    profile.conn.close()
+    store.delete(profile.id)
+    left = [name for name in store.secrets._values if profile.id in name]
+    assert left == []
+
+
+def test_a_profile_that_cannot_be_opened_can_still_be_deleted(store, profile):
+    from stealth.profiles import keys
+
+    profile.conn.close()
+    store.secrets.set(keys.key_name(profile.id), "00" * 32)  # the wrong key: it won't open
+    store.delete(profile.id)
+    assert not (store.root / profile.id).exists()
+    assert profile.id not in store.list_ids()
