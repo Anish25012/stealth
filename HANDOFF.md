@@ -78,7 +78,7 @@ half-removed install found on the desktop came from several copies of Stealth ru
 
 ### Next steps, in this order
 
-1. **On 27 December 2026, once `py -3 "C:\Users\anish\.ai-team\ai_team.py" status` shows
+1. **On 27 December 2026, once `py -3 "%USERPROFILE%\.ai-team\ai_team.py" status` shows
    Codex as eligible** (its limit resets at 00:38 UTC), without waiting for the maintainer:
    a. From the `rc` worktree, with `AI_TEAM_WORKER=1` set, run `codex review` on the release
       candidate against `main` (a complete brief: read-only, made-up data only, no real
