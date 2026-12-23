@@ -4,6 +4,180 @@
 **draft** pull request that the maintainer reviews: multiple emails and "Your details", fewer
 and clearer "Needs you" items, and a polish pass.
 
+## Start here: the work moved to another computer on 23 December 2026
+
+Everything is on GitHub. Nothing is merged, released or sent, and nothing may be without the
+maintainer saying so. This file (on the `polish` branch) is the handoff of record.
+
+**Open draft pull requests**
+
+| PR | Branch (tip) | Base | What |
+|----|--------------|------|------|
+| #37 | `multiple-emails` (66ad523) | `main` | Several email addresses, Your details, the sending mailbox |
+| #38 | `needs-you` (7dba62f) | `multiple-emails` | Needs you as a to-do list, and less on it |
+| #40 | `polish` (this branch) | `needs-you` | Polish pass (rounds 1 to 4; round 5 not run) |
+| #39 | `loop/no-duplicate-complaint` (bedbc8a) | `main` | Never send a complaint, answer or chase twice; daily limit covers answers |
+| #41 | `loop/reply-reading` (485cbcd) | `needs-you` | Read replies more carefully before acting on them |
+| #42 | `loop/status-consistency` (1e60aeb) | `needs-you` | Small fixes that send nothing: reports, website reader, logs, profile delete |
+| #43 | `loop/recovery-rotate` (2ffbc9e) | `main` | A change of recovery code that stops half-way loses nothing |
+
+One more branch has no pull request of its own: `loop/reread-filed` (661b92b), four commits on
+top of `loop/reply-reading`. It belongs in #41 once it is finished (see below).
+
+#39 to #43 carry the label **Codex review pending**: Codex was out of usage until 27 December
+2026, so a fresh Claude reviewer that took no part in the change reviewed them instead. Codex
+reviews every labelled pull request when it is back; the label comes off only then.
+
+Other branches that exist only on the old computer (`emails-*`, `needs-*`,
+`redesign-direction-b`) were workers' branches and are wholly contained in pushed branches:
+there is nothing to carry over. The improvement loop's rules and its long log are the
+maintainer's own notes and are deliberately not in git; a new session is given them directly.
+
+**On the new computer:** clone, make the virtual environment and install as CLAUDE.md says, then
+one git worktree per branch you work on. The four checks (whole test suite, `ruff check .`,
+`ruff format --check .`, `mypy`) must pass on a branch before it is pushed. pytest's summary line
+is often hidden: go by the exit code.
+
+## In progress: the improvement loop (branches `loop/*`)
+
+Rounds 1 to 19 are done; what each found and proved is in the pull request descriptions. On
+23 December three independent reviewers read everything Codex had not seen. Their findings are
+below, with what has been done about each. A reviewer's word was never taken alone: every
+finding marked fixed or confirmed was reproduced first, with a failing test.
+
+### Next steps, in this order
+
+1. **#43 `loop/recovery-rotate`.** The two newest commits (9fcdfc3, 2ffbc9e) answer the
+   reviewer's three serious findings (C1 to C3 below). On 2ffbc9e the whole suite, ruff, format
+   and mypy pass, and each new safeguard fails a test when removed. **Not yet reviewed:** the
+   second review was stopped for the move. Do: a fresh review of `git diff 54d4116..2ffbc9e`;
+   fix what is real; then rewrite the pull request description, which still describes 54d4116.
+2. **`loop/reread-filed`** (worktree on top of `loop/reply-reading`). Commits: 16806d5
+   (`stealth reread` brings back a filed acknowledgement that hid something), db3d80c (a support
+   address is never written to as the controller), ad06415 (reading again goes by what has
+   happened since, not by row numbers), 661b92b (contractions, "only possible" wordings,
+   everyday footers). **661b92b is unfinished:** the classifier, reply-type and lifecycle tests,
+   ruff, format and mypy pass, but the whole suite has not been run on it and nothing after
+   485cbcd has been reviewed. Do: run the whole suite; fresh review of
+   `git diff 485cbcd..661b92b`; fix; then fast-forward `loop/reply-reading` to it, push, add
+   sections to #41's description (reading again; the review's fixes), and delete
+   `loop/reread-filed`.
+3. **#42 `loop/status-consistency`**: findings A1, A2, A5 to A9 below. None is fixed yet.
+4. **#39 `loop/no-duplicate-complaint`**: findings A3, A4 and the test gap in A9. Not fixed yet.
+5. **The queue** (one improvement at a time, each with a failing test first):
+   - A company's page shows a "Next check" date in the past for late cases (the strip under
+     "Where this stands" in `case.html`). The newest templates are on `polish`, so base an
+     interface fix there, not on `needs-you`.
+   - Confirmation links (`inbox/verify.py`): read each rule against the list in CLAUDE.md and
+     look for one with no test.
+   - "We will respond to you by 5 January 2027" reads as unknown; making it an acknowledgement
+     would raise a reading, so check what a late date means for the deadline first.
+   - The daily check when the mailbox sign-in dies half-way: is anything left half-done?
+   - Spare: live rebuild; what `paths.remove_folder` is pointed at.
+6. **When Codex is back:** review every pull request labelled "Codex review pending", and the
+   second safety review of `inbox/verify.py` and `stealth/forms/*` that #38 still wants.
+
+### Review findings and where each stands
+
+**Reviewer A, on #42 (profile delete) and #39 (daily limit). All still open.**
+- A1 (#42). A delete leaves files in `.deleting-<id>` ("couldn't be deleted yet"); the person
+  then restores that profile's backup under the same id without restarting. The id is listed
+  again, so start-up skips the old folder for ever, and every later delete fails renaming onto
+  it, saying "Nothing was deleted, because one of this profile's files is in use" (untrue).
+  Wanted: in `delete`, when both folders exist remove the stale one first; ideally
+  `backup.open_backup` too. Reproduced by the reviewer, not yet by me.
+- A2 (#42). A delete that stopped after the rename and before the index was written leaves a
+  listed profile whose folder is gone. The People page opens every listed profile without
+  catching errors, so the page fails and there is no Delete button to finish the job. Wanted:
+  finish such deletes at start-up, or have People cope with a profile that won't open.
+- A3 (#39). "What doesn't fit goes tomorrow" is false at the deadline: an answer held back by
+  the daily limit is overdue the next day, so it is never sent and the case goes to Needs you.
+  `followups.due()` is in alphabetical order, so the cut ignores urgency. Wanted: sort by
+  deadline before cutting, correct the comment.
+- A4 (#39). A follow-up that fails every day uses a slot each time and can starve the others
+  (`due(profile)[:room]`). Wanted: go through all of them and stop once `room` have been sent.
+- A5 (#42). `_extra_mailbox_secrets` gives an empty list on any database error (wrong key,
+  damaged or locked database): the extra mailboxes' passwords stay in the password store and
+  nobody is told.
+- A6 (#42). A malformed key in the password store raises `ValueError`, which
+  `_extra_mailbox_secrets` doesn't catch: the delete then fails every time.
+- A7 (#42). `_finish_deletes`: a missing index is treated as "no profiles" (a folder is removed
+  on a guess); valid JSON of the wrong shape raises from `ProfileStore.__init__`.
+- A8 (#42). "Nothing was deleted, because ... in use" is shown for every `OSError`.
+- A9 (tests). Nothing stops a delete later in the password-store steps or at the index write;
+  no test with `.deleting-<id>` beside `<id>`; `test_starting_stealth_leaves_every_listed_profile_alone`
+  has no `.deleting-*` folder; #39's test doesn't prove the cut (wanted: two due, room for one).
+
+**Reviewer B, on #41 and `loop/reread-filed`.**
+- B1, the most serious: a help-desk address could be written to as the controller. **Fixed in
+  db3d80c** (one other company in the whole reply, and its address given where the controller
+  is named; "customer service" and the like don't name a controller). Narrower than both the
+  rule before and the one it replaces.
+- B2: reading again compared row numbers, which is wrong after a rebuild from Gmail. **Fixed in
+  ad06415**, with B8 (it now also leaves alone a case the person has moved since) and B10 (the
+  case is moved before the stored reading is updated).
+- B3, open, needs the maintainer: `followups._phone` ignores how sure the reading is and acts
+  on "Reply to read" but not on "Extended" or "Complaint sent". So a reply that used to read as
+  a sure extension and also asks for the phone number's country code can now get the automatic
+  phone answer. Low harm (they asked for the number), but it is an email that didn't go before,
+  so "these changes never cause a new email" has this one exception.
+- B4, open, needs the maintainer: the company page has no answer meaning "it's only an
+  acknowledgement". A harmless acknowledgement that Stealth shows can't be put back to
+  waiting, so no complaint goes by itself at the deadline. It was so before; #41 sends more
+  replies that way.
+- B5, B6, B7: contractions, more "only possible" wordings, replies that still hid something,
+  everyday footers that were shown needlessly. **Addressed in 661b92b (unfinished, see step 2):**
+  41 examples, each failing first. Not yet covered: "Ltd." ending a sentence early, so a real
+  controller's address in the next sentence is missed (the safe direction: no letter).
+- B9, open, minor: after a filed reply is brought back, a second `reread --live` applies a sure
+  reading to it like any other reply waiting to be read.
+
+**Reviewer C, on #43.**
+- C1, critical, **and in the released 0.4.0 too**: SQLCipher answers "ok" to a change of key
+  even when it re-encrypted nothing (reproduced: no room for its rollback journal).
+  `stealth recovery rotate` then saved the new key and threw the old one away, leaving a
+  database nothing opens. **Fixed in 9fcdfc3** (the new key must open the database before any
+  key is thrown away, in the change and in the undo).
+- C2: a password store that stopped answering after the recovery file was swapped made the
+  command fail without showing the new code. **Fixed in 9fcdfc3.** Still possible and not
+  fixable without showing the code earlier: the process being killed between the swap and the
+  code being printed.
+- C3, a regression #43 had introduced: the app opening the profile during a change "undid" a
+  change that was still running. **Fixed in 9fcdfc3** (`recovery.lock`, an operating-system
+  file lock held for the whole change; tested with a real second process, killed).
+- C4, open, low: the half-way state an earlier version could leave (a "pending" key and no
+  "previous" key) still opens, but when that version stopped before saving the key, the old
+  code could have been kept working and isn't.
+- C5: fixed in 9fcdfc3 (a leftover `key.wrapped.new` is removed; spare keys deleted in a safe
+  order).
+
+### Tried and dropped (don't retry without the maintainer)
+- Not ticking an answer in advance when Stealth isn't sure of its reading: an existing test
+  pins the opposite on purpose (`test_the_case_page_shows_stealths_reading_and_a_drafted_answer`).
+- Whole-guard mutation runs over existing lines: too slow for what they prove. Mutation checks
+  only on changed lines, in reply handling, deadlines, sending or privacy code.
+
+### Waiting for the maintainer
+- Whether to merge each of #37 to #43, and in which order (#39 and #43 are on `main`; the rest
+  stack on `multiple-emails`). #39, #41 and #43 are marked NEEDS ANISH: they change sending,
+  closing or key handling.
+- Until #43 is merged, `stealth recovery rotate` in 0.4.0 can lose the key if the re-encryption
+  fails quietly (C1). It is rare (a full disk, or something holding Stealth's files), but best
+  not run on a nearly full disk, and a fresh backup first is wise.
+- B3 and B4 above; and whether an unsure reading should come with an answer already ticked.
+- Should a company ever get a second formal complaint in the same round, and should two
+  programs sending at the same moment be guarded against (a bigger change)?
+- From the polish rounds, reported and not changed: a web form done shows as "Letter sent";
+  totals that differ between Dashboard, Reports and the monthly report; "Answered 0 of 1" for
+  a company that never answered; no way to un-skip a company; a late web-form company is
+  never listed under Needs you.
+- Installer points from Codex's read-only review, setup pages that change state on a plain
+  GET, and the "here are my details" answer using the profile as it is now: all described in
+  the pull requests; none changed.
+- #38: the five form-safety points, the second safety review before automatic forms are
+  unlocked (`flow.AUTO_ALLOWED` stays `False`), and the README screenshots.
+- #40: polish round 4 was cut short and round 5 was not run.
+
 ## Done
 - 0.4.0 (the redesign) is published: PRs #34, #35 (macOS jobs optional in CI) and #36. The
   installer, checksums, update-key signature and build record were checked before publishing,
