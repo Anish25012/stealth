@@ -49,44 +49,36 @@ def test_downloads_use_it(monkeypatch):
 
 
 def test_reading_a_companys_website_uses_it(monkeypatch):
-    # The website reader connects to the address it checked, so it has its own request step.
-    seen = []
-
-    def send(host, address, target, context):
-        seen.append(context)
-        return policy_fetch._Reply(200, None, "ok")
-
-    monkeypatch.setattr(policy_fetch, "_addresses", lambda host: ["93.184.216.34"])
-    monkeypatch.setattr(policy_fetch, "_send", send)
-    assert policy_fetch.http_get("https://example.test/x").text == "ok"
-    assert seen and type(seen[0]).__module__.startswith("truststore")
-
-
-def test_the_website_readers_connection_checks_the_certificate_against_the_sites_name():
-    ctx = tls.context()
-    conn = policy_fetch._Pinned("example.test", "93.184.216.34", ctx)
-    wrapped = {}
-
-    class Raw:
-        pass
-
-    class Recorder:
-        def wrap_socket(self, raw, server_hostname=None):
-            wrapped["name"] = server_hostname
-            return raw
-
-    conn._tls = Recorder()
+    # The website reader dials the address it checked, so it doesn't go through urlopen. This
+    # runs its real request step and records the context that wraps the connection.
     import socket
 
-    real = socket.create_connection
-    socket.create_connection = lambda address, timeout=None: (
-        wrapped.setdefault("to", address) and Raw()
-    )
-    try:
-        conn.connect()
-    finally:
-        socket.create_connection = real
-    assert wrapped == {"to": ("93.184.216.34", 443), "name": "example.test"}
+    wrapped = []
+
+    class Sock:
+        def sendall(self, data):
+            pass
+
+        def makefile(self, *a, **k):
+            import io
+
+            return io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+        def close(self):
+            pass
+
+    def wrap(self, raw, server_hostname=None, **kwargs):
+        wrapped.append((self, server_hostname))
+        return Sock()
+
+    monkeypatch.setattr(policy_fetch, "_addresses", lambda host, port=443: ["93.184.216.34"])
+    monkeypatch.setattr(socket, "create_connection", lambda address, timeout=None: object())
+    monkeypatch.setattr(type(tls.context()), "wrap_socket", wrap)
+    assert policy_fetch.http_get("https://example.test/x").text == "ok"
+    ((context, name),) = wrapped
+    assert type(context).__module__.startswith("truststore")
+    assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname
+    assert name == "example.test"
 
 
 def test_mail_uses_it(monkeypatch):

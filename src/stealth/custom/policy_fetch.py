@@ -92,10 +92,15 @@ def normalise_domain(site: str) -> str:
 
 def public_address(address: str) -> bool:
     """Whether an IP address is on the public internet: not this computer, the home network,
-    a router, or any other private or special range."""
-    ip = ip_address(address.split("%", 1)[0])
-    if isinstance(ip, IPv6Address) and ip.ipv4_mapped:
-        return public_address(str(ip.ipv4_mapped))
+    a router, or any other private or special range. The same test as for confirmation links
+    (`inbox/verify.py`)."""
+    ip = ip_address(address)  # an address with a scope ("fe80::1%eth0") is local: refused below
+    if isinstance(ip, IPv6Address):
+        if ip.ipv4_mapped:
+            return public_address(str(ip.ipv4_mapped))
+        # Only ordinary global addresses (2000::/3): no site-local, transition or NAT64 forms.
+        if ip.packed[0] & 0xE0 != 0x20 or ip.sixtofour or ip.teredo or ip.scope_id:
+            return False
     return ip.is_global and not (
         ip.is_multicast
         or ip.is_reserved
@@ -106,8 +111,8 @@ def public_address(address: str) -> bool:
     )
 
 
-def _addresses(host: str) -> list[str]:
-    found = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+def _addresses(host: str, port: int = 443) -> list[str]:
+    found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return list(dict.fromkeys(str(item[4][0]) for item in found))
 
 
@@ -119,31 +124,42 @@ class _Reply:
 
 
 class _Pinned(http.client.HTTPSConnection):
-    """Connects to the address that was checked, so a second DNS answer can't swap it for a
+    """Connects only to addresses that were checked, so a second DNS answer can't swap in a
     private one. The certificate is still checked against the site's name."""
 
-    def __init__(self, host: str, address: str, context: ssl.SSLContext) -> None:
-        super().__init__(host, timeout=TIMEOUT, context=context)
-        self._address, self._tls = address, context
+    def __init__(self, host: str, port: int, addresses: list[str], context: ssl.SSLContext):
+        super().__init__(host, port, timeout=TIMEOUT, context=context)
+        self._addresses, self._tls = addresses, context
 
     def connect(self) -> None:
-        raw = socket.create_connection((self._address, 443), TIMEOUT)
-        self.sock = self._tls.wrap_socket(raw, server_hostname=self.host)
+        failure: OSError | None = None
+        for address in self._addresses:  # as a browser would: the next one if this won't answer
+            try:
+                raw = socket.create_connection((address, self.port), TIMEOUT)
+            except OSError as exc:
+                failure = exc
+                continue
+            self.sock = self._tls.wrap_socket(raw, server_hostname=self.host)
+            return
+        raise failure or OSError("no address to connect to")
 
 
-def _send(host: str, address: str, target: str, context: ssl.SSLContext) -> _Reply:
-    """One GET to one checked address. No proxy, no cookies, and no redirect is followed."""
-    conn = _Pinned(host, address, context)
+def _send(host: str, port: int, addresses: list[str], target: str) -> _Reply:
+    """One GET to checked addresses only. No proxy, no cookies, and no redirect is followed."""
+    conn = _Pinned(host, port, addresses, tls.context())
     try:
         conn.request("GET", target, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
         response = conn.getresponse()
+        location = response.headers.get("Location")
+        if response.status >= 400 or (response.status in REDIRECTS and location):
+            return _Reply(response.status, location, "")  # the body isn't wanted: don't wait
         body = response.read(MAX_BYTES)
         charset = response.headers.get_content_charset() or "utf-8"
         try:
             text = body.decode(charset, errors="replace")
         except LookupError:
             text = body.decode("utf-8", errors="replace")
-        return _Reply(response.status, response.headers.get("Location"), text)
+        return _Reply(response.status, location, text)
     finally:
         conn.close()
 
@@ -158,19 +174,23 @@ def http_get(url: str) -> Page:
     for _hop in range(MAX_REDIRECTS + 1):
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
-        if parts.scheme != "https" or not host or parts.port not in (None, 443):
+        try:
+            port = parts.port or 443
+        except ValueError:
+            port = 0
+        if parts.scheme != "https" or not host or not port:
             raise StealthError(f"Stealth only reads websites over HTTPS: {url}")
         if parts.username or parts.password:
             raise StealthError(f"Stealth doesn't read addresses with a sign-in in them: {host}")
         try:
-            found = _addresses(host)
+            found = _addresses(host, port)
             if not found or not all(public_address(a) for a in found):
                 raise StealthError(
                     f"{host} isn't a public website, so Stealth didn't read it.",
                     hint="Stealth only reads websites on the public internet.",
                 )
             target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
-            reply = _send(host, found[0], target, tls.context())
+            reply = _send(host, port, found, target)
         except (http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
             reason = getattr(exc, "reason", exc)
             raise StealthError(
