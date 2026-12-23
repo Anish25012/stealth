@@ -66,11 +66,15 @@ class FollowUp:
 
 def vague(reading: Reading) -> bool:
     """An answer that only stops marketing: "removed", but weakly, and nothing else in it."""
+    said = classifier._normalise(reading.quote)
     return (
         reading.kind == classifier.REMOVED
         and not reading.confident
         and bool(reading.scores)
         and set(reading.scores) <= VAGUE_ONLY
+        # "We have deleted your data", put in doubt by something else in the reply, is not
+        # this: it is for the person to read, never for a chase.
+        and (not classifier._settles(classifier.REMOVED, said) or classifier._list_only(said))
     )
 
 
@@ -127,12 +131,17 @@ def file_repeat(profile: Profile, case: Case, reading: classifier.Classification
                 return False
             # The previous inbound reply was the one we answered, even for older events
             # that only recorded the type of letter sent.
-            row = profile.conn.execute(
-                "SELECT classification FROM message WHERE case_id = ? AND direction = 'in' "
-                "AND kind = 'reply' ORDER BY id DESC LIMIT 1 OFFSET 1",
+            rows = profile.conn.execute(
+                "SELECT path, classification FROM message WHERE case_id = ? "
+                "AND direction = 'in' AND kind = 'reply' ORDER BY id DESC LIMIT 2",
                 (case.id,),
-            ).fetchone()
+            ).fetchall()
+            row = rows[1] if len(rows) == 2 else None
             if not row or not row["classification"]:
+                return False
+            # The same question with something new beside it ("...we have closed your
+            # request") is a new reply: only one that says the same throughout is filed.
+            if not _say_the_same(profile, rows[0]["path"], row["path"]):
                 return False
             previous = json.loads(row["classification"])
             if previous.get("kind") != reading.kind or normalise(
@@ -150,6 +159,26 @@ def file_repeat(profile: Profile, case: Case, reading: classifier.Classification
             )
             return True
     return False
+
+
+def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
+    """Whether two stored replies say the same in their own words. Any doubt is a no."""
+    import email
+    import email.policy
+
+    from stealth.inbox.processor import _body_text  # it imports this module
+
+    said = []
+    for path in (one, other):
+        if not path:
+            return False
+        try:
+            raw = (profile.folder / path).read_bytes()
+        except OSError:
+            return False
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        said.append(" ".join(classifier.own_words(_body_text(message)).casefold().split()))
+    return bool(said[0]) and said[0] == said[1]
 
 
 def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
