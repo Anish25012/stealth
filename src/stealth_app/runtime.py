@@ -6,7 +6,9 @@ read that file is already this user, with access to everything Stealth holds.
 
 from __future__ import annotations
 
+import errno
 import json
+import logging
 import os
 import sys
 import time
@@ -18,6 +20,8 @@ from pathlib import Path
 
 from stealth.core import paths
 from stealth_app.server import TOKEN_HEADER
+
+log = logging.getLogger("stealth.app.runtime")
 
 
 @dataclass(frozen=True)
@@ -104,6 +108,11 @@ def running_agent(home: Path | None = None) -> AgentInfo | None:
 AGENT_LOCK = "agent.lock"
 
 
+# What the operating system says when someone else holds a lock. Anything else means locks don't
+# work here at all (some network folders), which mustn't be taken for "another copy has it".
+_HELD = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK}
+
+
 @contextmanager
 def only_agent(home: Path | None = None) -> Iterator[bool]:
     """Hold the place of this person's one running Stealth. Gives False if another copy has it.
@@ -113,9 +122,18 @@ def only_agent(home: Path | None = None) -> Iterator[bool]:
     and each start. The place is a lock on an open file, taken before anything is started, so
     only one launch can have it, and the operating system lets go of it when that copy ends,
     however it ends.
+
+    Where the lock can't be had for any reason but someone else holding it, this gives True:
+    Stealth starts as it did before there was a lock, rather than not at all.
     """
-    folder = paths.ensure_private_dir(home or paths.app_home())
-    with open(folder / AGENT_LOCK, "a+b") as handle:
+    try:
+        folder = paths.ensure_private_dir(home or paths.app_home())
+        handle = open(folder / AGENT_LOCK, "a+b")  # noqa: SIM115 - held for the whole `with`
+    except OSError:
+        log.warning("couldn't open %s; starting without it", AGENT_LOCK, exc_info=True)
+        yield True
+        return
+    with handle:
         try:
             if sys.platform == "win32":
                 import msvcrt
@@ -126,9 +144,11 @@ def only_agent(home: Path | None = None) -> Iterator[bool]:
                 import fcntl
 
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            yield False
-            return
+        except OSError as exc:
+            if exc.errno in _HELD:
+                yield False
+                return
+            log.warning("locks don't work on %s; starting without one", AGENT_LOCK, exc_info=True)
         yield True  # closing the file lets go of it
 
 
@@ -155,13 +175,18 @@ def quit_running_agent(home: Path | None = None, wait: float = 20.0) -> bool:
 
     A copy that has started but can't be reached yet is waited for, then asked: taking it for
     "nothing is running" would leave it holding the files an installer is about to replace.
+    It is asked again every second until it has gone, in case it wasn't ready to hear it.
     """
+    deadline = time.monotonic() + wait
     info = wait_for_agent(home, wait)
     if info is None:
         return not agent_starting(home)
-    request_quit(info)
-    deadline = time.monotonic() + wait
+    deadline = max(deadline, time.monotonic() + min(wait, 5.0))  # time to go, once asked
+    asked = 0.0
     while time.monotonic() < deadline:
+        if time.monotonic() - asked >= 1.0:
+            request_quit(info, timeout=2.0)
+            asked = time.monotonic()
         if not is_alive(info, timeout=1.0):
             return True
         time.sleep(0.2)

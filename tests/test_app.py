@@ -416,3 +416,139 @@ def test_quitting_gives_up_on_a_copy_that_never_becomes_reachable(monkeypatch, t
     with runtime.only_agent() as mine:
         assert mine
         assert runtime.quit_running_agent(wait=1) is False
+
+
+def _wait_until(done, seconds=30):
+    deadline = time.monotonic() + seconds
+    while not done() and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert done()
+
+
+def test_opening_stealth_while_it_is_quitting_opens_it_again(launches, monkeypatch):
+    """The copy on its way out still has the place, and can no longer be asked for a window."""
+    first = []
+    thread = _launch(first)
+    _wait_until(lambda: launches.icons)
+    real_stop = launches.servers[0].stop
+    leaving = threading.Event()
+
+    def slow_stop():
+        leaving.set()
+        time.sleep(1.5)
+        real_stop()
+
+    monkeypatch.setattr(launches.servers[0], "stop", slow_stop)
+    launches.icons[0].stop()
+    assert leaving.wait(30)
+    second = []
+    again = _launch(second)
+    _wait_until(lambda: len(launches.icons) == 2)
+    thread.join(30)
+    assert first == [0]
+    assert len(launches.servers) == 2 and len(launches.windows) == 2
+    launches.icons[1].stop()
+    again.join(30)
+    assert second == [0]
+
+
+def test_when_the_first_of_several_launches_fails_another_takes_its_place(launches, monkeypatch):
+    slow_start = agent.start_server
+    attempts = []
+
+    def first_one_fails(**kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            time.sleep(0.6)
+            raise OSError("no port to listen on")
+        return slow_start(**kwargs)
+
+    monkeypatch.setattr(agent, "start_server", first_one_fails)
+    results = []
+
+    def launch():
+        try:
+            results.append(agent.run_agent())
+        except OSError:
+            results.append("failed")
+
+    threads = [threading.Thread(target=launch, daemon=True) for _ in range(3)]
+    for thread in threads:
+        thread.start()
+    _wait_until(lambda: launches.icons and len(results) == 2)
+    assert sorted(map(str, results)) == ["0", "failed"]  # one failed, one asked for a window
+    assert len(launches.windows) == 1
+    launches.icons[0].stop()
+    for thread in threads:
+        thread.join(30)
+    assert len(attempts) == 2
+
+
+def test_a_quit_that_arrives_before_the_tray_icon_is_not_lost(launches, monkeypatch):
+    """The installer asks as soon as the copy can be reached, which is before it has finished
+    starting. The request used to fail there, and the copy ran on, holding its files."""
+    icon_wanted = threading.Event()
+    make_icon = agent.build_icon
+
+    def slow_icon(**kwargs):
+        icon_wanted.set()
+        time.sleep(1.0)
+        return make_icon(**kwargs)
+
+    monkeypatch.setattr(agent, "build_icon", slow_icon)
+    results = []
+    thread = _launch(results)
+    assert icon_wanted.wait(30)
+    assert runtime.quit_running_agent(wait=20) is True
+    thread.join(30)
+    assert results == [0]
+    assert not runtime.agent_starting()
+
+
+def test_a_copy_that_was_not_ready_to_quit_is_asked_again(monkeypatch, tmp_path):
+    monkeypatch.setenv("STEALTH_HOME", str(tmp_path))
+    holder = []
+    asked = []
+
+    def deaf_at_first():
+        asked.append(1)
+        if len(asked) == 1:
+            raise RuntimeError("not ready")
+        holder[0].stop()
+
+    server = start_server(on_quit=deaf_at_first)
+    holder.append(server)
+    runtime.write(runtime.AgentInfo(port=server.port, token=server.token, pid=1))
+    assert runtime.quit_running_agent(wait=20) is True
+    assert len(asked) == 2
+
+
+def test_stealth_still_starts_where_files_cannot_be_locked(launches, monkeypatch):
+    """Some network folders refuse every lock. That isn't another copy having the place."""
+    import errno
+
+    def no_locks(*_):
+        raise OSError(errno.ENOLCK, "No locks available")
+
+    if sys.platform == "win32":
+        import msvcrt
+
+        monkeypatch.setattr(msvcrt, "locking", no_locks)
+    else:
+        import fcntl
+
+        monkeypatch.setattr(fcntl, "flock", no_locks)
+    results = []
+    thread = _launch(results)
+    _wait_until(lambda: launches.icons)
+    launches.icons[0].stop()
+    thread.join(30)
+    assert results == [0] and len(launches.servers) == 1
+
+
+def test_a_launch_gives_up_on_a_copy_that_never_answers(launches, monkeypatch):
+    monkeypatch.setattr(agent, "STARTING_WAIT", 1.0)
+    with runtime.only_agent() as mine:
+        assert mine
+        assert agent.run_agent() == 1
+    assert launches.servers == []

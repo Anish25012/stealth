@@ -11,6 +11,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from typing import Any
 
 from stealth.mail.factory import open_drive
@@ -50,21 +51,31 @@ class Agent:
         self.server.stop()
 
 
+STARTING_WAIT = 60.0  # how long a launch waits for a copy that has the place but isn't answering
+
+
 def run_agent(*, open_on_start: bool = True) -> int:
     # Only one copy runs. The place is taken before looking for a running copy, so launches
-    # that arrive together can't each find none and each become one.
-    with runtime.only_agent() as mine:
-        existing = runtime.running_agent() if mine else runtime.wait_for_agent()
-        if existing is not None:
-            # Launching again from the Start menu should just bring up a window.
-            log.info("agent already running on pid %s; asking it for a window", existing.pid)
-            if not runtime.request_show(existing):
-                open_window()
-            return 0
-        if not mine:
-            log.warning("another copy of Stealth is starting and hasn't answered; leaving it to")
-            return 0
-        return _run(open_on_start)
+    # that arrive together can't each find none and each become one. A launch that doesn't get
+    # it keeps trying: the copy that has it may be on its way out, or may fail to start.
+    deadline = time.monotonic() + STARTING_WAIT
+    while True:
+        with runtime.only_agent() as mine:
+            existing = runtime.running_agent()
+            if existing is not None:
+                # Launching again from the Start menu should just bring up a window.
+                log.info("agent already running on pid %s; asking it for a window", existing.pid)
+                if not runtime.request_show(existing):
+                    open_window()
+                return 0
+            if mine:
+                return _run(open_on_start)
+        if time.monotonic() >= deadline:
+            log.error(
+                "another copy of Stealth is starting and hasn't answered, so this one stopped"
+            )
+            return 1
+        time.sleep(0.2)
 
 
 def _run(open_on_start: bool) -> int:
@@ -72,9 +83,17 @@ def _run(open_on_start: bool) -> int:
 
     holder: list[Agent] = []
     icons: list[Any] = []
-    # Stopping the tray loop returns control here, where `finally` shuts everything down. That
-    # keeps the shutdown off the server's own thread, which a quit request arrives on.
-    server = start_server(on_show=lambda: holder[0].show(), on_quit=lambda: icons[0].stop())
+    quitting = threading.Event()
+
+    def quit_now() -> None:
+        # Stopping the tray loop returns control to `finally` below, which shuts everything
+        # down. That keeps the shutdown off the server's own thread, which a quit request
+        # arrives on. A request that comes before there is a tray loop is remembered.
+        quitting.set()
+        if icons:
+            icons[0].stop()
+
+    server = start_server(on_show=lambda: holder[0].show(), on_quit=quit_now)
     agent = Agent(server)
     holder.append(agent)
     runtime.write(agent.info)
@@ -114,7 +133,8 @@ def _run(open_on_start: bool) -> int:
             )
         )
         scheduler.start()
-        icons[0].run()
+        if not quitting.is_set():
+            icons[0].run()
     finally:
         scheduler.stop()
         agent.shutdown()
