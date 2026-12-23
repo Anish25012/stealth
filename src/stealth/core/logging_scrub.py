@@ -20,14 +20,15 @@ PHONE_RE = re.compile(r"(?<![\w.:-])(?:\+\d{1,3}[ \-]?\d|0\d)[\d \-]{8,12}\d\b")
 UK_POSTCODE_RE = re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}\b", re.IGNORECASE)
 
 # Between the words of a name or address: spaces, or what a web address puts there instead.
-_GAP = r"(?:\s|\+|%20|%2c|[-_.,])+"
+# Possessive (++), so a long run of separators can never make the match slow.
+_GAP = r"(?:\s|\+|%20|%2c|[-_.,])++"
 
 _known_values: set[str] = set()
 
 
 def add_known_values(values: list[str]) -> None:
     """Register profile values (names, street addresses) to redact wherever they appear."""
-    _known_values.update(v for v in values if len(v) >= 3)
+    _known_values.update(v for v in values if len(re.sub(r"[\W_]", "", v)) >= 3)
 
 
 def clear_known_values() -> None:
@@ -46,8 +47,9 @@ def scrub(text: str) -> str:
 
 def _shape(value: str) -> str:
     """ "Jane Doe" also as "jane+doe", "jane%20doe", "jane-doe" or "Jane  Doe"."""
-    words = [re.escape(word) for word in re.split(r"[\s,]+", value) if word]
-    return _GAP.join(words) if words else re.escape(value)
+    # Words are split where a gap can be, and a "word" of punctuation alone is part of the gap.
+    words = [w for w in re.split(r"[\s,+_-]+", value) if re.search(r"\w", w)]
+    return _GAP.join(re.escape(w.strip(".")) for w in words)
 
 
 class ScrubFilter(logging.Filter):
