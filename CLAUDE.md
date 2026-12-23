@@ -191,8 +191,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   signing key each for updates and the broker list (both above); v0.4.0 is the redesign of
   the desktop app (navy and blue, a progress dashboard, Requests, Data brokers, Exposure and
   Reports; UI and read-only queries only, PR #34); v0.4.1 puts back a change of recovery code
-  that stops half-way (PR #43). v0.3.4, v0.3.5 and v0.4.0 are published, and v0.4.1 once its
-  draft is; v0.3.1 to v0.3.3 are still drafts; older drafts were deleted, their git tags kept.
+  that stops half-way (PR #43). v0.3.4, v0.3.5, v0.4.0 and v0.4.1 are published; v0.3.1 to
+  v0.3.3 are still drafts; older drafts were deleted, their git tags kept. v0.5.0 is a release
+  candidate only (branch `release-candidate`: several emails and Your details, Needs you as a
+  to-do list, web forms shown first, stricter reply reading, no email sent twice, an
+  all-or-nothing delete of a person, the polish pass): not tagged, for the maintainer to decide.
   Each release's notes are written in `packaging/release-notes.md` before tagging.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
