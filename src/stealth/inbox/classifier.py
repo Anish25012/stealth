@@ -189,6 +189,14 @@ MARKETING_LIST = re.compile(
     r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
     r"\b(lists?|e-?mails|marketing|newsletters?|campaigns?|promotions?)\b"
 )
+# Any word of the data, of deleting or keeping it, or of the request being finished. Wide on
+# purpose: it only ever stops a chase, and then a person reads the reply.
+ABOUT_THE_DATA = re.compile(
+    r"\b(delet|eras|remov|destr|wip(e|ing)|purg|anonymi|redact|retain|retention|dispos|clear|"
+    r"scrub|expung|forg[eo]t|complet|action|fulfil|compl(y|ied)|honou?r|clos(e|ing|ure))\w*|"
+    r"\b(keep|kept|hold|held|store[sd]?)\b|"
+    r"\b(data|information|details|records?|profiles?|accounts?)\b"
+)
 ERASED = re.compile(
     r"\b(deleted|erased|purged|anonymi[sz]ed)\b(?!\s+(your|the|this)\s+(subscription|ticket|"
     r"message|e-?mail|enquiry|query))|"
@@ -1191,12 +1199,9 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         marketing_only=kind == REMOVED
         and all(_list_only(sentence) for sentence in erasures)
         and (bool(erasures) or best.get(REMOVED, (0.0, ""))[0] < STRONG)
-        # Nor does any other sentence speak of a deletion, whether or not a rule counted it
-        # ("we have deleted your data, subject to...", "your data is now deleted").
-        and not STARTED.search(flat)
-        and not any(
-            not _negated(s, found.start()) for s in sentences for found in ERASED.finditer(s)
-        ),
+        # Nothing else in the reply is about the data, whatever it says: deleted in other
+        # words, begun, refused, not yet, finished. All of that is for the person to read.
+        and not ABOUT_THE_DATA.search(MARKETING_LIST.sub(" ", flat)),
     )
 
 
