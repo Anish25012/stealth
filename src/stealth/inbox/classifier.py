@@ -163,6 +163,16 @@ NO_ID_WANTED = re.compile(
     r"identity\s+(has been|was|is)\s+(now\s+)?(verified|confirmed)|"
     r"(have|has)\s+(now\s+)?(successfully\s+)?verified your identity)\b"
 )
+# What the law allows, or what might happen, isn't the company taking its extension.
+POSSIBLE_EXTENSION = re.compile(
+    r"\b((may|might|can|could)\s+(need\s+to\s+|have\s+to\s+)?(be\s+)?extend\w*|"
+    r"(allows?|permits?|entitle[sd]?)\s+(us|them|companies|organisations|organizations)\s+to\s+"
+    r"extend|in\s+some\s+cases|where\s+(requests|necessary|a request)|"
+    r"if\s+(we|your\s+request|the\s+request|it))\b"
+)
+WITHIN_THE_MONTH = re.compile(
+    r"\bwill\s+(respond|reply)\s+within\s+(one|a|1)\s+(calendar\s+)?month\b"
+)
 NOT_PROCESSOR = re.compile(r"\b(not|n't|never)\s+(\w+\s+){0,2}?an?\s+(data\s+)?processor\b")
 SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
 MARKETING_LIST = re.compile(
@@ -724,6 +734,7 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
     best: dict[str, tuple[float, str]] = {}
     sentences = _sentences(text)
     erasures: list[str] = []  # the sentences that say something was deleted or removed
+    extensions: list[str] = []  # the sentences that speak of an extension
     # Only set aside device instructions if another sentence gives a definite search result.
     separate_result = any(
         not DEVICE.search(s)
@@ -760,6 +771,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
             if _matches(rule, sentence):
                 if rule.kind == REMOVED and rule.weight >= STRONG:
                     erasures.append(sentence)
+                if rule.kind == EXTENDED:
+                    extensions.append(sentence)
                 scores[rule.kind] = scores.get(rule.kind, 0.0) + rule.weight
                 if rule.weight > best.get(rule.kind, (0.0, ""))[0]:
                     best[rule.kind] = (rule.weight, sentence)
@@ -777,6 +790,10 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         said = [s for s in sentences if _settles(kind, s)]
         if all(ECHO.search(s) for s in said):
             confident = False
+    if kind == EXTENDED and (
+        WITHIN_THE_MONTH.search(text) or all(POSSIBLE_EXTENSION.search(s) for s in extensions)
+    ):
+        confident = False  # only said to be possible, or they still mean to answer in the month
     if kind == PROCESSOR and NOT_PROCESSOR.search(text):
         confident = False  # "we are not acting as a processor here"
     if kind == REFUSED and NOT_REFUSED.search(text):

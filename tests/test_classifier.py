@@ -852,3 +852,44 @@ def test_only_an_address_given_for_the_controller_is_kept_as_one():
     assert reading.kind == c.PROCESSOR and reading.confident
     assert reading.controllers == ("privacy@retail.example",)
     assert set(reading.addresses) == {"privacy@retail.example", "privacy@helpdesk.example"}
+
+
+# A sure "they are taking their extension" moves the deadline two months by itself.
+NOT_AN_EXTENSION = {
+    "what the law allows, in an acknowledgement": (
+        "The law allows us to extend the time limit by a further two months where requests "
+        "are complex. We will respond within one month."
+    ),
+    "only that they may": (
+        "We may need to extend the deadline by two months if your request proves complex."
+    ),
+    "could, in some cases": (
+        "We aim to reply within one month. In some cases we can extend this period by a "
+        "further two months."
+    ),
+}
+
+
+@pytest.mark.parametrize("text", NOT_AN_EXTENSION.values(), ids=NOT_AN_EXTENSION.keys())
+def test_saying_an_extension_is_possible_is_not_taking_one(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert not (reading.kind == c.EXTENDED and reading.confident), reading
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Due to the complexity of your request we need a further two months.",
+        "We are extending the response period by two months under Article 12(3).",
+        "Because of the number of requests we have received, we will need an additional two "
+        "months to respond to yours.",
+        # Taking it, and saying why they may: the second sentence doesn't undo the first.
+        "We are extending the time limit by a further two months. The law allows us to extend "
+        "it where requests are complex.",
+        "Due to the complexity of your request we need a further two months. If we can reply "
+        "sooner, we will.",
+    ],
+)
+def test_taking_an_extension_is_still_read_confidently(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert reading.kind == c.EXTENDED and reading.confident, reading
