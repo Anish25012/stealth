@@ -134,6 +134,7 @@ def _send_complaints(
     for index, case in enumerate(due[:remaining]):
         if index:
             sleep(settings.send_delay_seconds)
+        case = find_case(profile.conn, case.broker_id)  # as it stands now, as the engine reads it
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
         try:
