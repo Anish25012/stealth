@@ -535,27 +535,23 @@ class ProfileStore:
             held = self.secrets.get(keys.key_name(profile_id))
             database = folder / "stealth.db"
             # Opening a database that is missing or empty makes a new one under whatever key
-            # is tried, so it would prove any key right.
-            there = database.exists() and database.stat().st_size > 0
-            if _is_key(held) and held != key.hex() and not (there and _opens(database, key)):
+            # is tried: it would prove any key right, and the next opening would tidy a spare
+            # key away as if a change of code had been put back. So no key is taken meanwhile.
+            if not (database.exists() and database.stat().st_size > 0):
+                raise ProfileError(
+                    "This profile's information isn't in its folder, so that recovery code "
+                    "can't be checked against it. Nothing was changed.",
+                    hint=f"Put the profile's stealth.db file back in {folder}, then try again.",
+                )
+            if _is_key(held) and held != key.hex() and not _opens(database, key):
                 spare = self.secrets.get(keys.pending_key_name(profile_id))
-                waiting = (folder / "key.wrapped.new").exists()
-                on_its_way_back = there and spare == held and waiting
+                on_its_way_back = spare == held and (folder / "key.wrapped.new").exists()
                 if not on_its_way_back:
-                    self._keep_the_key_that_is_there(database, str(held), there, profile_id)
+                    self._keep_the_key_that_is_there(database, str(held), profile_id)
             keys.save_db_key(self.secrets, profile_id, key)
 
     @staticmethod
-    def _keep_the_key_that_is_there(
-        database: Path, held: str, there: bool, profile_id: str
-    ) -> None:
-        if not there:
-            raise ProfileError(
-                "This profile's information isn't in its folder, so that recovery code can't "
-                "be checked against it. Nothing was changed.",
-                hint=f"Put the profile's stealth.db file back in {database.parent}, then try "
-                "again.",
-            )
+    def _keep_the_key_that_is_there(database: Path, held: str, profile_id: str) -> None:
         if _opens(database, bytes.fromhex(held)):
             raise ProfileError(
                 "This profile already opens on this computer, and that recovery code belongs "

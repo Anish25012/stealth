@@ -629,6 +629,39 @@ def test_a_missing_database_proves_no_key_right(google_profile, store, gone, spa
         assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
 
 
+@pytest.mark.parametrize("held", ["no key", "the code's own key"])
+def test_no_code_is_taken_while_the_database_is_away(google_profile, store, held, tmp_path):
+    """Even with nothing to replace. Saying "Restored" would be untrue, the next opening would
+    make an empty database, and where an earlier version's change had stopped half-way that
+    opening would tidy away the spare key: the only copy of the one that opens the real file."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    new_key = _left_by_0_4_0(store, profile, "before the new key was saved")
+    if held == "no key":
+        store.secrets.delete(keys.key_name(profile.id))
+    database, kept = profile.folder / "stealth.db", tmp_path / "kept.db"
+    database.replace(kept)
+
+    with pytest.raises(ProfileError) as refused:
+        store.restore_key(profile.id, code)
+    assert "isn't in its folder" in refused.value.message
+    assert not database.exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) == new_key.hex()
+    assert store.secrets.get(keys.key_name(profile.id)) == (
+        None if held == "no key" else old_key.hex()
+    )
+
+    kept.replace(database)
+    store.restore_key(profile.id, code)
+    for _ in range(2):
+        with store.open(profile.id) as reopened:
+            assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
 def test_the_way_to_a_new_code_names_the_profile(google_profile, store):
     """`stealth recovery rotate` alone acts on the profile in use, which may be another one:
     it would change a healthy profile's code and leave this one as it was."""
