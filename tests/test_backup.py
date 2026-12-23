@@ -521,6 +521,113 @@ def test_the_code_on_paper_still_recovers_a_change_an_earlier_version_left_after
     assert store.secrets.get(keys.pending_key_name(profile.id)) is None
 
 
+def _only_the_new_key_is_left(store, profile):
+    """An earlier version's change of code stopped after it saved its new key, and that version
+    was opened again afterwards: it tidied the spare key away. The database opens, under a key
+    that is in one place only, and the code on paper belongs to the key before it."""
+    from stealth.profiles import keys
+
+    new_key = _left_by_0_4_0(store, profile, "after the new key was saved")
+    store.secrets.delete(keys.pending_key_name(profile.id))
+    return new_key
+
+
+def test_the_code_on_paper_never_replaces_the_only_key_that_works(google_profile, store):
+    """`stealth recover` used to put the code's key in the password store whatever was there.
+    Here that threw away the only key that opens the database, for one that opens nothing."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    new_key = _only_the_new_key_is_left(store, profile)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+    with pytest.raises(ProfileError) as refused:
+        store.restore_key(profile.id, code)
+    assert "already opens on this computer" in refused.value.message
+    assert "Nothing was changed" in refused.value.message
+    assert "stealth recovery rotate" in refused.value.hint
+    assert keys.load_db_key(store.secrets, profile.id) == new_key
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    # And the way out it names works: a new code, which recovers everything.
+    new_code = store.rotate_recovery(profile.id)
+    store.secrets.delete(keys.key_name(profile.id))
+    store.restore_key(profile.id, new_code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_spare_copy_of_the_key_alone_is_no_way_back(google_profile, store):
+    """The one case let through needs the earlier version's waiting recovery file as well as
+    its spare key: only the two together start the way back to the code's key."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    new_key = _left_by_0_4_0(store, profile, "after the new key was saved")
+    (profile.folder / "key.wrapped.new").unlink()
+    with pytest.raises(ProfileError):
+        store.restore_key(profile.id, code)
+    assert keys.load_db_key(store.secrets, profile.id) == new_key
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_code_that_cannot_be_checked_replaces_no_key(google_profile, store, monkeypatch):
+    """Something else is holding the database, so neither key can be tried on it. The key
+    already in the password store may be the one that works: it stays."""
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, code = google_profile
+    profile.conn.close()
+    new_key = _only_the_new_key_is_left(store, profile)
+    monkeypatch.setattr(store_module, "_opens", lambda database, key: False)
+    with pytest.raises(ProfileError) as refused:
+        store.restore_key(profile.id, code)
+    assert "couldn't check" in refused.value.message
+    assert "Close anything else that's using Stealth" in refused.value.hint
+    assert keys.load_db_key(store.secrets, profile.id) == new_key
+
+
+def test_the_code_that_matches_is_always_taken(google_profile, store):
+    """Nothing is wrong, and the person runs `stealth recover` anyway: no harm, no refusal."""
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    key = keys.load_db_key(store.secrets, profile.id)
+    store.restore_key(profile.id, code)
+    assert keys.load_db_key(store.secrets, profile.id) == key
+    store.secrets.set(keys.key_name(profile.id), keys.new_db_key().hex())  # a key that is wrong
+    store.restore_key(profile.id, code)
+    assert keys.load_db_key(store.secrets, profile.id) == key
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_key_is_not_put_back_while_the_code_is_being_changed(google_profile, store):
+    from stealth.core.errors import ProfileError
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, code = google_profile
+    profile.conn.close()
+    key = keys.load_db_key(store.secrets, profile.id)
+    with store_module._recovery_lock(profile.folder) as mine:
+        assert mine
+        with pytest.raises(ProfileError) as refused:
+            store.restore_key(profile.id, code)
+    assert refused.value.message == store_module.CHANGING
+    assert keys.load_db_key(store.secrets, profile.id) == key
+    store.restore_key(profile.id, code)  # and once the change is over, it is
+
+
 def test_deleting_a_profile_whose_new_code_stopped_leaves_no_key_behind(
     google_profile, store, monkeypatch
 ):

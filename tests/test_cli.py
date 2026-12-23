@@ -219,6 +219,34 @@ def test_recover_restores_keychain(ready, monkeypatch):
     assert run("status", "--profile-id", profile_id).exit_code == 0
 
 
+def test_recover_never_swaps_a_key_that_works_for_one_that_does_not(ready):
+    """The profile opens, and the code typed belongs to an older key (a change of code by an
+    earlier version stopped half-way). `stealth recover` says so and changes nothing."""
+    from stealth.db.connection import open_db
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    output = runner.invoke(main.app, ["init"], input=ANSWERS + "\n").output
+    code = next(line.split(": ")[1] for line in output.splitlines() if "recovery code:" in line)
+    profile_id = next(
+        line.split(": ")[1] for line in output.splitlines() if "Profile created" in line
+    )
+    secrets, folder = main._secrets(), ready / "profiles" / profile_id
+    new_key = keys.new_db_key()
+    conn = open_db(folder / "stealth.db", keys.load_db_key(secrets, profile_id))
+    store_module._rekey(conn, new_key)
+    conn.close()
+    keys.save_db_key(secrets, profile_id, new_key)
+
+    result = run("recover", profile_id, code)
+    assert result.exit_code == 1
+    assert "Restored" not in result.output
+    assert "already opens on this computer" in result.output
+    assert "stealth recovery rotate" in result.output
+    assert keys.load_db_key(secrets, profile_id) == new_key
+    assert run("status", "--profile-id", profile_id).exit_code == 0
+
+
 def test_unexpected_errors_never_show_a_traceback(ready, monkeypatch):
     def boom(*_a, **_k):
         raise RuntimeError("secret details")
