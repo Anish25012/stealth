@@ -748,21 +748,27 @@ def recovery_rotate(
         "Write it down or save it in your password manager now. Stealth can't show it again."
     )
 
-    with store.open(pid) as profile:
-        if not backup.can_back_up(profile):
-            return
-        try:
+    # The new code is on the screen. Whatever goes wrong from here, the person is told what is
+    # left to do: an old backup that outlives this still opens with the old code.
+    try:
+        with store.open(pid) as profile:
+            if not backup.can_back_up(profile):
+                return
             deleted = backup.replace_all(profile, open_drive(profile))
-        except StealthError as exc:
-            typer.secho(
-                f"\nCouldn't replace your Google Drive backups: {exc.message}",
-                fg=typer.colors.YELLOW,
-            )
-            typer.echo(
-                "Old backups still open with the old code (but not anything newer). Run "
-                "`stealth recovery rotate` again when you're online to remove them."
-            )
+    except Exception as exc:
+        expected = isinstance(exc, StealthError)
+        reason = exc.message if isinstance(exc, StealthError) else "something unexpected happened"
+        typer.secho(
+            f"\nCouldn't replace your Google Drive backups: {reason}", fg=typer.colors.YELLOW
+        )
+        typer.echo(
+            "If you keep backups in Google Drive, the old ones are still there. Old backups "
+            "still open with the old code (but not anything newer). Run "
+            "`stealth recovery rotate` again when you're online to remove them."
+        )
+        if expected:
             return
+        raise  # reported as any unexpected error is, and written to the log
     typer.echo(f"\nDeleted {deleted} old backup(s) from Google Drive and made a fresh one.")
 
 
