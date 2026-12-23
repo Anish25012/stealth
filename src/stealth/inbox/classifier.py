@@ -584,7 +584,10 @@ RULES = [
 # "write to someone else". Any of these makes the reading unsure, and a person looks.
 _ASKED = r"\b(?:please|kindly),?\s+(?:\w+\s+)?"
 _YOU_MUST = (
-    r"\byou\s+(?:must(?!\s+not\b)|(?:will\s+)?need\s+to(?!\s+know\b)|(?:will\s+)?have\s+to|"
+    # "You must not copy or disclose this message" is a footer; any other "must not" isn't.
+    r"\byou\s+(?:must(?!\s+not\s+(?:copy|disclose|distribute|disseminate|print|forward|share|"
+    r"rely|use\s+(?:or|(?:this|the)\s+(?:message|e-?mail|information))\b))|"
+    r"(?:will\s+)?need\s+to(?!\s+know\b)|(?:will\s+)?have\s+to|"
     r"(?:are|will\s+be)\s+required\s+to)\b"
 )
 _CONTACT = r"(?:reply|respond|call|phone|ring|write|contact|e-?mail|get\s+in\s+touch)\b"
@@ -673,6 +676,8 @@ COURTESY = re.compile(
     r"\b(if|should|where|in\s+case)\s+we\s+(need|require)\b|"
     r"\b(may|might)\s+(need|require|ask|contact)\b|\bif\s+you\s+did\s+not\b|"
     r"\bhesitate\b|\bfeel\s+free\b|\burgent(ly)?\b|\bfor\s+your\s+records\b|"
+    # The message reached the wrong reader; not "you wrote to us by mistake, contact...".
+    r"\bif\s+(you|this)\b[^.]{0,60}\b(received|reached|sent\s+to)\b[^.]{0,40}"
     r"\b(in\s+error|by\s+mistake)\b|\bintended\s+recipient\b|"
     r"\b(nothing|no\s+(further\s+)?action)\b[^.]{0,30}\b(need|needed|required|necessary)\b"
 )

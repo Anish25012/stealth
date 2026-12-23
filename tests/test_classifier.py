@@ -1593,6 +1593,43 @@ HID_BEHIND_AN_EXCUSE = [
 ]
 
 
+# "By mistake" and "you must not" are footers only about the message itself ("if you have
+# received this by mistake...", "you must not copy or disclose this message"). Anywhere else
+# they say the request went to the wrong place, or forbid something.
+NOT_ABOUT_THE_MESSAGE = [
+    "You contacted us by mistake, please write to dpo@retail.example.",
+    "Your email came to us by mistake, please contact Retail Ltd at dpo@retail.example.",
+    "You have written to us by mistake; please contact Retail Ltd.",
+    "This was sent to the wrong team by mistake, please email dpo@acme.example.",
+    "Your request was sent to us in error, please contact dpo@acme.example.",
+    "You must not use this address for requests.",
+    "You must not send requests to this address.",
+    "You must not contact us by email about this.",
+    "You must not ignore this message.",
+]
+STILL_ABOUT_THE_MESSAGE = [
+    "If you have received this email in error, please contact the sender and delete it.",
+    "If you have received this message by mistake, please contact the sender.",
+    "If this email has reached you by mistake, please contact the sender.",
+    "You must not copy or disclose this message.",
+    "You must not copy, disclose or use this message.",
+    "You must not use the information in this email.",
+    "You must not forward this email.",
+]
+
+
+@pytest.mark.parametrize("text", NOT_ABOUT_THE_MESSAGE)
+def test_by_mistake_and_must_not_are_footers_only_about_the_message(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert not reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize("text", STILL_ABOUT_THE_MESSAGE)
+def test_a_confidentiality_footer_is_still_filed(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
+
+
 @pytest.mark.parametrize("text", NO_LONGER_EXCUSED + HID_BEHIND_AN_EXCUSE)
 def test_a_footer_is_excused_only_by_a_plain_courtesy(text):
     reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
