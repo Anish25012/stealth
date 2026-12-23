@@ -629,6 +629,89 @@ def test_a_missing_database_proves_no_key_right(google_profile, store, gone, spa
         assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
 
 
+def _secrets_of(store, profile):
+    from stealth.profiles import keys
+
+    names = (keys.key_name, keys.pending_key_name, keys.previous_key_name)
+    return [store.secrets.get(name(profile.id)) for name in names]
+
+
+def _left_by(store, profile, state):
+    if state == "nothing left half-way":
+        return
+    if state == "this version's change, stopped":
+        from stealth.profiles import keys
+
+        new_key = _left_by_0_4_0(store, profile, "after the new key was saved")
+        old = store.secrets.get(keys.key_name(profile.id))
+        store.secrets.set(keys.previous_key_name(profile.id), old)
+        return new_key
+    return _left_by_0_4_0(store, profile, state)
+
+
+@pytest.mark.parametrize("gone", ["moved away", "empty"])
+@pytest.mark.parametrize(
+    "state",
+    [
+        "nothing left half-way",
+        "before the database changed",
+        "before the new key was saved",
+        "after the new key was saved",
+        "this version's change, stopped",
+    ],
+)
+def test_opening_a_profile_whose_database_is_away_makes_nothing_and_loses_no_key(
+    google_profile, store, gone, state, tmp_path
+):
+    """The database file is away for a while: moved, held by an antivirus, not copied back
+    yet. Opening the profile used to make a new, empty one in its place. Any key "opens" that,
+    so where a change of recovery code had stopped half-way, the undo took the empty file as
+    proof, kept the wrong key and tidied the spare one away: the only key that opened the real
+    database. Now nothing is made and nothing is touched, however often it is tried."""
+    from stealth.core.errors import ProfileError
+
+    profile, _code = google_profile
+    profile.conn.close()
+    _left_by(store, profile, state)
+    waiting = (profile.folder / "key.wrapped.new").exists()
+    database, kept = profile.folder / "stealth.db", tmp_path / "kept.db"
+    database.replace(kept)
+    if gone == "empty":
+        database.touch()
+    before = _secrets_of(store, profile)
+
+    for _ in range(2):
+        with pytest.raises(ProfileError) as refused, store.open(profile.id):
+            pass
+        assert "isn't in its folder" in refused.value.message
+        assert "Nothing was changed" in refused.value.message
+        assert "stealth.db" in refused.value.hint
+        assert _secrets_of(store, profile) == before
+        assert (profile.folder / "key.wrapped.new").exists() == waiting
+        assert database.exists() == (gone == "empty")
+        assert not database.exists() or database.stat().st_size == 0  # no new database
+        assert not list(profile.folder.glob("stealth.db-*"))
+
+    kept.replace(database)
+    for _ in range(2):
+        with store.open(profile.id) as reopened:
+            assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_new_profile_still_gets_its_database(store):
+    profile_id, _code = store.create()
+    with store.open(profile_id) as profile:
+        assert all_cases(profile.conn) == []
+
+
+def test_a_profile_whose_database_is_away_can_still_be_deleted(google_profile, store, tmp_path):
+    profile, _code = google_profile
+    profile.conn.close()
+    (profile.folder / "stealth.db").replace(tmp_path / "kept.db")
+    store.delete(profile.id)
+    assert profile.id not in store.list_ids() and not profile.folder.exists()
+
+
 @pytest.mark.parametrize("held", ["no key", "the code's own key"])
 def test_no_code_is_taken_while_the_database_is_away(google_profile, store, held, tmp_path):
     """Even with nothing to replace. Saying "Restored" would be untrue, the next opening would

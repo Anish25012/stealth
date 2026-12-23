@@ -325,6 +325,27 @@ def _recovery_lock(folder: Path) -> Iterator[bool]:
         yield True  # closing the file lets go of it
 
 
+def _must_be_there(database: Path, did: str) -> None:
+    """Refuse to go on when the profile's database is missing or empty.
+
+    Opening one that isn't there makes a new, empty database under whatever key is tried. That
+    proves any key right: where a change of recovery code stopped half-way, the undo would
+    take it as proof, keep the wrong key and tidy the spare one away, which may be the only
+    key that opens the real file (moved for a while, held by an antivirus, not copied back
+    yet). And the person would see an empty profile where theirs had been. So nothing is
+    opened, made or tidied until the file is back."""
+    try:
+        there = database.stat().st_size > 0
+    except OSError:
+        there = False
+    if not there:
+        raise ProfileError(
+            f"This profile's information isn't in its folder, so {did}. Nothing was changed.",
+            hint=f"Put the profile's stealth.db file back in {database.parent}, then try again. "
+            "If the file is lost, restore the profile from a backup with your recovery code.",
+        )
+
+
 def _is_key(held: str | None) -> bool:
     """Whether what the password store holds could be a database key at all."""
     try:
@@ -445,8 +466,9 @@ class ProfileStore:
     def _unlock(self, profile_id: str, folder: Path) -> Connection:
         """Open the database with the keychain's key, first undoing a change of recovery code
         that stopped half-way."""
-        self._undo_unfinished_rotation(profile_id, folder)
         database = folder / "stealth.db"
+        _must_be_there(database, "Stealth didn't open it")
+        self._undo_unfinished_rotation(profile_id, folder)
         key = keys.load_db_key(self.secrets, profile_id)
         try:
             return open_db(database, key)
@@ -578,6 +600,7 @@ class ProfileStore:
             return self._rotate(profile_id, folder)
 
     def _rotate(self, profile_id: str, folder: Path) -> str:
+        _must_be_there(folder / "stealth.db", "its recovery code can't be changed")
         self._undo(profile_id, folder)  # an earlier try that stopped
         old_key = keys.load_db_key(self.secrets, profile_id)
         new_key = keys.new_db_key()
@@ -663,15 +686,8 @@ class ProfileStore:
                 raise ProfileError(CHANGING, hint=WAIT)
             held = self.secrets.get(keys.key_name(profile_id))
             database = folder / "stealth.db"
-            # Opening a database that is missing or empty makes a new one under whatever key
-            # is tried: it would prove any key right, and the next opening would tidy a spare
-            # key away as if a change of code had been put back. So no key is taken meanwhile.
-            if not (database.exists() and database.stat().st_size > 0):
-                raise ProfileError(
-                    "This profile's information isn't in its folder, so that recovery code "
-                    "can't be checked against it. Nothing was changed.",
-                    hint=f"Put the profile's stealth.db file back in {folder}, then try again.",
-                )
+            # No key is taken while the database is away: see `_must_be_there`.
+            _must_be_there(database, "that recovery code can't be checked against it")
             if _is_key(held) and held != key.hex() and not _opens(database, key):
                 spare = self.secrets.get(keys.pending_key_name(profile_id))
                 on_its_way_back = spare == held and (folder / "key.wrapped.new").exists()
