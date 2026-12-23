@@ -291,7 +291,7 @@ def test_a_new_recovery_code_retires_the_old_one_everywhere(google_profile, stor
     assert backup.open_backup(_new_computer(tmp_path), new_backup, new_code) == profile.id
 
 
-def test_an_interrupted_new_code_finishes_next_time(google_profile, store, monkeypatch):
+def test_an_interrupted_new_code_is_undone_next_time(google_profile, store, monkeypatch):
     from stealth.profiles import keys
 
     profile, _code = google_profile
@@ -309,3 +309,841 @@ def test_an_interrupted_new_code_finishes_next_time(google_profile, store, monke
     with store.open(profile.id) as reopened:
         assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
     assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+
+
+@pytest.mark.parametrize("step", ["save_db_key", "replace"])
+def test_after_an_interrupted_new_code_the_old_code_still_recovers_everything(
+    google_profile, store, monkeypatch, tmp_path, step
+):
+    """The new code is only shown at the very end. If Stealth stops before that, the code the
+    person holds must keep working: for this computer's recovery file and for the next backup.
+    Otherwise no code they know opens anything, and a lost computer loses the lot."""
+    from pathlib import Path
+
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("power cut")
+
+    if step == "save_db_key":  # the database has the new key; the keychain doesn't yet
+        monkeypatch.setattr(keys, "save_db_key", crash)
+    else:  # the keychain has it too; the recovery file hasn't been swapped yet
+        monkeypatch.setattr(Path, "replace", crash)
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    drive = FakeDrive()
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+        current = keys.load_db_key(store.secrets, profile.id)
+        assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == current
+        backup.back_up(reopened, drive)
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    ((_name, data, _when),) = drive.stored.values()
+    assert backup.open_backup(_new_computer(tmp_path), data, old_code) == profile.id
+
+
+def test_a_change_that_stops_before_the_database_is_touched_leaves_no_trace(
+    google_profile, store, monkeypatch
+):
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    key = keys.load_db_key(store.secrets, profile.id)
+
+    def crash(*args, **kwargs):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(store_module, "_rekey", crash)
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+    assert (profile.folder / "key.wrapped.new").exists()  # what the crash left behind
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == key
+    assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == key
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_a_new_code_can_be_made_after_one_that_stopped(
+    google_profile, store, monkeypatch, tmp_path
+):
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    monkeypatch.setattr(keys, "save_db_key", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    new_code = store.rotate_recovery(profile.id)  # straight away, without opening in between
+    current = keys.load_db_key(store.secrets, profile.id)
+    assert keys.unwrap_key(new_code, profile.folder / "key.wrapped") == current
+    with pytest.raises(DatabaseKeyError):
+        keys.unwrap_key(old_code, profile.folder / "key.wrapped")
+    drive = FakeDrive()
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+        backup.back_up(reopened, drive)
+    ((_name, data, _when),) = drive.stored.values()
+    assert backup.open_backup(_new_computer(tmp_path), data, new_code) == profile.id
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None  # the old key is gone
+
+
+def test_a_half_way_state_left_by_an_earlier_version_still_opens(google_profile, store):
+    """Earlier versions kept no way back. Their half-way state (the database under the new key,
+    which waits in the keychain) must still open."""
+    from stealth.db.connection import open_db
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, _code = google_profile
+    profile.conn.close()
+    new_key = keys.new_db_key()
+    conn = open_db(profile.folder / "stealth.db", keys.load_db_key(store.secrets, profile.id))
+    store_module._rekey(conn, new_key)
+    conn.close()
+    store.secrets.set(keys.pending_key_name(profile.id), new_key.hex())
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == new_key
+
+
+def _left_by_0_4_0(store, profile, stopped):
+    """What Stealth 0.3.3 to 0.4.0 left when a change of code stopped: the new recovery file
+    waiting, the new key noted as "pending", and no note of the old key (they kept none).
+    Returns the new key."""
+    from stealth.db.connection import open_db
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    new_key = keys.new_db_key()
+    keys.wrap_key(new_key, keys.new_recovery_code(), profile.folder / "key.wrapped.new")
+    store.secrets.set(keys.pending_key_name(profile.id), new_key.hex())
+    if stopped == "before the database changed":
+        return new_key
+    conn = open_db(profile.folder / "stealth.db", keys.load_db_key(store.secrets, profile.id))
+    store_module._rekey(conn, new_key)
+    conn.close()
+    if stopped == "after the new key was saved":
+        keys.save_db_key(store.secrets, profile.id, new_key)
+    return new_key
+
+
+@pytest.mark.parametrize("stopped", ["before the database changed", "before the new key was saved"])
+def test_a_change_an_earlier_version_left_half_way_is_undone_and_the_old_code_still_works(
+    google_profile, store, stopped
+):
+    """The fault this all started with, as 0.4.0 really leaves it. The main key is still the
+    old one, so there is a way back after all: the database returns to it, and the code the
+    person holds (the new one was never shown) opens everything again."""
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    _left_by_0_4_0(store, profile, stopped)
+
+    for _ in range(2):
+        with store.open(profile.id) as reopened:
+            assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+    store.secrets.delete(keys.key_name(profile.id))  # the computer is lost: only the code is left
+    store.restore_key(profile.id, code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_change_an_earlier_version_left_after_saving_its_key_opens_and_can_be_made_again(
+    google_profile, store
+):
+    """Here the old key is gone and the new code was never shown: nothing can put that right
+    by itself. The profile still opens, and asking for a new code gives one that works."""
+    from stealth.profiles import keys
+
+    profile, _code = google_profile
+    profile.conn.close()
+    _left_by_0_4_0(store, profile, "after the new key was saved")
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    new_code = store.rotate_recovery(profile.id)
+    store.secrets.delete(keys.key_name(profile.id))
+    store.restore_key(profile.id, new_code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_the_code_on_paper_still_recovers_a_change_an_earlier_version_left_after_saving_its_key(
+    google_profile, store
+):
+    """The same leftover, and the person reaches for the code they hold instead. It gives back
+    the old key while the database is under the new one, which only the spare "pending" key
+    still knows: so opening must not have tidied that key away. With it, the database goes
+    back under the old key, and the code on paper recovers it from then on."""
+    from stealth.profiles import keys
+
+    profile, code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    _left_by_0_4_0(store, profile, "after the new key was saved")
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    store.restore_key(profile.id, code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    store.secrets.delete(keys.key_name(profile.id))  # the computer's password store is lost
+    store.restore_key(profile.id, code)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+
+
+def test_deleting_a_profile_whose_new_code_stopped_leaves_no_key_behind(
+    google_profile, store, monkeypatch
+):
+    from stealth.profiles import keys
+
+    profile, _code = google_profile
+    profile.conn.close()
+    monkeypatch.setattr(keys, "save_db_key", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+    store.delete(profile.id)
+    assert [name for name in store.secrets._values if profile.id in name] == []
+
+
+def _rekey_that_cannot_write(monkeypatch, folder):
+    """Make SQLCipher's re-encryption fail the quiet way: its rollback journal can't be made,
+    because a folder stands where the file has to go. It still answers "ok"."""
+    from stealth.profiles import store as store_module
+
+    real = store_module._rekey
+    in_the_way = folder / "stealth.db-journal"
+
+    def rekey(conn, key):
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.execute("PRAGMA journal_mode = DELETE")
+        in_the_way.mkdir()
+        real(conn, key)
+
+    monkeypatch.setattr(store_module, "_rekey", rekey)
+    return in_the_way
+
+
+def _as_before(store, profile, old_code, old_key):
+    from stealth.profiles import keys
+
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == old_key
+    assert not (profile.folder / "key.wrapped.new").exists()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_a_change_of_key_that_does_not_take_changes_nothing(google_profile, store, monkeypatch):
+    """SQLCipher can fail to re-encrypt the database and still say "ok". Stealth must notice
+    before it throws the old key away: otherwise the database stays under a key nobody has any
+    more, and no code opens it."""
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    monkeypatch.setattr(store_module, "_rekey", lambda conn, key: None)  # "ok", and nothing done
+
+    with pytest.raises(ProfileError, match="Nothing has changed"):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None  # tidy straight away
+    assert not (profile.folder / "key.wrapped.new").exists()
+    _as_before(store, profile, old_code, old_key)
+    new_code = store.rotate_recovery(profile.id)  # and the next try works
+    assert keys.unwrap_key(new_code, profile.folder / "key.wrapped") != old_key
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_a_change_of_key_sqlcipher_could_not_write_loses_nothing(
+    google_profile, store, monkeypatch
+):
+    """The real thing: SQLCipher's journal can't be made, and it says "ok" all the same."""
+    from stealth.core.errors import StealthError
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    in_the_way = _rekey_that_cannot_write(monkeypatch, profile.folder)
+
+    with pytest.raises(StealthError):
+        store.rotate_recovery(profile.id)  # no new code is handed out
+    monkeypatch.undo()
+    in_the_way.rmdir()
+
+    _as_before(store, profile, old_code, old_key)
+
+
+def test_an_undo_that_does_not_take_keeps_every_key_until_it_does(
+    google_profile, store, monkeypatch
+):
+    """The same quiet failure while going back to the old key: the database is still under the
+    new one, so the new key must not be thrown away."""
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+
+    def crash(*args):
+        raise RuntimeError("power cut")
+
+    monkeypatch.setattr(keys, "save_db_key", crash)
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)  # the database took the new key; then Stealth stopped
+    monkeypatch.undo()
+
+    in_the_way = _rekey_that_cannot_write(monkeypatch, profile.folder)
+    with pytest.raises(ProfileError, match="Nothing is lost"), store.open(profile.id):
+        pass
+    monkeypatch.undo()
+    in_the_way.rmdir()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is not None  # still opens it
+    assert (profile.folder / "key.wrapped.new").exists()
+
+    with store.open(profile.id) as reopened:  # the way is clear: the undo goes through
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert keys.load_db_key(store.secrets, profile.id) == old_key
+    assert keys.unwrap_key(old_code, profile.folder / "key.wrapped") == old_key
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_the_new_code_is_still_given_when_tidying_the_keychain_fails(
+    google_profile, store, monkeypatch
+):
+    """Once the recovery file is swapped the old code is dead, so the new one must reach the
+    person whatever happens next. Here the password store stops answering."""
+    from stealth.core.errors import StealthError
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+
+    def locked(name):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    monkeypatch.setattr(store.secrets, "delete", locked)
+    new_code = store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    wrapped = profile.folder / "key.wrapped"
+    assert keys.unwrap_key(new_code, wrapped) == keys.load_db_key(store.secrets, profile.id)
+    with pytest.raises(DatabaseKeyError):
+        keys.unwrap_key(old_code, wrapped)
+    with store.open(profile.id) as reopened:  # and the next opening tidies up
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+def test_opening_the_profile_elsewhere_never_undoes_a_change_that_is_still_running(
+    google_profile, store, monkeypatch
+):
+    """The app reads the profile every few seconds. If that happens while `stealth recovery
+    rotate` is half-way, it must wait its turn, not "undo" a change that hasn't stopped."""
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, _old_code = google_profile
+    profile.conn.close()
+    elsewhere = ProfileStore(store.secrets, home=store.home)  # the app, say
+    real = store_module._rekey
+    seen = []
+
+    def rekey(conn, key):
+        for when in ("before", "after"):
+            with (
+                pytest.raises(ProfileError, match="recovery code right now") as refused,
+                elsewhere.open(profile.id),
+            ):
+                pass
+            seen.append((when, str(refused.value)))
+            if when == "before":
+                real(conn, key)
+
+    monkeypatch.setattr(store_module, "_rekey", rekey)
+    new_code = store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+
+    assert [when for when, _ in seen] == ["before", "after"]
+    wrapped = profile.folder / "key.wrapped"
+    assert keys.unwrap_key(new_code, wrapped) == keys.load_db_key(store.secrets, profile.id)
+    with elsewhere.open(profile.id) as reopened:  # once it has finished, the app carries on
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_two_changes_of_code_at_once_are_refused(google_profile, store, monkeypatch):
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, _old_code = google_profile
+    profile.conn.close()
+    elsewhere = ProfileStore(store.secrets, home=store.home)
+    real = store_module._rekey
+
+    def rekey(conn, key):
+        with pytest.raises(ProfileError, match="recovery code right now"):
+            elsewhere.rotate_recovery(profile.id)
+        real(conn, key)
+
+    monkeypatch.setattr(store_module, "_rekey", rekey)
+    new_code = store.rotate_recovery(profile.id)
+    wrapped = profile.folder / "key.wrapped"
+    assert keys.unwrap_key(new_code, wrapped) == keys.load_db_key(store.secrets, profile.id)
+
+
+def test_the_lock_is_held_across_programs_and_let_go_when_one_is_killed(tmp_path):
+    """A change of code running in another program holds the lock; one that crashed doesn't.
+    The operating system decides, so a stale lock file left behind means nothing."""
+    import subprocess
+    import sys
+    import time
+
+    from stealth.profiles.store import _recovery_lock
+
+    hold = (
+        "import sys, pathlib\n"
+        "from stealth.profiles.store import _recovery_lock\n"
+        "with _recovery_lock(pathlib.Path(sys.argv[1])) as mine:\n"
+        "    print('held' if mine else 'refused', flush=True)\n"
+        "    sys.stdin.read()\n"
+    )
+    other = subprocess.Popen(
+        [sys.executable, "-c", hold, str(tmp_path)],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert other.stdout is not None and other.stdout.readline().strip() == "held"
+        with _recovery_lock(tmp_path) as mine:
+            assert not mine
+    finally:
+        other.kill()  # no chance to tidy up, as in a crash
+        other.wait(timeout=30)
+        for pipe in (other.stdin, other.stdout):
+            if pipe is not None:
+                pipe.close()
+    assert (tmp_path / "recovery.lock").exists()  # the file is still there
+    # In a virtual environment on Windows, Python is started by a small launcher: killing that
+    # ends the real interpreter a moment later, and only then is the lock let go.
+    waited = 0.0
+    while True:
+        with _recovery_lock(tmp_path) as mine:
+            if mine or waited >= 20:
+                assert mine
+                break
+        time.sleep(0.1)
+        waited += 0.1
+
+
+# What the second review of the change found -----------------------------------------------------
+
+
+class _WindowsError(Exception):
+    """What the Windows password store raises: its own error, not one of keyring's."""
+
+
+def _keyring_in_memory(monkeypatch):
+    """The real `KeyringStore`, over a password store kept in memory."""
+    import keyring
+    import keyring.errors
+
+    values: dict[tuple[str, str], str] = {}
+
+    def delete(service, name):
+        if (service, name) not in values:
+            raise keyring.errors.PasswordDeleteError(name)
+        del values[(service, name)]
+
+    monkeypatch.setattr(keyring, "get_password", lambda s, n: values.get((s, n)))
+    monkeypatch.setattr(keyring, "set_password", lambda s, n, v: values.__setitem__((s, n), v))
+    monkeypatch.setattr(keyring, "delete_password", delete)
+    return values
+
+
+def _broken(*args):
+    raise _WindowsError(1312, "CredDelete", "A specified logon session does not exist.")
+
+
+@pytest.mark.parametrize("call", ["get_password", "set_password", "delete_password"])
+def test_any_failure_of_the_password_store_is_said_in_plain_english(monkeypatch, call):
+    """On Windows the password store fails with its own kind of error. It used to pass straight
+    through every safeguard written for "the password store isn't answering"."""
+    import keyring
+
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import KeyringStore
+
+    _keyring_in_memory(monkeypatch)
+    monkeypatch.setattr(keyring, call, _broken)
+    secrets = KeyringStore()
+    with pytest.raises(StealthError, match="password store"):
+        {
+            "get_password": lambda: secrets.get("name"),
+            "set_password": lambda: secrets.set("name", "value"),
+            "delete_password": lambda: secrets.delete("name"),
+        }[call]()
+
+
+def test_the_new_code_is_given_whatever_goes_wrong_while_tidying(tmp_path, monkeypatch):
+    """Once the recovery file is swapped the old code is dead. Whatever the password store
+    does next, and however it says so, the new code must reach the person."""
+    import keyring
+
+    from stealth.core.secrets import KeyringStore
+    from stealth.profiles import keys
+
+    _keyring_in_memory(monkeypatch)
+    store = ProfileStore(KeyringStore(), home=tmp_path / "home")
+    profile_id, old_code = store.create()
+    monkeypatch.setattr(keyring, "delete_password", _broken)
+    monkeypatch.setattr(store.secrets, "delete", _broken)  # even an error nobody expected
+
+    new_code = store.rotate_recovery(profile_id)
+
+    wrapped = store.root / profile_id / "key.wrapped"
+    assert keys.unwrap_key(new_code, wrapped) == keys.load_db_key(store.secrets, profile_id)
+    with pytest.raises(DatabaseKeyError):
+        keys.unwrap_key(old_code, wrapped)
+
+
+def test_a_password_store_that_cannot_delete_never_stops_the_profile_opening(
+    google_profile, store, monkeypatch
+):
+    """Tidying away the spare keys is only tidying. While the password store refuses to delete,
+    the profile still opens (it used to fail every time), and the tidying happens once it can."""
+    from stealth.core.errors import StealthError
+    from stealth.profiles import keys
+
+    profile, _old_code = google_profile
+    profile.conn.close()
+
+    def locked(name):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    monkeypatch.setattr(store.secrets, "delete", locked)
+    store.rotate_recovery(profile.id)
+    with store.open(profile.id) as reopened:  # still refusing to delete
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    monkeypatch.undo()
+
+    with store.open(profile.id):
+        pass
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is None
+
+
+@pytest.mark.parametrize("stops", ["the password store fails", "the disk is full", "killed"])
+def test_spare_keys_left_by_one_change_never_send_the_next_one_back_too_far(
+    tmp_path, monkeypatch, stops
+):
+    """A change of code finished, but the password store wouldn't delete, so the key from
+    before it stayed as a spare. The next change stopped just after writing its new recovery
+    file. Undoing that one used the stale spare: the database went back under a key from two
+    codes ago, which the code the person holds doesn't open. Everything still worked on that
+    computer, so nothing showed until the computer was lost."""
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles import keys
+
+    store = ProfileStore(MemoryStore(), home=tmp_path / "home")
+    profile_id, _first_code = store.create()
+
+    def refuse(*args):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "delete", refuse)
+        held = store.rotate_recovery(profile_id)  # completes: this is the code the person holds
+    key = keys.load_db_key(store.secrets, profile_id)
+    really_wrap = keys.wrap_key
+
+    def no_room(new_key, code, path):
+        path.write_text("", encoding="utf-8")  # the file is made, and then nothing fits in it
+        raise OSError(28, "No space left on device")
+
+    def killed(new_key, code, path):
+        really_wrap(new_key, code, path)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store.secrets, "delete", refuse)
+        if stops == "the password store fails":
+            patch.setattr(store.secrets, "set", refuse)
+        else:
+            patch.setattr(keys, "wrap_key", no_room if stops == "the disk is full" else killed)
+        with pytest.raises((StealthError, OSError, KeyboardInterrupt)):
+            store.rotate_recovery(profile_id)
+
+    with store.open(profile_id):
+        pass
+    assert keys.load_db_key(store.secrets, profile_id) == key
+    store.secrets.delete(keys.key_name(profile_id))  # the computer is lost: only the code is left
+    store.restore_key(profile_id, held)
+    with store.open(profile_id) as profile:
+        assert profile.settings() is not None
+    assert store.secrets.get(keys.pending_key_name(profile_id)) is None
+    assert store.secrets.get(keys.previous_key_name(profile_id)) is None
+    assert not (store.root / profile_id / "key.wrapped.new").exists()
+
+
+def test_spare_keys_that_cannot_be_tidied_never_hide_why_a_profile_will_not_open(
+    tmp_path, monkeypatch
+):
+    """With a spare key left behind, a database that really wouldn't open was reported as "a
+    change of code is running right now", for ever, and the way to restore it was never said."""
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles import keys
+
+    store = ProfileStore(MemoryStore(), home=tmp_path / "home")
+    profile_id, _ = store.create()
+
+    def refuse(name):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    monkeypatch.setattr(store.secrets, "delete", refuse)
+    store.rotate_recovery(profile_id)
+    spare = store.secrets.get(keys.pending_key_name(profile_id))
+    keys.save_db_key(store.secrets, profile_id, keys.new_db_key())  # the wrong key, somehow
+    for _ in range(2):
+        with pytest.raises(DatabaseKeyError) as caught, store.open(profile_id):
+            pass
+        assert "recovery code" in (caught.value.hint or "")
+    # ...and the spare is never taken for the key: that is only for an older version's leftovers
+    assert store.secrets.get(keys.pending_key_name(profile_id)) == spare
+
+
+@pytest.mark.parametrize("stuck", ["pending", "previous"])
+def test_tidying_never_leaves_a_waiting_key_on_its_own(tmp_path, monkeypatch, stuck):
+    """A "pending" key with no "previous" key beside it is what an older version left when it
+    stopped half-way, and is taken for the real key if the database won't open. Tidying that
+    stops part-way must never leave that picture."""
+    from stealth.core.errors import StealthError
+    from stealth.core.secrets import MemoryStore
+    from stealth.profiles import keys
+
+    store = ProfileStore(MemoryStore(), home=tmp_path / "home")
+    profile_id, _ = store.create()
+    names = {
+        "pending": keys.pending_key_name(profile_id),
+        "previous": keys.previous_key_name(profile_id),
+    }
+    really_delete = store.secrets.delete
+
+    def refuse_one(name):
+        if name == names[stuck]:
+            raise StealthError("Stealth couldn't reach your computer's password store.")
+        really_delete(name)
+
+    monkeypatch.setattr(store.secrets, "delete", refuse_one)
+    store.rotate_recovery(profile_id)
+    left = {what for what, name in names.items() if store.secrets.get(name) is not None}
+    assert left != {"pending"}
+    assert stuck in left
+
+
+def test_an_undo_is_done_even_if_the_spare_keys_cannot_be_tidied_away(
+    google_profile, store, monkeypatch
+):
+    from stealth.core.errors import StealthError
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    monkeypatch.setattr(keys, "save_db_key", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)  # the database took the new key; then Stealth stopped
+    monkeypatch.undo()
+
+    def locked(name):
+        raise StealthError("Stealth couldn't reach your computer's password store.")
+
+    monkeypatch.setattr(store.secrets, "delete", locked)
+    with store.open(profile.id) as reopened:  # undone, though nothing could be tidied
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+    monkeypatch.undo()
+    _as_before(store, profile, old_code, old_key)
+
+
+def test_a_check_that_cannot_be_made_throws_no_key_away(google_profile, store, monkeypatch):
+    """The database really is under the new key, but something holds it at the moment Stealth
+    checks, so neither key seems to open it. Concluding "the change didn't take" would throw
+    away the only key that works. Every key is kept, and the next opening sorts it out."""
+    import functools
+
+    import sqlcipher3
+
+    from stealth.db import connection
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    real, real_connect, holding = store_module._rekey, sqlcipher3.connect, []
+
+    def rekey(conn, key):
+        real(conn, key)
+        other = real_connect(str(profile.folder / "stealth.db"), isolation_level=None)
+        other.execute(f"""PRAGMA key = "x'{key.hex()}'" """)
+        other.execute("BEGIN EXCLUSIVE")  # antivirus or a backup program, say
+        holding.append(other)
+
+    monkeypatch.setattr(store_module, "_rekey", rekey)
+    # Don't wait the usual five seconds for the other program to let go.
+    quick = functools.partial(real_connect, timeout=0.1)
+    monkeypatch.setattr(connection.sqlcipher3, "connect", quick)
+    with pytest.raises(ProfileError, match="Nothing is lost"):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+    assert store.secrets.get(keys.pending_key_name(profile.id)) is not None  # still opens it
+    holding[0].execute("ROLLBACK")
+    holding[0].close()
+
+    _as_before(store, profile, old_code, old_key)
+
+
+def test_a_new_recovery_file_left_all_alone_is_removed(google_profile, store):
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    (profile.folder / "key.wrapped.new").write_text("{}", encoding="utf-8")
+    _as_before(store, profile, old_code, old_key)
+
+
+def test_a_new_recovery_file_that_does_not_read_back_changes_nothing(
+    google_profile, store, monkeypatch
+):
+    """The file is what makes the new code work. If what was written doesn't give the new key
+    back, the change stops before anything else is touched."""
+    from stealth.profiles import keys
+
+    profile, old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    real = keys.wrap_key
+
+    def damaged(db_key, code, path):
+        real(keys.new_db_key(), code, path)  # a disk that gives back something else
+
+    monkeypatch.setattr(keys, "wrap_key", damaged)
+    with pytest.raises(ProfileError, match="Nothing has changed"):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+    assert not (profile.folder / "key.wrapped.new").exists()
+    _as_before(store, profile, old_code, old_key)
+
+
+def _half_way(store, profile):
+    """As things stand in the middle of a change: the database under the new key, both spare
+    keys in the password store, the new recovery file waiting."""
+    from stealth.db.connection import open_db
+    from stealth.profiles import keys
+    from stealth.profiles import store as store_module
+
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    new_key = keys.new_db_key()
+    keys.wrap_key(new_key, keys.new_recovery_code(), profile.folder / "key.wrapped.new")
+    store.secrets.set(keys.previous_key_name(profile.id), old_key.hex())
+    store.secrets.set(keys.pending_key_name(profile.id), new_key.hex())
+    conn = open_db(profile.folder / "stealth.db", old_key)
+    store_module._rekey(conn, new_key)
+    conn.close()
+    return old_key, new_key
+
+
+def test_an_opening_that_began_just_before_a_change_never_takes_its_keys(
+    google_profile, store, monkeypatch
+):
+    """The app looked ("nothing half-way"), then a change of code began in another program,
+    then the app's key didn't fit. It used to take the waiting key for its own and delete it
+    from under the change that was still running."""
+    from stealth.profiles import keys
+
+    profile, _old_code = google_profile
+    profile.conn.close()
+    monkeypatch.setattr(store, "_undo_unfinished_rotation", lambda *a: None)  # looked earlier
+    _old_key, new_key = _half_way(store, profile)
+
+    with pytest.raises(ProfileError, match="recovery code right now"), store.open(profile.id):
+        pass
+    assert store.secrets.get(keys.pending_key_name(profile.id)) == new_key.hex()
+    assert store.secrets.get(keys.previous_key_name(profile.id)) is not None
+    monkeypatch.undo()
+    with store.open(profile.id) as reopened:  # the next look finds it and puts things right
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_an_opening_that_read_the_key_just_before_a_change_finished_still_opens(
+    google_profile, store, monkeypatch
+):
+    from stealth.profiles import keys
+
+    profile, _old_code = google_profile
+    profile.conn.close()
+    old_key = keys.load_db_key(store.secrets, profile.id)
+    store.rotate_recovery(profile.id)  # in another program, start to finish
+    real, asked = keys.load_db_key, []
+
+    def stale_once(secrets, profile_id):
+        asked.append(profile_id)
+        return old_key if len(asked) == 1 else real(secrets, profile_id)
+
+    monkeypatch.setattr(keys, "load_db_key", stale_once)
+    with store.open(profile.id) as reopened:
+        assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
+
+
+def test_the_lock_file_is_no_part_of_a_backup_and_never_stops_one(google_profile, store):
+    from stealth.profiles.store import _recovery_lock
+
+    profile, _code = google_profile
+    with _recovery_lock(profile.folder) as mine:  # held: on Windows the file can't be read
+        assert mine
+        packed = backup._zip_folder(profile.folder)
+    with zipfile.ZipFile(io.BytesIO(packed)) as archive:
+        assert "recovery.lock" not in archive.namelist()
+        assert "stealth.db" in archive.namelist()

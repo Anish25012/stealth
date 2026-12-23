@@ -36,6 +36,12 @@ def pending_key_name(profile_id: str) -> str:
     return f"db-key-pending:{profile_id}"
 
 
+def previous_key_name(profile_id: str) -> str:
+    """Where the old key waits until a new recovery code is fully in place, so a change that
+    stops half-way can be undone and the code the person holds keeps working."""
+    return f"db-key-previous:{profile_id}"
+
+
 def new_db_key() -> bytes:
     return os.urandom(KEY_BYTES)
 
@@ -59,7 +65,10 @@ def wrap_key(db_key: bytes, code: str, path: Path) -> None:
     salt, nonce = os.urandom(16), os.urandom(12)
     sealed = AESGCM(_derive(code, salt)).encrypt(nonce, db_key, None)
     body = {k: base64.b64encode(v).decode() for k, v in (("s", salt), ("n", nonce), ("c", sealed))}
-    path.write_text(json.dumps(body), encoding="utf-8")
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps(body))
+        handle.flush()
+        os.fsync(handle.fileno())  # on the disk, not just on its way there, before it's relied on
 
 
 def unwrap_key(code: str, path: Path) -> bytes:
