@@ -21,7 +21,7 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 
 from stealth import autopilot, followups
@@ -347,7 +347,7 @@ def _sent_on(profile: Profile, case: Case, message: EmailMessage) -> date:
     except (TypeError, ValueError):
         return today
     if stamp.tzinfo is None:
-        return today
+        stamp = stamp.replace(tzinfo=UTC)  # as a rebuild reads it
     day = clock.to_local_date(stamp, tz)
     earliest = case.last_request_on or today
     return day if earliest <= day <= today else today

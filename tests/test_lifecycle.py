@@ -223,6 +223,26 @@ def test_an_extension_claimed_after_the_deadline_is_not_taken_on_trust(world):
     assert case.deadline_on == date(2026, 2, 15)  # not moved
 
 
+def test_a_late_extension_goes_to_the_person_and_sends_nothing(world):
+    world.cycle()
+    go_to(date(2026, 2, 20))
+    text = "Due to the complexity of your request we need a further two months."
+    world.reply(text=text, day=date(2026, 2, 20))
+    letters = len(world.smtp.delivered)
+    report = world.cycle()
+    assert world.case().status is Status.NEEDS_YOU
+    assert report.complaints == [] and len(world.smtp.delivered) == letters
+
+
+def test_an_extension_sent_on_the_last_day_counts(world):
+    world.cycle()
+    text = "Due to the complexity of your request we need a further two months."
+    world.reply(text=text, day=date(2026, 2, 15))
+    go_to(date(2026, 2, 15))
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    assert world.case().status is Status.EXTENDED
+
+
 def test_an_extension_sent_in_time_counts_even_if_stealth_reads_it_late(world):
     world.cycle()
     text = "Due to the complexity of your request we need a further two months."
