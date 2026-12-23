@@ -170,6 +170,37 @@ def test_scrub_known_values_ignores_case():
         logging_scrub.clear_known_values()
 
 
+@pytest.mark.parametrize(
+    "line",
+    [
+        "couldn't open https://search.test/people?name=Jane+Doe&town=x",
+        "couldn't open https://search.test/people/jane%20doe/",
+        "couldn't open https://search.test/people/jane-doe/",
+        "couldn't open https://search.test/people/jane_doe.html",
+        "bad header: Jane  Doe",
+        "rejected jane.doe@mail.test for Jane Doe",  # the whole address goes, not half of it
+    ],
+)
+def test_scrub_catches_a_name_as_web_addresses_write_it(line):
+    logging_scrub.add_known_values(["Jane Doe"])
+    try:
+        cleaned = logging_scrub.scrub(line)
+        assert "jane" not in cleaned.lower() and "doe" not in cleaned.lower(), cleaned
+        assert "mail.test" not in cleaned, cleaned
+    finally:
+        logging_scrub.clear_known_values()
+
+
+def test_opening_a_profile_is_enough_for_its_details_to_be_scrubbed(store, profile, person):
+    """However the profile is opened (the app, the command line, a script), the person's
+    names, addresses and date of birth are kept out of the log from then on."""
+    logging_scrub.clear_known_values()
+    with store.open():
+        pass
+    for value in (*person.names, *person.addresses, person.display_name):
+        assert value not in logging_scrub.scrub(f"unexpected error near {value}!")
+
+
 def test_log_file_never_contains_personal_data(tmp_path: Path):
     path = logging_scrub.setup_logging(tmp_path)
     log = logging.getLogger("stealth.test")

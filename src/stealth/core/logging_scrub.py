@@ -19,6 +19,9 @@ EMAIL_RE = re.compile(r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}")
 PHONE_RE = re.compile(r"(?<![\w.:-])(?:\+\d{1,3}[ \-]?\d|0\d)[\d \-]{8,12}\d\b")
 UK_POSTCODE_RE = re.compile(r"\b[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}\b", re.IGNORECASE)
 
+# Between the words of a name or address: spaces, or what a web address puts there instead.
+_GAP = r"(?:\s|\+|%20|%2c|[-_.,])+"
+
 _known_values: set[str] = set()
 
 
@@ -33,11 +36,18 @@ def clear_known_values() -> None:
 
 def scrub(text: str) -> str:
     """Replace personal data in `text` with placeholders."""
-    for value in sorted(_known_values, key=len, reverse=True):
-        text = re.sub(re.escape(value), "[personal]", text, flags=re.IGNORECASE)
+    # Addresses first and whole: "jane.doe@..." mustn't lose only the part that is her name.
     text = EMAIL_RE.sub("[email]", text)
+    for value in sorted(_known_values, key=len, reverse=True):
+        text = re.sub(_shape(value), "[personal]", text, flags=re.IGNORECASE)
     text = UK_POSTCODE_RE.sub("[postcode]", text)
     return PHONE_RE.sub("[phone]", text)
+
+
+def _shape(value: str) -> str:
+    """ "Jane Doe" also as "jane+doe", "jane%20doe", "jane-doe" or "Jane  Doe"."""
+    words = [re.escape(word) for word in re.split(r"[\s,]+", value) if word]
+    return _GAP.join(words) if words else re.escape(value)
 
 
 class ScrubFilter(logging.Filter):

@@ -20,6 +20,7 @@ import sqlcipher3
 
 from stealth.core import clock, paths
 from stealth.core.errors import DatabaseKeyError, ProfileError
+from stealth.core.logging_scrub import add_known_values
 from stealth.core.secrets import SecretStore
 from stealth.db import events
 from stealth.db.connection import Connection, migrate, open_db
@@ -66,6 +67,17 @@ class Profile:
             dob_opt_in=bool(row["dob_opt_in"]),
         )
 
+    def keep_out_of_logs(self) -> None:
+        """Tell the log scrubber this person's names, addresses and date of birth, so nothing
+        that opens the profile (the app, the command line) can write them to the log."""
+        try:
+            person = self.person()
+        except ProfileError:
+            return  # no details yet: nothing to keep out
+        add_known_values(
+            [*person.names, *person.addresses, person.display_name, person.date_of_birth or ""]
+        )
+
     def save_person(self, person: Person) -> None:
         """Replace the stored personal details."""
         self.conn.execute("BEGIN")
@@ -96,6 +108,7 @@ class Profile:
         except Exception:
             self.conn.execute("ROLLBACK")
             raise
+        self.keep_out_of_logs()  # new details are kept out of the log from now on
 
     def record_consent(self, subject_name: str, given_by: str, method: str) -> None:
         self.conn.execute(
@@ -238,7 +251,9 @@ class ProfileStore:
         conn = self._unlock(pid, folder)
         try:
             migrate(conn)
-            yield Profile(id=pid, folder=folder, conn=conn, secrets=self.secrets)
+            profile = Profile(id=pid, folder=folder, conn=conn, secrets=self.secrets)
+            profile.keep_out_of_logs()
+            yield profile
         finally:
             conn.close()
 
