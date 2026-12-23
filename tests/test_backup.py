@@ -636,6 +636,7 @@ def test_the_lock_is_held_across_programs_and_let_go_when_one_is_killed(tmp_path
     The operating system decides, so a stale lock file left behind means nothing."""
     import subprocess
     import sys
+    import time
 
     from stealth.profiles.store import _recovery_lock
 
@@ -663,5 +664,13 @@ def test_the_lock_is_held_across_programs_and_let_go_when_one_is_killed(tmp_path
             if pipe is not None:
                 pipe.close()
     assert (tmp_path / "recovery.lock").exists()  # the file is still there
-    with _recovery_lock(tmp_path) as mine:
-        assert mine
+    # In a virtual environment on Windows, Python is started by a small launcher: killing that
+    # ends the real interpreter a moment later, and only then is the lock let go.
+    waited = 0.0
+    while True:
+        with _recovery_lock(tmp_path) as mine:
+            if mine or waited >= 20:
+                assert mine
+                break
+        time.sleep(0.1)
+        waited += 0.1
