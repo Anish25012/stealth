@@ -11,7 +11,11 @@ Windows: download Stealth-0.5.0-windows-setup.exe. See [Installing Stealth](http
 - **Deleting a person is all or nothing.** Either everything goes (the folder, the keys and every saved mailbox password) or nothing does and you are told why. The People page always opens, even when one person's information can't be read, and says what is still on the computer before you delete anything.
 - **Smoother to use.** The theme changes in one go, pages change without an empty window, and pages that follow work in progress update in place instead of reloading. Motion is short, and is switched off if your computer asks for reduced motion.
 - **Smaller fixes.** This month's report says "Deadline passed" when every other page does. Reading a company's website keeps to public sites and checks every redirect. Your details stay out of the log however a profile is opened. From the command line, `stealth recover` no longer replaces a key that works with one that doesn't.
+- **Antivirus, said plainly.** When antivirus blocks an update check, an update or a company's website, Stealth says so instead of "check your internet connection", and says "Norton, or BT Cyber Threat Protect", because BT's is Norton under another name. Certificates are checked exactly as before.
+- **One copy only, and no installing as administrator.** Opening Stealth several times while it was slow to appear could start several copies, which an update or uninstall couldn't then close. Only one copy now runs. The installer stops with an explanation if it is opened with "Run as administrator", which used to leave an install that couldn't be removed normally.
 - **Updating.** If you have 0.3.5 or later on Windows, Stealth offers this version by itself: choose **Install now** when it asks. Your cases, letters and replies are kept.
+
+**Double-click to install. Don't run it as administrator.** If it says access is denied, wait a minute and try again, as your antivirus may still be checking it.
 
 **Windows may show a "Windows protected your PC" warning,** because the installer isn't code-signed yet. To continue, choose **More info**, then **Run anyway**.
 

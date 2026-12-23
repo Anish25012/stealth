@@ -115,6 +115,38 @@ def test_the_release_notes_and_package_are_for_this_version():
     assert "macOS" not in notes.splitlines()[0]  # the release job adds that line with a build
 
 
+ADVICE = (
+    "Double-click to install. Don't run it as administrator. If it says access is denied, wait "
+    "a minute and try again, as your antivirus may still be checking it."
+)
+
+
+@pytest.mark.parametrize(
+    "page", ["site/index.html", "README.md", "docs/installing.md", "packaging/release-notes.md"]
+)
+def test_every_place_people_download_from_says_how_to_install(page):
+    text = (ROOT / page).read_text(encoding="utf-8")
+    plain = " ".join(re.sub(r"<[^>]+>|\*\*", "", text).split())
+    assert ADVICE in plain
+
+
+def test_the_installer_refuses_to_be_run_as_administrator_and_the_build_checks_it():
+    """Installed that way, Stealth can't be removed without an administrator afterwards."""
+    script = (ROOT / "packaging/installer.iss").read_text(encoding="utf-8")
+    assert "PrivilegesRequired=lowest" in script
+    guard = script[script.index("function InitializeSetup") :]
+    guard = guard[: guard.index("\nend;")]
+    assert "Result := (Kind <> ELEVATION_FULL)" in guard and "ELEVATION_FULL = 2;" in script
+    assert "if not Result then" in guard and "SuppressibleMsgBox" in guard
+    package = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]["package"]
+    run = next(s["run"] for s in package["steps"] if "smoke test, uninstall" in s.get("name", ""))
+    refusal = run.index("/PRETENDRUNASADMIN=1")
+    assert refusal < run.index("installer exited")  # before anything is installed
+    assert "/PRETENDRUNASADMIN=1" in script
+    for check in ("didn't refuse to install", "refused, but installed anyway"):
+        assert refusal < run.index(check)
+
+
 def test_macos_is_optional_and_the_required_jobs_never_run_on_it():
     jobs = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]
     assert jobs["test"]["strategy"]["matrix"]["os"] == ["ubuntu-latest", "windows-latest"]

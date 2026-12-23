@@ -113,9 +113,18 @@ jobs:
         shell: pwsh
         run: |
           $setup = Get-Content dist/artifact.txt
-          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
           $app = "$env:LOCALAPPDATA\Programs\Stealth\Stealth.exe"
+          # Opened with "Run as administrator" the installer must stop and install nothing.
+          # This machine can't be in that state, so the installer is told to act as if it were.
+          $log = "$env:RUNNER_TEMP\refused.log"
+          $r = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/PRETENDRUNASADMIN=1',"/LOG=$log" -Wait -PassThru
+          if ($r.ExitCode -eq 0) { throw "the installer didn't refuse to install as administrator" }
+          if (Test-Path $app) { throw "the installer refused, but installed anyway" }
+          if (-not (Select-String -Path $log -Pattern 'Refusing to install as administrator' -Quiet)) { throw "no refusal in the installer's log" }
+          $log = "$env:RUNNER_TEMP\install.log"
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART',"/LOG=$log" -Wait -PassThru
+          Select-String -Path $log -Pattern 'Elevation type of this process' | ForEach-Object { $_.Line }
+          if ($p.ExitCode -ne 0) { throw "installer exited $($p.ExitCode)" }
           if (-not (Test-Path $app)) { throw "not installed at $app" }
           $menu = "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Stealth\Stealth.lnk"
           if (-not (Test-Path $menu)) { throw "no Start menu shortcut" }

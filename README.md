@@ -18,6 +18,9 @@ Download `Stealth-<version>-windows-setup.exe` from the
 it's from an unknown publisher, because the app isn't code-signed: choose **More info**, then
 **Run anyway**.
 
+Double-click to install. Don't run it as administrator. If it says access is denied, wait a
+minute and try again, as your antivirus may still be checking it.
+
 - [Getting started](docs/getting-started.md): setting it up for yourself or a family member,
   step by step, no technical knowledge needed.
 - [Installing Stealth](docs/installing.md): the SmartScreen warning, checking the download is
