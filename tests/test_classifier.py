@@ -829,3 +829,26 @@ STILL_A_REFUSAL_OR_ID_REQUEST = {
 def test_a_real_refusal_or_id_request_is_still_read_confidently(kind, text):
     reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
     assert reading.kind == kind and reading.confident, reading
+
+
+def test_saying_it_is_not_a_processor_is_not_a_sure_processor_reply():
+    """A sure "another company controls your data" has Autopilot write to the company named
+    and close this case as holding nothing."""
+    reading = c.classify(
+        "Re",
+        "We are not acting as a data processor here. We refuse your request. Our client list "
+        "is confidential; complaints to complaints@retail.example.",
+    )
+    assert not (reading.kind == c.PROCESSOR and reading.confident), reading
+
+
+def test_only_an_address_given_for_the_controller_is_kept_as_one():
+    reading = c.classify(
+        "Re",
+        "We act as a data processor on behalf of our clients. Please contact the controller, "
+        "Retail Ltd, at privacy@retail.example.\n\nSent through HelpDesk: questions to "
+        "privacy@helpdesk.example.",
+    )
+    assert reading.kind == c.PROCESSOR and reading.confident
+    assert reading.controllers == ("privacy@retail.example",)
+    assert set(reading.addresses) == {"privacy@retail.example", "privacy@helpdesk.example"}

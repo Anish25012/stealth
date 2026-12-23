@@ -163,6 +163,7 @@ NO_ID_WANTED = re.compile(
     r"identity\s+(has been|was|is)\s+(now\s+)?(verified|confirmed)|"
     r"(have|has)\s+(now\s+)?(successfully\s+)?verified your identity)\b"
 )
+NOT_PROCESSOR = re.compile(r"\b(not|n't|never)\s+(\w+\s+){0,2}?an?\s+(data\s+)?processor\b")
 SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
 MARKETING_LIST = re.compile(
     r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
@@ -589,6 +590,14 @@ PHONE_FORMAT = re.compile(
 )
 
 
+# A sentence that says who controls the data, as a processor's reply does.
+CONTROLLER = re.compile(
+    r"\b(controllers?|clients?|customers?|app developers?|publishers?|"
+    r"(company|organisation|organization|business)\s+(that|which|who)\s+"
+    r"(collected|holds?|controls?|decides?|is responsible))\b"
+)
+
+
 @dataclass(frozen=True)
 class Classification:
     kind: str
@@ -599,6 +608,9 @@ class Classification:
     documents: bool = False  # it asks for ID documents (passport, licence, bill...)
     phone_format: bool = False  # it asks for your phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words (not the quoted letter)
+    # Of those, the ones given in a sentence about who controls the data. An address anywhere
+    # else (a help-desk service's small print, a complaints line) isn't the controller's.
+    controllers: tuple[str, ...] = ()
 
     expects_link: bool = False
 
@@ -765,6 +777,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         said = [s for s in sentences if _settles(kind, s)]
         if all(ECHO.search(s) for s in said):
             confident = False
+    if kind == PROCESSOR and NOT_PROCESSOR.search(text):
+        confident = False  # "we are not acting as a processor here"
     if kind == REFUSED and NOT_REFUSED.search(text):
         confident = False
     if kind == ID_REQUESTED and NO_ID_WANTED.search(text):
@@ -779,6 +793,14 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
     documents = DOCUMENTS.search(text) is not None
     phone_format = PHONE_FORMAT.search(text) is not None
     addresses = tuple(dict.fromkeys(a.lower() for a in EMAIL_RE.findall(words)))
+    controllers = tuple(
+        dict.fromkeys(
+            address.lower()
+            for sentence in sentences
+            if CONTROLLER.search(sentence)
+            for address in EMAIL_RE.findall(sentence)
+        )
+    )
     return Classification(
         kind,
         confident,
@@ -788,6 +810,7 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         documents,
         phone_format,
         addresses,
+        controllers,
         expects_link=kind == ACKNOWLEDGED and bool(EXPECTED.search(flat)),
     )
 

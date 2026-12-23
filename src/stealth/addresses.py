@@ -241,8 +241,12 @@ def named_controller(profile: Profile, case: Case, brokers: dict[str, Broker]) -
     reading = responses.latest_reading(profile, case)
     if reading is None or not reading.proven or reading.kind != classifier.PROCESSOR:
         return None
+    if not reading.confident:
+        return None  # a mixed or doubtful reply is the person's to read, like any other
     own = _own_domains(profile, case, brokers)
-    named = {registrable(a.rsplit("@", 1)[-1]) for a in reading.addresses if "@" in a} - own
+    # Only an address given where the reply says who the controller is: one in the small print
+    # (a help-desk service, a complaints line) belongs to somebody else.
+    named = {registrable(a.rsplit("@", 1)[-1]) for a in reading.controllers if "@" in a} - own
     return named.pop() if len(named) == 1 else None
 
 

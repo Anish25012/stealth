@@ -294,6 +294,57 @@ def test_a_controller_that_fails_a_check_waits_for_you(profile):
         assert answer(world, "Thanks").addresses.held == []  # not retried every day
 
 
+FOOTER = (
+    "We act as a data processor. Please contact the relevant controller.\n\n"
+    "This message was sent through HelpDesk. Questions about this service? Write to "
+    "privacy@helpdesk.example."
+)
+
+
+def test_an_address_in_the_small_print_is_not_the_controller(profile):
+    """A processor's reply that names no controller, sent through a help-desk service whose
+    address is in the footer. That service isn't who controls the data: nothing goes to it,
+    and the case isn't settled on the strength of it."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        site = Site(privacy_page("privacy@helpdesk.example", domain="helpdesk.example"))
+        world = make_world(profile, smtp, imap, site=site)
+        report = answer(world, FOOTER)
+        assert report.addresses.redirected == []
+        assert world.bodies_to("privacy@helpdesk.example") == []
+        assert world.case().status is Status.REPLIED  # yours to read
+        assert site.asked == []  # and Stealth didn't go looking
+
+
+def test_a_controller_named_among_other_addresses_is_still_found(profile):
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        site = Site(privacy_page("privacy@retail.example", domain="retail.example"))
+        world = make_world(profile, smtp, imap, site=site)
+        report = answer(
+            world,
+            NAMED + "\n\nThis message was sent through HelpDesk. Questions about this "
+            "service? Write to privacy@helpdesk.example.",
+        )
+        assert report.addresses.redirected
+        assert world.bodies_to("privacy@helpdesk.example") == []
+        assert world.bodies_to("privacy@retail.example")
+
+
+def test_a_doubtful_processor_reply_is_left_to_you(profile):
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        site = Site(privacy_page("privacy@retail.example", domain="retail.example"))
+        world = make_world(profile, smtp, imap, site=site)
+        report = answer(
+            world,
+            "We are a data processor, but we have deleted your data anyway. Our client is "
+            "Retail Ltd (privacy@retail.example).",
+        )
+        assert report.addresses.redirected == [] and site.asked == []
+        assert world.bodies_to("privacy@retail.example") == []
+
+
 def test_a_processor_that_names_nobody_is_left_to_you(world):
     report = answer(world, "We act as a data processor. Please contact the relevant controller.")
     assert report.addresses.redirected == [] and world.case().status is Status.REPLIED

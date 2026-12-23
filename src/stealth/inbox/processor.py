@@ -403,6 +403,7 @@ def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
         "documents": reading.documents,
         "phone_format": reading.phone_format,
         "addresses": list(reading.addresses),
+        "controllers": list(reading.controllers),
         "proven": proven,
         "expects_link": reading.expects_link,
     }
