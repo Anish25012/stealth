@@ -8,6 +8,7 @@ opaque ids, so nothing personal is readable without a key.
 from __future__ import annotations
 
 import json
+import logging
 import shutil
 import sys
 import uuid
@@ -164,6 +165,9 @@ class Profile:
         return f"mail-password:{self.id}"
 
 
+log = logging.getLogger("stealth.profiles")
+
+
 def _rekey(conn: Connection, key: bytes) -> None:
     """Re-encrypt the whole database under `key`."""
     # SQLCipher re-encrypts every page. Leave WAL mode first, so no page stays in the
@@ -191,7 +195,17 @@ def _opens(database: Path, key: bytes) -> bool:
     return True
 
 
+def _reads_back(path: Path, code: str, key: bytes) -> bool:
+    """Whether the recovery file at `path` really gives `key` back for `code`."""
+    try:
+        return keys.unwrap_key(code, path) == key
+    except (StealthError, OSError, ValueError, KeyError):
+        return False
+
+
+RECOVERY_LOCK = "recovery.lock"
 CHANGING = "Stealth is changing this profile's recovery code right now."
+WAIT = "Wait for it to finish, then try again."
 DIDNT_TAKE = "Make sure the disk isn't full and that nothing else, such as antivirus or a backup "
 DIDNT_TAKE += "program, is holding Stealth's files. Then try again."
 
@@ -205,7 +219,7 @@ def _recovery_lock(folder: Path) -> Iterator[bool]:
     that is still running in another process (the command line, while the app is open) is
     never mistaken for one that crashed.
     """
-    with open(folder / "recovery.lock", "a+b") as handle:
+    with open(folder / RECOVERY_LOCK, "a+b") as handle:
         try:
             if sys.platform == "win32":
                 import msvcrt
@@ -295,15 +309,25 @@ class ProfileStore:
         """Open the database with the keychain's key, first undoing a change of recovery code
         that stopped half-way."""
         self._undo_unfinished_rotation(profile_id, folder)
+        database = folder / "stealth.db"
+        key = keys.load_db_key(self.secrets, profile_id)
         try:
-            return open_db(folder / "stealth.db", keys.load_db_key(self.secrets, profile_id))
+            return open_db(database, key)
         except DatabaseKeyError:
+            # A change of recovery code may have begun in another program since the look above.
+            if self.secrets.get(keys.previous_key_name(profile_id)) is not None:
+                # It is running, or has just stopped: its keys are its own. The next opening
+                # waits its turn and undoes it if need be.
+                raise ProfileError(CHANGING, hint=WAIT) from None
+            current = keys.load_db_key(self.secrets, profile_id)
+            if current != key:
+                return open_db(database, current)  # it finished in between: this is the key now
             pending = self.secrets.get(keys.pending_key_name(profile_id))
             if pending is None:
                 raise
             # Left by an earlier version, which kept no way back: the database took the new key
             # when Stealth stopped. Finish the switch, so the data at least opens here.
-            conn = open_db(folder / "stealth.db", bytes.fromhex(pending))
+            conn = open_db(database, bytes.fromhex(pending))
             keys.save_db_key(self.secrets, profile_id, bytes.fromhex(pending))
             self.secrets.delete(keys.pending_key_name(profile_id))
             return conn
@@ -316,8 +340,21 @@ class ProfileStore:
             return  # the usual case: nothing was left half-way
         with _recovery_lock(folder) as mine:
             if not mine:
-                raise ProfileError(CHANGING, hint="Wait for it to finish, then try again.")
+                raise ProfileError(CHANGING, hint=WAIT)
             self._undo(profile_id, folder)
+
+    def _tidy(self, profile_id: str) -> None:
+        """Throw away the spare keys of a change of code that is over, one way or the other.
+
+        Only tidying: if the password store won't delete just now, the data must still open and
+        a new code must still reach the person, so nothing here ever raises. A key left behind
+        is found and removed the next time the profile is opened."""
+        for name in (keys.pending_key_name(profile_id), keys.previous_key_name(profile_id)):
+            try:  # in this order: a lone "pending" key would look like an old version's
+                self.secrets.delete(name)
+            except Exception:
+                log.warning("Couldn't tidy a spare key away yet; it will be tried again")
+                return
 
     def _undo(self, profile_id: str, folder: Path) -> None:
         """The undo itself. The caller holds the lock.
@@ -333,10 +370,7 @@ class ProfileStore:
         pending = self.secrets.get(keys.pending_key_name(profile_id))
         if not waiting.exists():
             if previous is not None:
-                # The swap happened: the new code is the one. Only tidying was left.
-                if pending is not None:
-                    self.secrets.delete(keys.pending_key_name(profile_id))
-                self.secrets.delete(keys.previous_key_name(profile_id))
+                self._tidy(profile_id)  # the swap happened: the new code is the one
             return
         if previous is None:
             if pending is None:
@@ -372,9 +406,7 @@ class ProfileStore:
             )
         keys.save_db_key(self.secrets, profile_id, old_key)
         waiting.unlink()
-        if pending is not None:
-            self.secrets.delete(keys.pending_key_name(profile_id))
-        self.secrets.delete(keys.previous_key_name(profile_id))
+        self._tidy(profile_id)
 
     def rotate_recovery(self, profile_id: str) -> str:
         """A new recovery code, and a new database key under it. Returns the code, shown once.
@@ -392,7 +424,7 @@ class ProfileStore:
         folder = self.root / profile_id
         with _recovery_lock(folder) as mine:
             if not mine:
-                raise ProfileError(CHANGING, hint="Wait for it to finish, then try again.")
+                raise ProfileError(CHANGING, hint=WAIT)
             return self._rotate(profile_id, folder)
 
     def _rotate(self, profile_id: str, folder: Path) -> str:
@@ -403,14 +435,22 @@ class ProfileStore:
         pending = folder / "key.wrapped.new"
         database = folder / "stealth.db"
 
+        nothing_changed = ProfileError(
+            "Stealth couldn't change the recovery code. Nothing has changed: your current "
+            "code still works.",
+            hint=DIDNT_TAKE,
+        )
+
         def forget() -> None:  # nothing has changed yet: leave no trace of the try
-            self.secrets.delete(keys.pending_key_name(profile_id))
-            self.secrets.delete(keys.previous_key_name(profile_id))
-            pending.unlink()
+            self._tidy(profile_id)
+            pending.unlink(missing_ok=True)
 
         conn = open_db(database, old_key)
         try:
             keys.wrap_key(new_key, code, pending)
+            if not _reads_back(pending, code, new_key):
+                forget()  # the file is what makes the new code work: it has to be right
+                raise nothing_changed
             self.secrets.set(keys.previous_key_name(profile_id), old_key.hex())
             self.secrets.set(keys.pending_key_name(profile_id), new_key.hex())
             try:
@@ -422,23 +462,19 @@ class ProfileStore:
             conn.close()
         if not _opens(database, new_key):
             if not _opens(database, old_key):
-                raise DatabaseKeyError(  # neither: every key stays where it is
-                    "Stealth couldn't unlock this profile's data.",
-                    hint="If you moved to a new computer, restore it with your recovery code.",
+                # Neither seems to open it, so something is holding the database and this
+                # check proves nothing. Every key stays where it is: the next time the profile
+                # is opened, it goes back under the old key if it ever left it.
+                raise ProfileError(
+                    "Stealth couldn't finish changing the recovery code. Nothing is lost: "
+                    "your current code still works.",
+                    hint=DIDNT_TAKE,
                 )
             forget()
-            raise ProfileError(
-                "Stealth couldn't change the recovery code. Nothing has changed: your current "
-                "code still works.",
-                hint=DIDNT_TAKE,
-            )
+            raise nothing_changed
         keys.save_db_key(self.secrets, profile_id, new_key)
         pending.replace(folder / "key.wrapped")  # from here on, the new code is the one
-        try:
-            self.secrets.delete(keys.pending_key_name(profile_id))
-            self.secrets.delete(keys.previous_key_name(profile_id))
-        except StealthError:
-            pass  # only tidying, done the next time the profile is opened. The code must be given.
+        self._tidy(profile_id)  # whatever happens to it, the code must be given
         return code
 
     def adopt(self, profile_id: str, db_key: bytes) -> None:

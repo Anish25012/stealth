@@ -19,18 +19,23 @@ class SecretStore(Protocol):
 
 
 class KeyringStore:
-    """The OS keychain: Credential Manager, macOS Keychain, or Secret Service."""
+    """The OS keychain: Credential Manager, macOS Keychain, or Secret Service.
+
+    Every failure becomes a `StealthError`, whatever its kind. The Windows store raises its own
+    error, which isn't one of keyring's: caught by name, it would slip past every safeguard
+    written for "the password store isn't answering".
+    """
 
     def get(self, name: str) -> str | None:
         try:
             return keyring.get_password(SERVICE, name)
-        except keyring.errors.KeyringError as exc:
+        except Exception as exc:
             raise _unavailable() from exc
 
     def set(self, name: str, value: str) -> None:
         try:
             keyring.set_password(SERVICE, name, value)
-        except keyring.errors.KeyringError as exc:
+        except Exception as exc:
             raise _unavailable() from exc
 
     def delete(self, name: str) -> None:
@@ -38,7 +43,7 @@ class KeyringStore:
             keyring.delete_password(SERVICE, name)
         except keyring.errors.PasswordDeleteError:
             pass  # already gone, which is what the caller wanted
-        except keyring.errors.KeyringError as exc:
+        except Exception as exc:
             raise _unavailable() from exc
 
 
