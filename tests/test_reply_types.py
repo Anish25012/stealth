@@ -1498,6 +1498,15 @@ WHAT_THEY_HAVE = [
     "You are not on any other list.",
     "I can't see anything else under your name.",
     "We are not aware of anything else.",
+    # Beside the everyday wordings further down that must still be chased.
+    "Everything else has gone.",
+    "There is nothing to delete.",
+    "There are no more records.",
+    "We only have your email address.",
+    "You are not a customer of ours.",
+    "We have no other information.",
+    "We have not found you elsewhere.",
+    "We deleted the account that was connected to you.",
     "We don't hold any other details.",
 ]
 # The same words where they say nothing about what is held. These replies are still chased.
@@ -1572,6 +1581,30 @@ EVERYDAY = [
     "We hope to see you again soon.",
     "You can resubscribe at any time.",
     "Sorry to see you go.",
+    # What has happened to the request, what is left to send, and who decides: none of it is
+    # about what the company holds.
+    "Your request has gone through.",
+    "One email has gone out already, please ignore it.",
+    "If something has gone wrong, please let us know.",
+    "Check your junk folder in case it has gone there.",
+    "There are no more emails scheduled.",
+    "We have no further emails planned.",
+    "We still have some emails in the queue, so you may get one more.",
+    "There is nothing wrong with your request.",
+    "There is nothing to pay.",
+    "We only have a small team, so replies may be slow.",
+    "Our team is still here to help.",
+    "We are still here if you need us.",
+    "The choice is yours.",
+    "If you subscribed elsewhere, please unsubscribe there too.",
+    "This link is still active for 7 days.",
+    "We have nothing further to discuss.",
+    "We have no other way to contact you.",
+    "The rest is up to you.",
+    "It's all about you.",
+    "We would like to stay connected with you.",
+    "If you are not a customer, please ignore this email.",
+    "The only thing we ask is that you wait 48 hours.",
 ]
 
 

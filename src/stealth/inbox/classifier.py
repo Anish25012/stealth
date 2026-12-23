@@ -213,13 +213,20 @@ ABOUT_THE_DATA = re.compile(
 _TO_DO = (
     r"(?!\s+(else\s+|more\s+|further\s+|left\s+)?(for\s+you\s+)?("
     r"(that\s+)?(you|we)\s+(need|have\s+to|must|should|can|could)\b|"
-    r"to\s+(do|add|say|report|worry|be\s+done)\b|needs?\s+(to\s+be|doing)\b|"
+    r"to\s+(do|add|say|report|worry|be\s+done|pay|discuss)\b|wrong\b|"
+    r"needs?\s+(to\s+be|doing)\b|"
     r"((is|was|will\s+be)\s+)?(needed|required|necessary)\b))"
+)
+# Emails still to go out: "no more emails scheduled", "some emails in the queue".
+_TO_SEND = (
+    r"(some\s+|a\s+few\s+|a\s+couple\s+of\s+|more\s+)?(e-?mails?|messages?|mailings?)\s+"
+    r"(are\s+)?(scheduled|planned|queued|in\s+the\s+queue|to\s+send|going\s+out|lined\s+up|due)\b"
 )
 # "No further questions", as in "if we have any further questions we will be in touch".
 _QUESTIONS = (
     r"(?!\s+(questions?|queries|concerns?|enquir\w+|inquir\w+|issues?|problems?|comments?|"
-    r"doubts?|trouble|difficult\w+|action|steps?|news|updates?\s+(for|to)\b))"
+    r"doubts?|trouble|difficult\w+|action|steps?|news|updates?\s+(for|to)\b|"
+    r"ways?\b|means\b|" + _TO_SEND + r"))"
 )
 _HAVE = r"(have|had|hold|held|got|keep|kept|store[sd]?)"
 WHAT_THEY_HAVE = re.compile(
@@ -227,11 +234,12 @@ WHAT_THEY_HAVE = re.compile(
     rf"\b(we|i)('ve|'d)?(\s+[\w']+){{0,3}}?\s+{_HAVE}\s+("
     rf"(nothing|anything){_TO_DO}|(no|any)\s+(other|more|further){_QUESTIONS}|none)\b|"
     # "We still have your orders", "we never had more than that", "we only ever held one".
-    r"\b(we|i)\s+(do\s+)?still\s+(have|hold|keep|store)\b|"
+    rf"\b(we|i)\s+(do\s+)?still\s+(have|hold|keep|store)\b(?!\s+{_TO_SEND})|"
     r"\b(we|i)('ve)?\s+(have\s+)?never\s+(had|held|kept|stored)\b|"
-    r"\b(we|i)('ve)?\s+(have\s+|had\s+)?only\s+(ever\s+)?(had|have|held|hold|got|kept|stored)\b|"
+    r"\b(we|i)('ve)?\s+(have\s+|had\s+)?only\s+(ever\s+)?(had|have|held|hold|got|kept|stored)\b"
+    r"(?!\s+(a\s+)?(small|little|tiny|limited)\b)|"
     # "There is nothing left", "there isn't anything else", "nothing else is stored".
-    rf"\bthere('s|\s+(is|are|was|were))\s+(nothing|no\s+more)\b{_TO_DO}|"
+    rf"\bthere('s|\s+(is|are|was|were))\s+(nothing|no\s+more)\b{_TO_DO}(?!\s+{_TO_SEND})|"
     rf"\bthere('s\s+not|\s+(is|are|was|were)(\s+not|n't))\s+anything\b{_TO_DO}|"
     r"\bnothing\s+(else\s+|more\s+|further\s+)?(is|are|was|were)\s+"
     r"(stored|held|kept|left|here|recorded|remaining|on\s+file)\b|"
@@ -240,23 +248,29 @@ WHAT_THEY_HAVE = re.compile(
     # "That is all we had", "everything we hold", "the only thing we had", "only on that list".
     rf"\b(all|everything)\s+(that\s+)?(we|i)('ve)?\s+(ever\s+)?{_HAVE}\b(?!\s+(to|done|been)\b)|"
     r"\bthe\s+only\s+(place|thing|record|list|item|entry|detail|trace)\s+(that\s+|where\s+)?"
-    r"(we|i)\b|"
+    r"(we|i)\b(?!\s+(ask|need|require|request|want|can|would|will)\b)|"
     r"\byou\s+(were|are|have\s+been|had\s+been)\s+only\s+(ever\s+)?(on|in)\b|"
     r"\bthat('s|\s+is)\s+it\s+from\s+(our|my)\s+(side|end)\b|"
     # "The rest is gone", "nowhere else", "no trace of you", "never been a customer".
-    r"\bthe\s+rest\s+(is|are|has|have|was|were|will|stays?|remains?)\b|"
-    r"\b(is|are|has|have|all)\s+(all\s+|now\s+|also\s+)?gone\b(?!\s+to\b)|"
-    r"\b(anywhere|nowhere)\s+else\b|\bnowhere\b|\belsewhere\b|\bno\s+trace\b|"
+    r"\bthe\s+rest\s+(is|are|has|have|was|were|will|stays?|remains?)\b(?!\s+up\s+to\b)|"
+    r"\b(is|are|has|have|all)\s+(all\s+|now\s+|also\s+)?gone\b"
+    r"(?!\s+(to|through|out|wrong|there|ahead|live)\b)|"
+    r"\b(anywhere|nowhere)\s+else\b|\bnowhere\b|\bno\s+trace\b|"
+    r"(?<!subscribed )(?<!signed up )(?<!registered )(?<!look )(?<!see )\belsewhere\b|"
     r"\bnever\s+been\s+(a|an|one\s+of\s+our)\s+(customers?|clients?|members?|users?|subscribers?)\b|"
+    r"(?<!\bif you are )(?<!\bif you're )"
     r"\bnot\s+(a|an|one\s+of\s+our)\s+(customers?|clients?|members?|users?)\b|"
     # "Stays with us", "is still here", "is still active".
     r"\b(stays?|remains?)\s+(with\s+us|on\s+(our|file)|in\s+our|stored|held)\b|"
-    r"\b(is|are)\s+still\s+(here|there|with\s+us|on\s+(our|file)|held|stored|active|open)\b|"
+    r"(?<!\blink )(?<!\blinks )\b(is|are)\s+still\s+"
+    r"(here|there|with\s+us|on\s+(our|file)|held|stored|active|open)\b"
+    r"(?!\s+(to|if|for|should|when|whenever)\b)|"
     # "Anything about you", "what we have on you", "linked to you", "that is yours".
-    r"\b(anything|nothing|everything|else|all|things?|what|whatever)\s+"
+    r"(?<!\bit's )(?<!\bit is )\b(anything|nothing|everything|else|all|things?|what|whatever)\s+"
     r"(about|on|regarding|concerning)\s+you\b|"
-    r"\b(relating|related|belonging|linked|connected|associated|attached)\s+(to|with)\s+you\b|"
-    r"\b(of|is|are|was|were)\s+yours\b"
+    r"\b(relating|related|belonging|linked|connected|associated|attached)\s+to\s+you\b|"
+    r"\b(linked|associated)\s+with\s+you\b|"
+    r"(?<!\bchoice )(?<!\bdecision )(?<!\bcall )\b(of|is|are|was|were)\s+yours\b"
 )
 # Where data is kept. Looked for in the list wording too: "removed you from our database and
 # mailing list" is more than a mailing list.
