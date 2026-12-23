@@ -8,6 +8,7 @@ from datetime import timedelta
 import pytest
 
 from stealth import addresses, autopilot, cycle
+from stealth.cases import engine
 from stealth.cases.state import Status, all_cases, find_case, transition
 from stealth.custom import store as custom
 from stealth.custom.blocklist import FixedBlocklist
@@ -481,11 +482,24 @@ def test_an_old_refusal_that_now_reads_as_unclear_goes_back_to_a_reply_to_read(p
         assert world.case().status is Status.REPLIED  # so Autopilot sends no complaint
 
 
-def test_reread_brings_back_an_acknowledgement_that_hid_something(world):
+def filed_by_an_older_version(world, monkeypatch, text):
+    """The reply arrives while Stealth still reads it as a plain acknowledgement, and is filed:
+    no change of status, nothing shown. That is what an older version left behind."""
+    real = classifier.classify
+
+    def older(*args, **kwargs):
+        return replace(real(*args, **kwargs), kind=classifier.ACKNOWLEDGED, confident=True)
+
+    monkeypatch.setattr(classifier, "classify", older)
+    answer(world, text)
+    monkeypatch.setattr(classifier, "classify", real)
+    assert world.case().status is Status.SENT
+
+
+def test_reread_brings_back_an_acknowledgement_that_hid_something(world, monkeypatch):
     """An older Stealth filed it as "just confirming they got it" and showed nothing. Reading
     it again is the only way the person ever sees it."""
-    answer(world, PORTAL_ONLY)
-    as_if_read_by_an_older_version(world, classifier.ACKNOWLEDGED, Status.SENT)
+    filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
     deadline = world.case().deadline_on
 
     preview = reread.reread(world.profile)
@@ -523,16 +537,36 @@ def test_reread_leaves_alone_what_the_person_filed_themselves(world):
     assert world.case().status is Status.SENT
 
 
-def test_reread_leaves_alone_a_reply_stealth_has_written_after(world):
+def test_reread_leaves_alone_a_reply_stealth_has_written_after(world, monkeypatch):
     """Filed by an older Stealth, and a complaint has gone since: that complaint is the latest
     word, and the case's dates belong to it."""
-    answer(world, PORTAL_ONLY)
-    as_if_read_by_an_older_version(world, classifier.ACKNOWLEDGED, Status.SENT)
+    filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
     go_to(START + timedelta(days=45))
     assert world.cycle().complaints == ["acme Ltd"]
     assert world.case().status is Status.COMPLAINT_SENT
     assert reread.reread(world.profile, live=True).changes == []
     assert world.case().status is Status.COMPLAINT_SENT
+
+
+def test_reread_goes_by_what_happened_since_not_by_row_numbers(world, monkeypatch):
+    """After a rebuild from Gmail every letter is stored before every reply, so a reply's row
+    number is higher than that of a complaint sent long after it."""
+    filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == ["acme Ltd"]
+    world.profile.conn.execute("UPDATE message SET id = id + 1000 WHERE direction = 'in'")
+    assert reread.reread(world.profile, live=True).changes == []
+    assert world.case().status is Status.COMPLAINT_SENT
+
+
+def test_reread_leaves_alone_a_case_the_person_has_moved_since(world, monkeypatch):
+    """Stealth filed the acknowledgement; later the person recorded an answer themselves (after
+    a phone call, say). Their answer is the latest word, not the old email."""
+    filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
+    engine.confirm(world.profile, "acme", "extended")
+    assert world.case().status is Status.EXTENDED
+    assert reread.reread(world.profile, live=True).changes == []
+    assert world.case().status is Status.EXTENDED
 
 
 def test_reread_never_sends_anything(world):

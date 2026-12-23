@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 
 from stealth.cases.engine import OUTCOMES, apply_outcome
 from stealth.cases.state import Case, Status, all_cases, transition
+from stealth.db import events
 from stealth.inbox import classifier
 from stealth.inbox.processor import (
     ACTS_ON,
@@ -60,7 +61,8 @@ class Report:
 
 def _latest(profile: Profile, case: Case) -> tuple[int, bytes, dict[str, object]] | None:
     row = profile.conn.execute(
-        "SELECT id, path, classification FROM message WHERE case_id = ? AND direction = 'in' "
+        "SELECT id, path, classification, occurred_at FROM message "
+        "WHERE case_id = ? AND direction = 'in' "
         "AND kind = 'reply' ORDER BY occurred_at DESC, id DESC LIMIT 1",
         (case.id,),
     ).fetchone()
@@ -77,14 +79,26 @@ def _filed_by_stealth(
     profile: Profile, case: Case, message_id: int, stored: dict[str, object]
 ) -> bool:
     """The latest reply was filed as nothing to do by Stealth's own reading (not by the person
-    saying so), and Stealth has written nothing to the company since."""
+    saying so), and nothing has happened to the case since: no letter, and no change of status
+    by Stealth or by the person. Any doubt means it's left alone."""
     if stored.get("kind") not in NOTHING_TO_DO or not stored.get("confident"):
         return False
+    # By time as well as by row number: after a rebuild from Gmail every letter is stored
+    # before every reply, so a complaint sent after this reply has a lower number than it.
     later = profile.conn.execute(
-        "SELECT 1 FROM message WHERE case_id = ? AND direction = 'out' AND id > ? LIMIT 1",
-        (case.id, message_id),
+        "SELECT 1 FROM message WHERE case_id = ? AND direction = 'out' AND (id > ? OR "
+        "occurred_at > (SELECT occurred_at FROM message WHERE id = ?)) LIMIT 1",
+        (case.id, message_id, message_id),
     ).fetchone()
-    return later is None
+    if later is not None:
+        return False
+    moved = True  # no record of a reply arriving at all: not ours to touch
+    for event in events.for_case(profile.conn, case.id):
+        if event["type"] == "reply_received":
+            moved = False
+        elif event["type"] == "status_changed":
+            moved = True
+    return not moved
 
 
 def _unfile(profile: Profile, case: Case, report: Report, live: bool) -> None:
@@ -102,12 +116,14 @@ def _unfile(profile: Profile, case: Case, report: Report, live: bool) -> None:
         return
     if live:
         proven = bool(stored.get("proven", False))
+        # The move first: if Stealth stops between the two, the case is still shown to the
+        # person, and the next reading-again brings the stored reading up to date.
+        transition(profile.conn, case, Status.REPLIED, actor="stealth", reason=REASON)
         profile.conn.execute(
             "UPDATE message SET classification = ? WHERE id = ?",
             (json.dumps(_stored(reading, proven)), message_id),
         )
         report.readings_updated += 1
-        transition(profile.conn, case, Status.REPLIED, actor="stealth", reason=REASON)
     report.changes.append(Change(case, case.status, Status.REPLIED, reading.kind))
 
 
