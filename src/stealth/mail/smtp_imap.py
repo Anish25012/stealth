@@ -48,9 +48,10 @@ def _network_error(
         if product:
             where = " (Settings, Antivirus, Email Protection)" if product == "Norton" else ""
             return MailConnectionError(
-                f"{product} is blocking Stealth's connection to {host}.",
-                hint=f"{product}'s email scanning re-signs the connection with a certificate it "
-                f"marks as untrusted. Turn off its email scanning{where}, then try again.",
+                f"Your antivirus ({tls.known_as(product)}) is blocking Stealth's connection "
+                f"to {host}.",
+                hint="Its email scanning re-signs the connection with a certificate it marks "
+                f"as untrusted. Turn off its email scanning{where}, then try again.",
             )
         return MailConnectionError(
             f"Stealth couldn't confirm it was really talking to {host}, so it stopped.",

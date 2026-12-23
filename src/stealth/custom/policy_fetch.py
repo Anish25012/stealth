@@ -192,6 +192,11 @@ def http_get(url: str) -> Page:
             target = (parts.path or "/") + (f"?{parts.query}" if parts.query else "")
             reply = _send(host, port, found, target)
         except (http.client.HTTPException, TimeoutError, OSError, ValueError) as exc:
+            if tls.refused(exc):
+                # Who signed it is asked of the address that was checked as public, not of
+                # wherever the name points by now.
+                message, hint = tls.blocked(host, host, port, address=found[0])
+                raise StealthError(message, hint=hint) from exc
             reason = getattr(exc, "reason", exc)
             raise StealthError(
                 f"Couldn't reach {host}.",

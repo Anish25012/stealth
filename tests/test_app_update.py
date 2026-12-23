@@ -476,3 +476,41 @@ def test_sign_checksums(case, code, key, tmp_path, monkeypatch):
         assert app_update.expected_checksum(__version__, sums, signature.read_bytes()) == DIGEST
     else:
         assert not signature.exists()
+
+
+def test_a_download_the_antivirus_blocks_says_so(install, monkeypatch, tmp_path):
+    import ssl
+    from urllib.error import URLError
+
+    from stealth.core import tls
+
+    def refuse(url):
+        raise URLError(ssl.SSLCertVerificationError("root certificate which is not trusted"))
+
+    install.open = refuse
+    monkeypatch.setattr(tls, "presented_issuer", lambda *a, **k: "Norton Web/Mail Shield")
+    with pytest.raises(app_update.UpdateError) as err:
+        install()
+    assert err.value.message == (
+        "Your antivirus (Norton, or BT Cyber Threat Protect) is blocking Stealth's connection "
+        "to GitHub."
+    )
+    assert "wasn't installed" in err.value.hint and "download it yourself" in err.value.hint
+    assert "othing was sent" in err.value.hint
+    install.run.assert_not_called()
+    assert not (tmp_path / "updates").exists()
+
+
+def test_a_download_with_no_connection_keeps_its_message(install, monkeypatch):
+    from urllib.error import URLError
+
+    from stealth.core import tls
+
+    def unreachable(url):
+        raise URLError(OSError("no route to host"))
+
+    install.open = unreachable
+    monkeypatch.setattr(tls, "presented_issuer", lambda *a, **k: "Norton Web/Mail Shield")
+    with pytest.raises(app_update.UpdateError, match="Couldn't download SHA256SUMS") as err:
+        install()
+    assert "othing was sent" not in err.value.hint
