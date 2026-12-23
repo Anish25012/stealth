@@ -122,11 +122,12 @@ LATE = "Their reply was due by {deadline}. The next daily check sends them a for
 LATE_ASK = (
     "Their reply was due by {deadline}. A formal complaint is ready: Stealth sends it when you say."
 )
-# Late for a second time in one round. A company gets one formal complaint for each request.
-LATE_AGAIN = (
-    "A formal complaint went to them on {complaint}, and their reply was due again by "
-    "{deadline}. They won't get a second complaint: once the first has had its time, Stealth "
-    "will say that you can go to the ICO."
+# This round's formal complaint has gone, and the case isn't at "complaint sent": it is
+# waiting again and late again, or was refused. A company gets one complaint for each request.
+COMPLAINED = (
+    "A formal complaint went to them on {complaint}, and it hasn't been put right. They won't "
+    "get a second complaint: once the first has had its time, Stealth will say that you can "
+    "go to the ICO."
 )
 # A missed deadline, when complaints wait for the person's OK (the default).
 COMPLAINT_WAITING = StatusInfo("Deadline passed", "you", "action")
@@ -169,10 +170,10 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
             if start and start > today
             else AUTOPILOT_DRAFT
         )
+    elif case.complained and (overdue(case, today) or case.status is Status.REFUSED):
+        text = COMPLAINED
     elif settings is not None and autopilot.is_on(settings) and case.status is Status.REFUSED:
-        text = AUTOPILOT_REFUSED if case.contact and not case.complained else text
-    elif overdue(case, today) and case.complained:
-        text = LATE_AGAIN
+        text = AUTOPILOT_REFUSED if case.contact else text
     elif overdue(case, today):
         # With no address there is nobody to email a complaint to.
         text = FORM_LATE if not case.contact else LATE if automatic else LATE_ASK

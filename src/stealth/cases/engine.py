@@ -635,9 +635,10 @@ def send_complaint(
         raise _already_complained(find_case(profile.conn, case.broker_id), jurisdiction)
     try:
         transport.send(message, bcc=account.address if transport.wants_bcc else None)
-    except BaseException:
+    except Exception:
         # It didn't go (no connection, sign-in refused, the server said no): give the
-        # complaint back, so that it can go at the next try.
+        # complaint back, so that it can go at the next try. Not when Stealth itself is
+        # stopped mid-send: then it may have gone.
         profile.conn.execute(
             "UPDATE cases SET complaint_on = NULL WHERE id = ? AND complaint_on = ?",
             (case.id, today.isoformat()),
@@ -701,7 +702,7 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
             else "That date was set after my formal complaint below, when the organisation "
             "was given more time to answer. I still did not receive a substantive response "
             "by it."
-            if case.complaint_on and case.deadline_on > case.complaint_on
+            if _more_time_after_complaint(profile, case)
             else "I did not receive a substantive response by that date."
         ),
         complaint_outcome=(
@@ -716,6 +717,23 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
     path.write_text(f"{letter.subject}\n\n{letter.body}", encoding="utf-8")
     events.append(profile.conn, "ico_complaint_drafted", case_id=case.id)
     return path
+
+
+def _more_time_after_complaint(profile: Profile, case: Case) -> bool:
+    """Whether the deadline on the case was set after this round's complaint: the company
+    took its extension, or its clock was started again, on or after that day. Going by the
+    record of it, not by the dates alone: a complaint can be sent before a deadline has passed."""
+    if not (case.complaint_on and case.deadline_on and case.deadline_on > case.complaint_on):
+        return False
+    return any(
+        e["type"] == "status_changed"
+        and (
+            e["payload"].get("after") == Status.EXTENDED.value
+            or "clock restarted" in e["payload"].get("reason", "")
+        )
+        and date.fromisoformat(str(e["at"])[:10]) >= case.complaint_on
+        for e in events.for_case(profile.conn, case.id)
+    )
 
 
 def _was_refused(profile: Profile, case: Case) -> bool:

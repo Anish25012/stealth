@@ -65,12 +65,16 @@ def _complaint_due(case: Case, today: date) -> bool:
     return _late(case, today) and not case.complained
 
 
-def _late_again(case: Case, today: date, settings: Settings) -> bool:
-    """Waiting again after this round's formal complaint (it answered, took more time or was
-    sent what it asked for), late again, and the complaint has had as long as any other."""
+def _complaint_has_had_its_time(case: Case, today: date, settings: Settings) -> bool:
+    """This round's formal complaint went, the case isn't at "complaint sent", and the
+    complaint has had as long as any other: the regulator is next.
+
+    Waiting again and late again (it answered, took more time or was sent what it asked for);
+    or still as it was when the complaint went, because Stealth stopped before it could move
+    the case: late, or refused."""
     return (
-        _late(case, today)
-        and case.complaint_on is not None
+        case.complaint_on is not None
+        and (_late(case, today) or case.status is Status.REFUSED)
         and deadlines.ico_ready_on(case.complaint_on, settings) <= today
     )
 
@@ -98,9 +102,9 @@ def _update_states(
             # They answered, but nobody has said what it meant. A complaint might be wrong.
             transition(conn, case, Status.NEEDS_YOU, reason="reply needs reading, deadline passed")
             report.needs_you.append(case.broker_name)
-        elif _late_again(case, today, settings):
+        elif _complaint_has_had_its_time(case, today, settings):
             # Never a second formal complaint: the regulator is next, and that is the person's.
-            transition(conn, case, Status.ICO_READY, reason="late again after the complaint")
+            transition(conn, case, Status.ICO_READY, reason="complaint not put right in time")
             report.ico_ready.append(case.broker_name)
         elif _complaint_due(case, today) and not case.contact:
             # A web-form company with no email: only a person can chase it.

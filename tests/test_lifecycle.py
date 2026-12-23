@@ -470,30 +470,61 @@ def test_complaints_that_wait_for_an_ok_never_list_a_company_already_complained_
     assert world.case().status is Status.ICO_READY
 
 
-def test_a_complaint_that_went_counts_even_if_stealth_stopped_before_noting_it(world, monkeypatch):
-    """The email goes, and then keeping a copy fails (a full disk, the program closed). The
-    case never reached "complaint sent", and the next daily check used to send it again."""
+@pytest.mark.parametrize("stopped_at", ["keeping a copy", "moving the case"])
+@pytest.mark.parametrize("why", ["late", "refused"])
+def test_a_complaint_that_went_counts_even_if_stealth_stopped_before_noting_it(
+    world, monkeypatch, stopped_at, why
+):
+    """The email goes, and then keeping a copy or moving the case fails (a full disk, the
+    program closed). The case never reached "complaint sent", and the next daily check used
+    to send it again. Now it counts as sent, and the case still gets to the regulator step."""
     world.cycle()
-    go_to(date(2026, 2, 16))
+    go_to(date(2026, 2, 16) if why == "late" else date(2026, 1, 20))
+    if why == "refused":
+        engine.confirm(world.profile, "acme", "refused")
+    day = clock.local_date(engine.jurisdiction_of(world.profile).tz)
+    before = world.case().status
 
     def stop(*args, **kwargs):
         raise OSError("no room left on the disk")
 
-    monkeypatch.setattr(engine, "_file", stop)
+    monkeypatch.setattr(
+        engine, "save_message" if stopped_at == "keeping a copy" else "transition", stop
+    )
     with pytest.raises(OSError):
-        world.cycle()
-    assert len(formal_complaints(world)) == 1
+        engine.send_complaint(world.profile, world.case(), world.transport)
     monkeypatch.undo()
+    assert len(formal_complaints(world)) == 1
     case = world.case()
-    assert case.status is Status.SENT and case.complaint_on == date(2026, 2, 16)
-    for day in (date(2026, 2, 17), date(2026, 2, 20)):
-        go_to(day)
+    assert case.status is before and case.complaint_on == day
+    world.profile.save_settings(autopilot=True)  # which complains about refusals by itself
+    for later in (1, 4):
+        go_to(day + timedelta(days=later))
         assert world.cycle().complaints == []
     with pytest.raises(engine.ComplaintNotDueError, match="already"):
         engine.send_complaint(world.profile, world.case(), world.transport)
     assert len(formal_complaints(world)) == 1
-    go_to(date(2026, 2, 16) + timedelta(days=world.profile.settings().ico_ready_days))
+    text = views.explain(world.case(), day + timedelta(days=4), world.profile.settings())
+    assert "A formal complaint went to them on" in text and "won't get a second" in text
+    assert not views.can_complain(world.case(), day + timedelta(days=4))
+    go_to(day + timedelta(days=world.profile.settings().ico_ready_days))
     assert world.cycle().ico_ready == ["acme Ltd"]  # and it is not left waiting for ever
+    assert world.case().status is Status.ICO_READY
+    assert len(formal_complaints(world)) == 1
+
+
+def test_the_regulator_draft_for_a_complaint_made_early_claims_no_extra_time(world):
+    """A complaint can be sent by hand before the deadline has passed. The deadline is then
+    later than the complaint, and nobody was given more time."""
+    world.cycle()
+    go_to(date(2026, 1, 20))
+    engine.send_complaint(world.profile, world.case(), world.transport)
+    go_to(date(2026, 3, 1))
+    world.cycle()
+    assert world.case().status is Status.ICO_READY
+    draft = " ".join(engine.draft_ico_complaint(world.profile, "acme").read_text("utf-8").split())
+    assert "given more time" not in draft
+    assert "I did not receive a substantive response by that date." in draft
 
 
 def test_two_senders_at_the_same_moment_send_one_complaint(world):
