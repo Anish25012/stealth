@@ -420,3 +420,18 @@ def test_a_half_way_state_left_by_an_earlier_version_still_opens(google_profile,
     with store.open(profile.id) as reopened:
         assert [c.ref for c in all_cases(reopened.conn)] == ["STL-0000AAAA"]
     assert keys.load_db_key(store.secrets, profile.id) == new_key
+
+
+def test_deleting_a_profile_whose_new_code_stopped_leaves_no_key_behind(
+    google_profile, store, monkeypatch
+):
+    from stealth.profiles import keys
+
+    profile, _code = google_profile
+    profile.conn.close()
+    monkeypatch.setattr(keys, "save_db_key", lambda *a: (_ for _ in ()).throw(RuntimeError("x")))
+    with pytest.raises(RuntimeError):
+        store.rotate_recovery(profile.id)
+    monkeypatch.undo()
+    store.delete(profile.id)
+    assert [name for name in store.secrets._values if profile.id in name] == []
