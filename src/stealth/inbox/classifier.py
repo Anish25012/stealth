@@ -659,9 +659,14 @@ PHONE_FORMAT = re.compile(
 )
 
 
-# A sentence that says who controls the data, as a processor's reply does.
+# A sentence that says who controls the data, as a processor's reply does. "Customer service"
+# and "client support" are the company's own help desk (or somebody else's), not its customer.
+_HELP_DESK = (
+    r"(?!\s+(services?|support|care|success|help|helpdesk|helpline|team|relations|experience|"
+    r"portal|centre|center|queries|enquiries|inquiries)\b)"
+)
 CONTROLLER = re.compile(
-    r"\b(controllers?|clients?|customers?|app developers?|publishers?|"
+    rf"\b(controllers?|clients?{_HELP_DESK}|customers?{_HELP_DESK}|app developers?|publishers?|"
     r"(company|organisation|organization|business)\s+(that|which|who)\s+"
     r"(collected|holds?|controls?|decides?|is responsible))\b"
 )

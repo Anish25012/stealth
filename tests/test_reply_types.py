@@ -355,7 +355,9 @@ def test_an_address_in_the_small_print_is_not_the_controller(profile):
         assert site.asked == []  # and Stealth didn't go looking
 
 
-def test_a_controller_named_among_other_addresses_is_still_found(profile):
+def test_a_controller_named_among_other_companies_addresses_is_left_to_you(profile):
+    """Two other companies' addresses in one reply: which of them controls the data is a
+    judgement, and a wrong guess sends the person's name to a stranger. So nothing goes."""
     go_to(START)
     with LocalSmtp() as smtp, LocalImap("pw") as imap:
         site = Site(privacy_page("privacy@retail.example", domain="retail.example"))
@@ -365,9 +367,41 @@ def test_a_controller_named_among_other_addresses_is_still_found(profile):
             NAMED + "\n\nThis message was sent through HelpDesk. Questions about this "
             "service? Write to privacy@helpdesk.example.",
         )
-        assert report.addresses.redirected
+        assert report.addresses.redirected == [] and site.asked == []
         assert world.bodies_to("privacy@helpdesk.example") == []
-        assert world.bodies_to("privacy@retail.example")
+        assert world.bodies_to("privacy@retail.example") == []
+        assert world.case().status is Status.REPLIED  # yours to read
+
+
+NOT_THE_CONTROLLERS_ADDRESS = {
+    "a support line beside the real controller": (
+        "We act as a data processor. The data belongs to Retail Ltd. Write to them at "
+        "privacy@retail.example. For customer support with this ticket email "
+        "help@helpdesk.example."
+    ),
+    "only a customer service line": (
+        "We are only a data processor. Please contact the relevant controller.\n\n"
+        "Customer service: help@helpdesk.example"
+    ),
+    "only a client services line": (
+        "We act as a data processor for other companies. Client services team: "
+        "help@helpdesk.example"
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    "text", NOT_THE_CONTROLLERS_ADDRESS.values(), ids=list(NOT_THE_CONTROLLERS_ADDRESS)
+)
+def test_a_support_address_is_never_written_to_as_the_controller(profile, text):
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        site = Site(privacy_page("help@helpdesk.example", domain="helpdesk.example"))
+        world = make_world(profile, smtp, imap, site=site)
+        report = answer(world, text)
+        assert report.addresses.redirected == [] and site.asked == []
+        assert world.bodies_to("help@helpdesk.example") == []
+        assert world.case().status is Status.REPLIED
 
 
 def test_a_doubtful_processor_reply_is_left_to_you(profile):

@@ -244,10 +244,16 @@ def named_controller(profile: Profile, case: Case, brokers: dict[str, Broker]) -
     if not reading.confident:
         return None  # a mixed or doubtful reply is the person's to read, like any other
     own = _own_domains(profile, case, brokers)
-    # Only an address given where the reply says who the controller is: one in the small print
-    # (a help-desk service, a complaints line) belongs to somebody else.
-    named = {registrable(a.rsplit("@", 1)[-1]) for a in reading.controllers if "@" in a} - own
-    return named.pop() if len(named) == 1 else None
+
+    def others(found: Iterable[str]) -> set[str]:
+        return {registrable(a.rsplit("@", 1)[-1]) for a in found if "@" in a} - own
+
+    # Exactly one other company in the whole reply, and its address given where the reply
+    # says who the controller is. An address in the small print (a help-desk service, a
+    # complaints line) belongs to somebody else; and with two other companies to choose from,
+    # choosing is the person's job.
+    named = others(reading.controllers)
+    return named.pop() if len(named) == 1 and others(reading.addresses) == named else None
 
 
 def controllers_due(profile: Profile, brokers: dict[str, Broker]) -> list[tuple[Case, str]]:
