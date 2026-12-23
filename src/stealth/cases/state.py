@@ -46,7 +46,8 @@ TRANSITIONS: dict[Status, set[Status]] = {
     S.SENT: {S.REPLIED, S.BOUNCED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     # Back to SENT when a vague reply is chased: the original deadline still stands.
     S.REPLIED: {S.SENT, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
-    S.ID_REQUESTED: {S.SENT, S.REPLIED, S.COMPLAINT_SENT} | _OUTCOMES,
+    # ICO_READY: "they refused", recorded after this round's complaint (`apply_outcome`).
+    S.ID_REQUESTED: {S.SENT, S.REPLIED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     S.EXTENDED: {S.REPLIED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     # Back to a reply to read when Stealth re-reads a "refusal" as something else (`reread`).
     S.REFUSED: {S.COMPLAINT_SENT, S.ICO_READY, S.REMOVED, S.NO_DATA, S.REPLIED},

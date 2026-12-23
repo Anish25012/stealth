@@ -181,6 +181,13 @@ def _deliver(
     account: MailAccount,
 ) -> None:
     transport.send(message, bcc=account.address if transport.wants_bcc else None)
+    _file(profile, case, message, kind, account)
+
+
+def _file(
+    profile: Profile, case: Case, message: EmailMessage, kind: str, account: MailAccount
+) -> None:
+    """Keep a copy of an email that has gone."""
     save_message(
         profile,
         case,
@@ -598,15 +605,6 @@ def send_complaint(
             hint="Nothing more was sent. They have until the date on the company's page to answer.",
         )
     person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
-    if case.complaint_on:
-        # It has answered, been given more time or been chased since, and may be late again.
-        # It still gets one formal complaint in a round: after that comes the regulator.
-        raise ComplaintNotDueError(
-            f"A formal complaint has already been sent to {case.broker_name}, on "
-            f"{format_date(case.complaint_on)}.",
-            hint="Nothing more was sent. A company gets one formal complaint for each request. "
-            f"If it still isn't put right, the next step is {jurisdiction.regulator_short}.",
-        )
     if not case.contact:
         raise ProfileError(
             f"Stealth has no email address for {case.broker_name}.",
@@ -617,11 +615,35 @@ def send_complaint(
             f"{case.broker_name} isn't waiting on a complaint: nothing was sent.",
             hint="Open the company's page to see where it stands now.",
         )
+    if case.complaint_on:
+        # It has answered, been given more time or been chased since, and may be late again.
+        # It still gets one formal complaint in a round: after that comes the regulator.
+        raise _already_complained(case, jurisdiction)
     message = complaint_message(
         person, account, jurisdiction, case, grievance=grievance, details=details_for(profile, case)
     )
-    _deliver(profile, case, message, "complaint", transport, account)
     today = clock.local_date(jurisdiction.tz)
+    # The round's one complaint is taken before anything is sent, in one step that only one
+    # sender can win: a second program, or a second press that got this far, finds it taken.
+    # And if Stealth stops after the email has gone but before the case has moved, the
+    # complaint still counts as sent. Better that than a second one.
+    taken = profile.conn.execute(
+        "UPDATE cases SET complaint_on = ? WHERE id = ? AND complaint_on IS NULL",
+        (today.isoformat(), case.id),
+    )
+    if taken.rowcount != 1:
+        raise _already_complained(find_case(profile.conn, case.broker_id), jurisdiction)
+    try:
+        transport.send(message, bcc=account.address if transport.wants_bcc else None)
+    except BaseException:
+        # It didn't go (no connection, sign-in refused, the server said no): give the
+        # complaint back, so that it can go at the next try.
+        profile.conn.execute(
+            "UPDATE cases SET complaint_on = NULL WHERE id = ? AND complaint_on = ?",
+            (case.id, today.isoformat()),
+        )
+        raise
+    _file(profile, case, message, "complaint", account)
     return transition(
         profile.conn,
         case,
@@ -630,6 +652,15 @@ def send_complaint(
         reason="formal complaint sent",
         complaint_on=today,
         next_action_on=deadlines.ico_ready_on(today, profile.settings()),
+    )
+
+
+def _already_complained(case: Case, jurisdiction: Jurisdiction) -> ComplaintNotDueError:
+    on = f", on {format_date(case.complaint_on)}" if case.complaint_on else ""
+    return ComplaintNotDueError(
+        f"A formal complaint has already been sent to {case.broker_name}{on}.",
+        hint="Nothing more was sent. A company gets one formal complaint for each request. "
+        f"If it still isn't put right, the next step is {jurisdiction.regulator_short}.",
     )
 
 
@@ -665,6 +696,12 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
         outcome=(
             "The organisation refused my request."
             if _was_refused(profile, case)
+            # Given more time after the complaint (an extension, or details it asked for),
+            # and late again: the date above is the later one, so say how that can be.
+            else "That date was set after my formal complaint below, when the organisation "
+            "was given more time to answer. I still did not receive a substantive response "
+            "by it."
+            if case.complaint_on and case.deadline_on > case.complaint_on
             else "I did not receive a substantive response by that date."
         ),
         complaint_outcome=(

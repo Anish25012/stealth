@@ -170,7 +170,7 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
             else AUTOPILOT_DRAFT
         )
     elif settings is not None and autopilot.is_on(settings) and case.status is Status.REFUSED:
-        text = AUTOPILOT_REFUSED if case.contact else text
+        text = AUTOPILOT_REFUSED if case.contact and not case.complained else text
     elif overdue(case, today) and case.complained:
         text = LATE_AGAIN
     elif overdue(case, today):

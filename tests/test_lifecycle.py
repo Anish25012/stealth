@@ -470,6 +470,120 @@ def test_complaints_that_wait_for_an_ok_never_list_a_company_already_complained_
     assert world.case().status is Status.ICO_READY
 
 
+def test_a_complaint_that_went_counts_even_if_stealth_stopped_before_noting_it(world, monkeypatch):
+    """The email goes, and then keeping a copy fails (a full disk, the program closed). The
+    case never reached "complaint sent", and the next daily check used to send it again."""
+    world.cycle()
+    go_to(date(2026, 2, 16))
+
+    def stop(*args, **kwargs):
+        raise OSError("no room left on the disk")
+
+    monkeypatch.setattr(engine, "_file", stop)
+    with pytest.raises(OSError):
+        world.cycle()
+    assert len(formal_complaints(world)) == 1
+    monkeypatch.undo()
+    case = world.case()
+    assert case.status is Status.SENT and case.complaint_on == date(2026, 2, 16)
+    for day in (date(2026, 2, 17), date(2026, 2, 20)):
+        go_to(day)
+        assert world.cycle().complaints == []
+    with pytest.raises(engine.ComplaintNotDueError, match="already"):
+        engine.send_complaint(world.profile, world.case(), world.transport)
+    assert len(formal_complaints(world)) == 1
+    go_to(date(2026, 2, 16) + timedelta(days=world.profile.settings().ico_ready_days))
+    assert world.cycle().ico_ready == ["acme Ltd"]  # and it is not left waiting for ever
+
+
+def test_two_senders_at_the_same_moment_send_one_complaint(world):
+    """The app and the command line, or two windows: the second arrives while the first is
+    still handing its email over, when the case doesn't yet say "complaint sent"."""
+    world.cycle()
+    go_to(date(2026, 2, 16))
+    second = []
+
+    class WhileSending:
+        wants_bcc = world.transport.wants_bcc
+
+        def send(self, message, bcc=None):
+            try:
+                engine.send_complaint(world.profile, world.case(), world.transport)
+            except ProfileError as refused:
+                second.append(refused)
+            world.transport.send(message, bcc=bcc)
+
+    sent = engine.send_complaint(world.profile, world.case(), WhileSending())
+    assert sent.status is Status.COMPLAINT_SENT
+    assert len(second) == 1 and "already" in second[0].message
+    assert len(formal_complaints(world)) == 1
+
+
+def test_a_complaint_that_could_not_be_sent_can_go_later(world):
+    """No connection, or the server said no: nothing went, so the round's complaint isn't
+    used up."""
+    from stealth.core.errors import MailSendError
+
+    world.cycle()
+    go_to(date(2026, 2, 16))
+
+    class Refuses:
+        wants_bcc = False
+
+        def send(self, message, bcc=None):
+            raise MailSendError("The mail server refused the message.")
+
+    with pytest.raises(MailSendError):
+        engine.send_complaint(world.profile, world.case(), Refuses())
+    case = world.case()
+    assert case.status is Status.SENT and case.complaint_on is None
+    assert formal_complaints(world) == []
+    assert world.cycle().complaints == ["acme Ltd"]
+    assert len(formal_complaints(world)) == 1
+
+
+def test_the_regulator_draft_explains_a_deadline_set_after_the_complaint(complained):
+    """Late again after more time: the draft's "due by" date is later than the complaint it
+    then describes, and says why. Otherwise it reads as a complaint made before the deadline."""
+    world = complained
+    case = engine.confirm(world.profile, "acme", "info_supplied")
+    go_to(max(case.deadline_on, case.complaint_on + timedelta(days=30)) + timedelta(days=1))
+    world.cycle()
+    assert world.case().status is Status.ICO_READY
+    draft = " ".join(engine.draft_ico_complaint(world.profile, "acme").read_text("utf-8").split())
+    assert "That date was set after my formal complaint below" in draft
+    assert "I still did not receive a substantive response by it." in draft
+    assert "On 16 February 2026 I made a formal complaint" in draft
+
+
+def test_the_regulator_draft_for_an_unanswered_complaint_reads_as_before(world):
+    world.cycle()
+    go_to(date(2026, 2, 16))
+    world.cycle()
+    go_to(date(2026, 4, 1))
+    world.cycle()
+    assert world.case().status is Status.ICO_READY
+    draft = " ".join(engine.draft_ico_complaint(world.profile, "acme").read_text("utf-8").split())
+    assert "I did not receive a substantive response by that date." in draft
+    assert "set after my formal complaint" not in draft
+
+
+def test_a_refusal_after_the_complaint_can_be_recorded_from_any_state(complained):
+    """They asked for ID after the complaint, then refused: recording that used to fail."""
+    world = complained
+    engine.confirm(world.profile, "acme", "id_requested")
+    assert engine.confirm(world.profile, "acme", "refused").status is Status.ICO_READY
+    assert len(formal_complaints(world)) == 1
+
+
+def test_a_settled_case_is_told_plainly_that_it_takes_no_complaint(complained):
+    world = complained
+    engine.confirm(world.profile, "acme", "removed")
+    with pytest.raises(engine.ComplaintNotDueError, match="isn't waiting on a complaint"):
+        engine.send_complaint(world.profile, world.case(), world.transport)
+    assert len(formal_complaints(world)) == 1
+
+
 def test_a_new_round_can_be_complained_about_again(complained):
     """Once per round, not once for ever: the request goes again months later, is ignored
     again, and that round gets its own complaint."""
