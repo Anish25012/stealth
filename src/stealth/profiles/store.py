@@ -644,9 +644,49 @@ class ProfileStore:
         self._write_index(index)
 
     def restore_key(self, profile_id: str, code: str) -> None:
-        """Put a profile's key back in the keychain using its recovery code."""
-        key = keys.unwrap_key(code, self.root / profile_id / "key.wrapped")
-        keys.save_db_key(self.secrets, profile_id, key)
+        """Put a profile's key back in the keychain using its recovery code.
+
+        Never in place of a key that works. The recovery file can be older than the database:
+        a change of code by an earlier version that stopped half-way leaves the database under
+        a new key and the code on paper giving back the old one. Putting that one in the
+        keychain would throw away the only key that opens the database.
+        """
+        folder = self.root / profile_id
+        key = keys.unwrap_key(code, folder / "key.wrapped")
+        with _recovery_lock(folder) as mine:
+            if not mine:
+                raise ProfileError(CHANGING, hint=WAIT)
+            held = self.secrets.get(keys.key_name(profile_id))
+            database = folder / "stealth.db"
+            if held is not None and held != key.hex() and not _opens(database, key):
+                # One case is let through: the earlier version stopped after saving its new
+                # key and its spare copy is still there. The code's key then starts the way
+                # back (`_undo`): the database returns to it the next time it is opened.
+                spare = self.secrets.get(keys.pending_key_name(profile_id))
+                on_its_way_back = spare == held and (folder / "key.wrapped.new").exists()
+                if not on_its_way_back:
+                    self._keep_the_key_that_is_there(database, held)
+            keys.save_db_key(self.secrets, profile_id, key)
+
+    @staticmethod
+    def _keep_the_key_that_is_there(database: Path, held: str) -> None:
+        try:
+            works = _opens(database, bytes.fromhex(held))
+        except ValueError:
+            works = False  # not a key at all
+        if works:
+            raise ProfileError(
+                "This profile already opens on this computer, and that recovery code belongs "
+                "to an earlier key, which no longer opens it. Nothing was changed.",
+                hint="It still opens here, but that code couldn't recover it if this computer's "
+                "password store were lost. Run `stealth recovery rotate` to make a new code that "
+                "can.",
+            )
+        raise ProfileError(
+            "Stealth couldn't check that recovery code against this profile's information "
+            "just now. Nothing was changed.",
+            hint="Close anything else that's using Stealth, then try again.",
+        )
 
     def _extra_mailbox_secrets(self, profile_id: str, folder: Path) -> list[str]:
         """Where the passwords of this profile's extra mailboxes are kept. They're named after
