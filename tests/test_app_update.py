@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import io
-import os
 import runpy
 import subprocess
 import sys
@@ -215,21 +214,28 @@ def test_the_installer_cant_be_changed_while_it_is_open(install, tmp_path):
 
 
 @windows_only
-def test_a_locked_installer_still_runs(key, tmp_path):
-    """The lock mustn't stop Windows starting the program: a real one, through the real launcher."""
-    program = Path(os.environ["SYSTEMROOT"], "System32", "whoami.exe").read_bytes()
-    sums = f"{hashlib.sha256(program).hexdigest()}  {NAME}\n".encode()
-    assets = {"SHA256SUMS": sums, "SHA256SUMS.sig": signing.sign(sums, key).encode(), NAME: program}
-    said = []
-    app_update.install(
-        VERSION,
-        said.append,
-        Mock(),
-        open_=lambda url: Response(assets[url.removeprefix(BASE)]),
-        home=tmp_path,
-        current="1.0.0",
+def test_a_locked_installer_still_runs(tmp_path, monkeypatch):
+    """The lock mustn't stop Windows starting the program: a real one, through the real launcher.
+
+    The program is the Python that is running these tests, locked where it stands. Nothing is
+    copied: a copy of a Windows program under an installer's name is what an attack looks like,
+    and an antivirus blocked it every time the tests ran."""
+    program = Path(sys.executable)
+    checksum = hashlib.sha256(program.read_bytes()).hexdigest()
+    monkeypatch.setattr(app_update, "download", lambda *_, **__: (program, checksum))
+    # The launcher passes the environment on and gives no arguments. This makes that Python
+    # say it ran and stop at once, before it would wait for anything to be typed.
+    ran = tmp_path / "ran"
+    (tmp_path / "sitecustomize.py").write_text(
+        'import os\n\nopen(os.environ["STEALTH_TEST_RAN"], "w").close()\nos._exit(0)\n',
+        encoding="utf-8",
     )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STEALTH_TEST_RAN", str(ran))
+    said = []
+    app_update.install(VERSION, said.append, Mock(), home=tmp_path, current="1.0.0")
     assert said[-1].startswith("Installed.")
+    assert ran.exists()
 
 
 @windows_only
