@@ -320,6 +320,35 @@ def test_refusal_after_complaint_is_ico_ready_immediately(world):
     assert engine.confirm(world.profile, "acme", "refused").status is Status.ICO_READY
 
 
+def test_a_complaint_is_never_sent_twice(world):
+    """Asked twice (a double-click, two windows, a retry), the company gets one complaint: the
+    case is checked as it stands now, before anything is sent."""
+    world.cycle()
+    engine.confirm(world.profile, "acme", "refused")
+    before = world.case()  # as a second request would have read it, before the first one sent
+    engine.send_complaint(world.profile, before, world.transport, grievance=engine.REFUSED)
+    sent = len(world.smtp.delivered)
+    for stale_or_fresh in (before, world.case()):
+        with pytest.raises(ProfileError, match="already"):
+            engine.send_complaint(
+                world.profile, stale_or_fresh, world.transport, grievance=engine.REFUSED
+            )
+    assert len(world.smtp.delivered) == sent
+    assert world.case().status is Status.COMPLAINT_SENT
+
+
+def test_a_complaint_goes_only_to_a_case_that_can_take_one(world):
+    """A settled company is never sent a complaint, however stale the request."""
+    world.cycle()
+    before = world.case()
+    engine.confirm(world.profile, "acme", "removed")
+    sent = len(world.smtp.delivered)
+    with pytest.raises(ProfileError, match="nothing was sent"):
+        engine.send_complaint(world.profile, before, world.transport)
+    assert len(world.smtp.delivered) == sent
+    assert world.case().status is Status.REMOVED
+
+
 def test_ico_draft_refused_until_ready_and_says_when(world):
     world.cycle()
     go_to(date(2026, 2, 16))

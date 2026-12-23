@@ -17,6 +17,7 @@ from pathlib import Path
 
 from stealth.cases import deadlines
 from stealth.cases.state import (
+    TRANSITIONS,
     Case,
     Status,
     all_cases,
@@ -578,11 +579,28 @@ def send_complaint(
     grievance: str = NO_REPLY,
     actor: str = "stealth",
 ) -> Case:
+    """Send the company a formal complaint, once.
+
+    The case is read again first: whoever asked may hold it as it was a moment ago (a second
+    press of the button, another window, a retry), and a complaint already sent must not go
+    again. Nothing is sent unless the case, as it stands now, can take a complaint.
+    """
+    case = find_case(profile.conn, case.broker_id)
+    if case.status is Status.COMPLAINT_SENT:
+        raise ProfileError(
+            f"A formal complaint has already been sent to {case.broker_name}.",
+            hint="Nothing more was sent. They have until the date on the company's page to answer.",
+        )
     person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
     if not case.contact:
         raise ProfileError(
             f"Stealth has no email address for {case.broker_name}.",
             hint="Use the contact details on the company's own privacy page.",
+        )
+    if Status.COMPLAINT_SENT not in TRANSITIONS[case.status]:
+        raise ProfileError(
+            f"{case.broker_name} isn't waiting on a complaint: nothing was sent.",
+            hint="Open the company's page to see where it stands now.",
         )
     message = complaint_message(
         person, account, jurisdiction, case, grievance=grievance, details=details_for(profile, case)
