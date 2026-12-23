@@ -197,28 +197,50 @@ ABOUT_THE_DATA = re.compile(
     r"\b(keep|kept|hold|held|store[sd]?)\b|"
     r"\b(data|information|details|records?|profiles?|accounts?)\b"
 )
-# What they have, said without any of those words: "we do not have anything else about you",
-# "that is all we had", "nothing more on you". Whether that means the rest is gone, never
-# existed or is being kept is not for a list of wordings to say, so the person reads it.
-ABOUT_YOU = re.compile(
-    r"(about|on|regarding|concerning|relating\s+to|related\s+to|belonging\s+to|"
-    r"associated\s+with|linked\s+to|connected\s+(to|with)|for)\s+you\b(?!\s+to\b)|\byours\b|"
-    r"\ball\s+(that\s+|the\s+\w+\s+)?we\s+(have|had|hold|held|got|ever)\b"
+# What the company has, said without any of those words: "we do not have anything else about
+# you", "that is all we had", "you were only on that list", "the rest is gone". Whether that
+# means the rest is gone, never existed or is being kept is not for a list of wordings to say,
+# so the person reads it. Each rule is a way of speaking of what is held; none is a bare word,
+# because the same words fill everyday footers ("if you need anything else", "nothing more you
+# need to do", "yours sincerely"), and those replies are still chased.
+#
+# "Nothing" or "anything" that is only about what is left to do or to say.
+_TO_DO = (
+    r"(?!\s+(else\s+|more\s+|further\s+)?(for\s+you\s+)?("
+    r"(that\s+)?(you|we)\s+(need|have\s+to|must|should|can|could)\b|"
+    r"to\s+(do|add|say|report|worry)\b|"
+    r"((is|was|will\s+be)\s+)?(needed|required|necessary)\b))"
 )
-ALL_OR_NOTHING = re.compile(
-    r"\b(nothing|anything|everything|none)\b|\b(no|any|all)\s+(other|else|more|further)\b"
+# "No further questions", as in "if we have any further questions we will be in touch".
+_QUESTIONS = (
+    r"(?!\s+(other\s+|more\s+|further\s+|additional\s+)?"
+    r"(questions?|queries|concerns?|enquir\w+|inquir\w+|issues?|problems?|comments?|doubts?)\b)"
 )
-# The same words in an everyday footer: "if you have any other questions", "nothing more you
-# need to do", "you will get no further emails", "is there anything else we can help with".
-EVERYDAY = re.compile(
-    r"\b(no|any)\s+(other|more|further)\s+(questions?|queries|concerns?|enquir\w+|inquir\w+|"
-    r"issues?|problems?|actions?|steps?|help|assistance|support|e-?mails?|messages?|marketing|"
-    r"newsletters?|communications?|correspondence|contact|offers?|promotions?|updates?)\b|"
-    r"\b(nothing|anything)\s+(else\s+|more\s+|further\s+)?(that\s+)?(you|we)\s+"
-    r"(need|have|can|could|may|might|should|must)\s+(to\s+)?(do|help|assist|support)\b|"
-    r"\b(nothing|anything|no\s+(other|more|further)\s+action)\b[^.]{0,30}"
-    r"\b(needed|required|necessary)\b|"
-    r"\bif\s+(you|there)\b[^.]{0,30}\banything\s+(else|more|further)\b(?!\s+(about|on)\s+you\b)"
+WHAT_THEY_HAVE = re.compile(
+    # "We have", "we don't have", "we never had", "we've got", "we still hold", and what
+    # follows is a thing or an amount, so "have" isn't the "have" of "we have unsubscribed you".
+    r"\b(we|i)('ve|'d)?(\s+[\w']+){0,3}?\s+(have|had|hold|held|got|keep|kept|store[sd]?)\s+("
+    rf"(nothing|anything){_TO_DO}|(no|any){_QUESTIONS}|"
+    r"none|all|only|just|everything|your|you|some|more|other|one|it|that|those|these|them)\b|"
+    # "There is nothing left", "nothing else is stored", "not on anything else".
+    rf"\bnothing\b{_TO_DO}|"
+    rf"\bthere('s\s+not|\s+(is|are|was|were)(\s+not|n't))\s+anything\b{_TO_DO}|"
+    rf"\bthere('s|\s+(is|are|was|were))\s+(none|no\s+more)\b{_TO_DO}|"
+    r"\b(not|n't|no\s+longer)\s+(on|in|part\s+of|listed\s+(on|in))\s+anything\b|"
+    # "That is all", "that's it", "all we had", "the only thing", "only on that list".
+    r"\b(that|this|it)('s|\s+(is|was))\s+(all|everything|it|the\s+only)\b|"
+    r"\b(all|everything)\s+(that\s+)?(we|i)('ve)?\s+(ever\s+)?(have|had|hold|held|got)\b|"
+    r"\bthe\s+only\s+(place|thing|record|list|one|item|entry|detail|trace)\b|"
+    r"\bonly\s+(ever\s+)?(on|in|had|have|held|hold|got)\b|"
+    # "The rest is gone", "nowhere else", "no trace of you", "never been a customer".
+    r"\bthe\s+rest\b|\bgone\b|\b(anywhere|nowhere|elsewhere)\b|\bno\s+(trace|sign)\b|"
+    r"\bnever\s+been\b|\bnot\s+(a|an|one\s+of\s+our)\s+(customers?|clients?|members?|users?)\b|"
+    r"\b(stays?|remains?)\s+(with|on|in|here|there|open|active|stored)\b|"
+    # "Anything about you", "what we have on you", "linked to you", "of yours".
+    r"\b(anything|something|everything|things?|more|else|much|all|what|whatever|one)\s+"
+    r"(about|on|regarding|concerning)\s+you\b|"
+    r"\b(relating|related|belonging|linked|connected|associated|attached)\s+(to|with)\s+you\b|"
+    r"\b(of|is|are|was|were)\s+yours\b"
 )
 # Where data is kept. Looked for in the list wording too: "removed you from our database and
 # mailing list" is more than a mailing list.
@@ -1110,10 +1132,9 @@ def _list_only(sentence: str) -> bool:
 
 
 def _says_what_they_have(flat: str) -> bool:
-    """Outside the marketing sentence itself, the reply speaks of all, nothing or the rest of
-    what they have, or of anything "about you"."""
-    rest = MARKETING_LIST.sub(" ", flat)
-    return bool(ABOUT_YOU.search(rest) or ALL_OR_NOTHING.search(EVERYDAY.sub(" ", rest)))
+    """Outside the marketing sentence itself, the reply speaks of what the company has, had
+    or has left."""
+    return bool(WHAT_THEY_HAVE.search(MARKETING_LIST.sub(" ", flat)))
 
 
 def _kept(sentence: str) -> bool:

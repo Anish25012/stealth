@@ -1449,7 +1449,110 @@ SAYS_MORE_THAN_MARKETING = [
     _LIST + "We have none of the other things you listed.",
     "We have removed you from our mailing list and have nothing else for you.",
     _LIST + "If you have any questions, please contact us. We have nothing else about you.",
+    _LIST + "We only had one thing about you.",
+    _LIST + "You were only on that list.",
+    _LIST + "We still have your order history.",
 ]
+
+
+# Beside the marketing sentence, a word about what the company has, had or has left.
+WHAT_THEY_HAVE = [
+    "We do not have anything else about you.",
+    "We only had one thing about you.",
+    "We still have some things about you.",
+    "There are orders linked to you.",
+    "We have no further updates on you.",
+    "This was the only place we had you.",
+    "We never had more than your email.",
+    "Your email was the only thing we had.",
+    "That's all we've got.",
+    "That is all we've ever had.",
+    "That's it from our side.",
+    "You do not appear anywhere else.",
+    "We can't find you anywhere else.",
+    "You were only on that list.",
+    "You have never been a customer.",
+    "We searched and found no trace of you.",
+    "The rest is gone.",
+    "We still have your order history.",
+    "We still have your phone number and address.",
+    "Your purchase history stays with us.",
+    "If you were on anything else, it has gone too.",
+    "If you check, there is not anything else here.",
+    "Nothing on our side is needed as we have you nowhere.",
+    "We have no other emails from you.",
+    "We have nothing else and no further emails will be sent.",
+    "We\u2019ve got nothing else on you.",
+    "There's nothing left.",
+    "We hold nothing more.",
+    "Nothing else is stored.",
+    "I have nothing else for you on our side.",
+    "There isn't anything else.",
+    "There wasn't anything else here.",
+    "You're not on anything else.",
+    "There is nothing more here that is yours.",
+]
+# The same words where they say nothing about what is held. These replies are still chased.
+EVERYDAY = [
+    "If you need anything, please contact us.",
+    "Should you need anything else, please contact us.",
+    "Is there anything else I can help you with?",
+    "If we can help with anything else, please ask.",
+    "If there is anything else, let us know.",
+    "You don't need to do anything.",
+    "There is nothing else for you to do.",
+    "There is nothing more you need to do.",
+    "There isn't anything else you need to do.",
+    "There is no more to do.",
+    "Nothing further is required from you.",
+    "You will not receive any further promotional emails.",
+    "You will no longer receive anything from us.",
+    "We will not send you anything else.",
+    "You will not receive any more texts or emails.",
+    "Hope everything is well.",
+    "For all other enquiries, please call us.",
+    "For anything else, please visit our help centre.",
+    "All other rights reserved.",
+    "We have done this for you.",
+    "We have unsubscribed this address for you.",
+    "We are here for you.",
+    "We care about you.",
+    "This email and any attachments are intended only for you.",
+    "Please let me know if there is anything else I can do for you.",
+    "If you have any other questions, please contact us.",
+    "If we have any further questions we will be in touch.",
+    "We have nothing further to add.",
+    "We do not have anything else to add.",
+    "Yours sincerely, Customer Support",
+    "Yours faithfully, The Privacy Team",
+    "Thank you for your patience.",
+    "We have passed this to the team.",
+    "I have done that for you today.",
+    "We have also updated your preferences.",
+    "Please allow up to 10 days for this to take effect.",
+    "We hope to see you again soon.",
+    "You can resubscribe at any time.",
+    "Sorry to see you go.",
+]
+
+
+@pytest.mark.parametrize("more", WHAT_THEY_HAVE)
+def test_a_word_about_what_they_have_is_not_only_marketing(more):
+    assert not classifier.classify("Re: your request", _LIST + more).marketing_only
+
+
+@pytest.mark.parametrize("footer", EVERYDAY)
+def test_an_everyday_footer_is_still_only_marketing(footer):
+    assert classifier.classify("Re: your request", _LIST + footer).marketing_only
+
+
+def test_a_very_long_reply_is_read_quickly():
+    import time
+
+    for words in ("we don't really have ", "we we we we ", "there is nothing else that you "):
+        started = time.perf_counter()
+        classifier.WHAT_THEY_HAVE.search(words * 20000 + "x")
+        assert time.perf_counter() - started < 2
 
 
 @pytest.mark.parametrize("text", DELETED_WITH_A_DOUBT + SAYS_MORE_THAN_MARKETING)
@@ -1485,6 +1588,9 @@ def test_a_deletion_put_in_doubt_is_for_the_person_and_is_never_chased(world, te
         _LIST + "You will receive no further emails from us.",
         _LIST + "You will not get any more marketing from us.",
         _LIST + "Thank you for your patience.",
+        _LIST + "Yours sincerely,\nThe Privacy Team",
+        _LIST + "Should you need anything else, please contact us.",
+        _LIST + "We have unsubscribed this address for you.",
     ],
 )
 def test_an_answer_that_only_stops_marketing_is_still_chased(world, text):
