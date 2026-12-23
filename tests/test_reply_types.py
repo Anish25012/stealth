@@ -159,6 +159,22 @@ def test_how_do_you_know_us_gets_an_answer_with_the_first_letters_details(world)
     assert case.status is Status.SENT and case.deadline_on == deadline
 
 
+def test_automatic_answers_count_towards_the_days_limit(world):
+    """Settings says "Emails a day, at most". An automatic answer is an email like any other:
+    once the day's limit is used up it waits for tomorrow, and then goes."""
+    world.profile.save_settings(daily_send_limit=1)  # the first letter went today: that's the one
+    go_to(START)
+    world.reply("acme", RELATIONSHIP, day=START)
+    report = world.cycle()
+    assert report.followups == []
+    assert len(world.bodies_to(COMPANY)) == 1
+    assert world.case().status is Status.REPLIED  # still theirs to be answered
+
+    go_to(START + timedelta(days=1))
+    assert world.cycle().followups == ["acme Ltd"]
+    assert len(world.bodies_to(COMPANY)) == 2
+
+
 # Phone numbers -----------------------------------------------------------------------------------
 
 

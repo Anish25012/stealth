@@ -33,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from stealth import autopilot
-from stealth.cases.engine import details_for, jurisdiction_of
+from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
@@ -164,8 +164,11 @@ def send_due(
 ) -> tuple[list[str], list[str]]:
     """Send what's due. Returns (companies followed up, companies where sending failed)."""
     sent, failed = [], []
-    delay = profile.settings().send_delay_seconds
-    for number, item in enumerate(due(profile)):
+    settings = profile.settings()
+    delay = settings.send_delay_seconds
+    # "Emails a day, at most" covers these too. What doesn't fit stays due, and goes tomorrow.
+    room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
+    for number, item in enumerate(due(profile)[:room]):
         if number:
             sleep(delay)
         round_ = item.case.round
