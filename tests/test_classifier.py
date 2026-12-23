@@ -1606,6 +1606,15 @@ NOT_ABOUT_THE_MESSAGE = [
     "You must not send requests to this address.",
     "You must not contact us by email about this.",
     "You must not ignore this message.",
+    "You must not use this email address for requests.",
+    "You must not use this email for data requests.",
+    "You must not forward requests to this mailbox.",
+    "You must not share this address or send requests to it.",
+    "You must not use or write to this address about deletion.",
+    "You must not rely on this email as confirmation that your data will be deleted.",
+    "If you have reached us by mistake, please contact Retail Ltd.",
+    "If this request reached us in error, please write to dpo@retail.example.",
+    "If this was sent to us in error please contact dpo@retail.example.",
 ]
 STILL_ABOUT_THE_MESSAGE = [
     "If you have received this email in error, please contact the sender and delete it.",
@@ -1615,6 +1624,10 @@ STILL_ABOUT_THE_MESSAGE = [
     "You must not copy, disclose or use this message.",
     "You must not use the information in this email.",
     "You must not forward this email.",
+    "If you are not the intended recipient, you must not read or use this email.",
+    "If you are not the intended recipient, you must not take any action based on it.",
+    "You must not use, copy or disclose the information in this email.",
+    "You must not store or copy this email.",
 ]
 
 

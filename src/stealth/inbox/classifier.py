@@ -586,7 +586,11 @@ _ASKED = r"\b(?:please|kindly),?\s+(?:\w+\s+)?"
 _YOU_MUST = (
     # "You must not copy or disclose this message" is a footer; any other "must not" isn't.
     r"\byou\s+(?:must(?!\s+not\s+(?:copy|disclose|distribute|disseminate|print|forward|share|"
-    r"rely|use\s+(?:or|(?:this|the)\s+(?:message|e-?mail|information))\b))|"
+    r"rely|read|store|retain|take\s+any\s+action|"
+    r"use(?:,|\s+(?:or|(?:this|the)\s+(?:message|e-?mail|information))))"
+    # ...and not when the rest of the sentence is about requests or where to send them.
+    r"(?![^.]*\b(?:requests?|address|mailbox|inbox|team|form|line|us|data|delet\w+|matters?|"
+    r"purposes?)\b))|"
     r"(?:will\s+)?need\s+to(?!\s+know\b)|(?:will\s+)?have\s+to|"
     r"(?:are|will\s+be)\s+required\s+to)\b"
 )
@@ -677,8 +681,9 @@ COURTESY = re.compile(
     r"\b(may|might)\s+(need|require|ask|contact)\b|\bif\s+you\s+did\s+not\b|"
     r"\bhesitate\b|\bfeel\s+free\b|\burgent(ly)?\b|\bfor\s+your\s+records\b|"
     # The message reached the wrong reader; not "you wrote to us by mistake, contact...".
-    r"\bif\s+(you|this)\b[^.]{0,60}\b(received|reached|sent\s+to)\b[^.]{0,40}"
-    r"\b(in\s+error|by\s+mistake)\b|\bintended\s+recipient\b|"
+    r"\bif\s+(you|this)\b((?!\b(us|our|we)\b)[^.]){0,60}"
+    r"\b(received|reached\s+you|sent\s+to\s+you)\b"
+    r"((?!\b(us|our|we)\b)[^.]){0,40}\b(in\s+error|by\s+mistake)\b|\bintended\s+recipient\b|"
     r"\b(nothing|no\s+(further\s+)?action)\b[^.]{0,30}\b(need|needed|required|necessary)\b"
 )
 # "Requests", "such requests", "privacy requests by email": what a company won't deal with here,
