@@ -917,6 +917,8 @@ class Classification:
     controllers: tuple[str, ...] = ()
 
     expects_link: bool = False
+    # "Removed", but every word of it is about marketing: a mailing list, "unsubscribed".
+    marketing_only: bool = False
 
     @property
     def label(self) -> str:
@@ -1186,6 +1188,12 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         addresses,
         _controllers(words),
         expects_link=kind == ACKNOWLEDGED and bool(EXPECTED.search(flat)),
+        marketing_only=kind == REMOVED
+        and (
+            all(_list_only(sentence) for sentence in erasures)
+            if erasures
+            else best.get(REMOVED, (0.0, ""))[0] < STRONG
+        ),
     )
 
 

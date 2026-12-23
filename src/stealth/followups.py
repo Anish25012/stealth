@@ -66,15 +66,15 @@ class FollowUp:
 
 def vague(reading: Reading) -> bool:
     """An answer that only stops marketing: "removed", but weakly, and nothing else in it."""
-    said = classifier._normalise(reading.quote)
     return (
         reading.kind == classifier.REMOVED
         and not reading.confident
         and bool(reading.scores)
         and set(reading.scores) <= VAGUE_ONLY
         # "We have deleted your data", put in doubt by something else in the reply, is not
-        # this: it is for the person to read, never for a chase.
-        and (not classifier._settles(classifier.REMOVED, said) or classifier._list_only(said))
+        # this: it is for the person to read, never for a chase. The reader says which it is,
+        # from the whole reply; a reply read before it said so is the person's too.
+        and reading.marketing_only
     )
 
 

@@ -406,4 +406,5 @@ def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
         "controllers": list(reading.controllers),
         "proven": proven,
         "expects_link": reading.expects_link,
+        "marketing_only": reading.marketing_only,
     }

@@ -54,6 +54,7 @@ class Reading:
     controllers: tuple[str, ...] = ()
 
     expects_link: bool = False
+    marketing_only: bool = False  # a reply read before this was kept goes to the person
 
     @property
     def label(self) -> str:
@@ -81,6 +82,7 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         documents=bool(data.get("documents", True)),
         proven=bool(data.get("proven", False)),
         expects_link=bool(data.get("expects_link", False)),
+        marketing_only=bool(data.get("marketing_only", False)),
         phone_format=bool(data.get("phone_format", False)),
         addresses=tuple(str(a) for a in data.get("addresses", ())),
         controllers=tuple(str(a) for a in data.get("controllers", ())),
