@@ -11,6 +11,8 @@ import os
 import sys
 import time
 import urllib.request
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -99,11 +101,64 @@ def running_agent(home: Path | None = None) -> AgentInfo | None:
     return info if info is not None and is_alive(info) else None
 
 
+AGENT_LOCK = "agent.lock"
+
+
+@contextmanager
+def only_agent(home: Path | None = None) -> Iterator[bool]:
+    """Hold the place of this person's one running Stealth. Gives False if another copy has it.
+
+    Looking for a running copy and then starting leaves a gap: launches that arrive together,
+    as when an antivirus holds each for a minute and lets them all go at once, each find nothing
+    and each start. The place is a lock on an open file, taken before anything is started, so
+    only one launch can have it, and the operating system lets go of it when that copy ends,
+    however it ends.
+    """
+    folder = paths.ensure_private_dir(home or paths.app_home())
+    with open(folder / AGENT_LOCK, "a+b") as handle:
+        try:
+            if sys.platform == "win32":
+                import msvcrt
+
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            yield False
+            return
+        yield True  # closing the file lets go of it
+
+
+def agent_starting(home: Path | None = None) -> bool:
+    """Whether a copy of Stealth holds the place right now, reachable yet or not."""
+    if not ((home or paths.app_home()) / AGENT_LOCK).exists():
+        return False  # no copy has ever started here; asking mustn't make the data folder
+    with only_agent(home) as free:
+        return not free
+
+
+def wait_for_agent(home: Path | None = None, wait: float = 60.0) -> AgentInfo | None:
+    """The running copy, once it can be reached. None if nothing holds the place, or in time."""
+    deadline = time.monotonic() + wait
+    while True:
+        info = running_agent(home)
+        if info is not None or not agent_starting(home) or time.monotonic() >= deadline:
+            return info or running_agent(home)
+        time.sleep(0.2)
+
+
 def quit_running_agent(home: Path | None = None, wait: float = 20.0) -> bool:
-    """Ask a running agent to quit and wait until it has. True if none is left running."""
-    info = running_agent(home)
+    """Ask a running agent to quit and wait until it has. True if none is left running.
+
+    A copy that has started but can't be reached yet is waited for, then asked: taking it for
+    "nothing is running" would leave it holding the files an installer is about to replace.
+    """
+    info = wait_for_agent(home, wait)
     if info is None:
-        return True
+        return not agent_starting(home)
     request_quit(info)
     deadline = time.monotonic() + wait
     while time.monotonic() < deadline:

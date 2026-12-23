@@ -6,6 +6,9 @@ the installed build. These tests cover everything else.
 
 import json
 import sys
+import threading
+import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -261,6 +264,155 @@ def test_quitting_a_running_agent_waits_until_it_has_gone(monkeypatch, tmp_path)
 
 
 def test_quitting_when_nothing_is_running_succeeds(monkeypatch, tmp_path):
-    monkeypatch.setenv("STEALTH_HOME", str(tmp_path))
+    home = tmp_path / "never-opened"
+    monkeypatch.setenv("STEALTH_HOME", str(home))
     assert runtime.quit_running_agent() is True
     assert launcher.main(["--quit"]) == 0
+    assert not home.exists()  # an uninstall asks this too, and mustn't leave a data folder behind
+
+
+class FakeIcon:
+    """A tray icon that runs until it is stopped, as the real one does."""
+
+    def __init__(self):
+        self.stopped = threading.Event()
+
+    def run(self):
+        assert self.stopped.wait(30)
+
+    def stop(self):
+        self.stopped.set()
+
+
+class FakeScheduler:
+    update_check_pending = False
+
+    def __init__(self, *_, **__):
+        pass
+
+    def start(self):
+        pass
+
+    def stop(self):
+        pass
+
+
+@pytest.fixture
+def launches(monkeypatch, tmp_path):
+    """What `run_agent` starts besides the server, replaced with stand-ins that are counted."""
+    monkeypatch.setenv("STEALTH_HOME", str(tmp_path))
+    seen = SimpleNamespace(servers=[], icons=[], windows=[], asked=[])
+    real_start = agent.start_server
+
+    def slow_start(**kwargs):
+        # A start that takes a moment, as a real one does: time for a second launch to arrive.
+        seen.servers.append(None)
+        time.sleep(0.6)
+        seen.servers[-1] = real_start(**kwargs)
+        return seen.servers[-1]
+
+    real_show = runtime.request_show
+    monkeypatch.setattr(agent, "start_server", slow_start)
+    monkeypatch.setattr(agent, "Scheduler", FakeScheduler)
+    monkeypatch.setattr(
+        agent, "build_icon", lambda **_: seen.icons.append(FakeIcon()) or seen.icons[-1]
+    )
+    monkeypatch.setattr(
+        agent, "open_window", lambda: seen.windows.append(FakeProcess()) or seen.windows[-1]
+    )
+    monkeypatch.setattr(agent.app_update, "clean_up", lambda: None)
+    monkeypatch.setattr(
+        runtime, "request_show", lambda info, *a: seen.asked.append(info.pid) or real_show(info, *a)
+    )
+    yield seen
+    for icon in seen.icons:
+        icon.stop()
+
+
+def _launch(results):
+    thread = threading.Thread(target=lambda: results.append(agent.run_agent()), daemon=True)
+    thread.start()
+    return thread
+
+
+def test_opening_stealth_several_times_at_once_starts_one_copy(launches):
+    """An antivirus can hold every launch for a minute and let them all go together.
+
+    Each then found no copy running and became one: four tray icons, four daily checks, and an
+    installer that could ask only one of them to quit, so it couldn't replace the others' files."""
+    results = []
+    threads = [_launch(results) for _ in range(4)]
+    deadline = time.monotonic() + 30
+    while len(results) < 3 and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert len(launches.servers) == 1  # one copy; the others never started a server
+    assert results == [0, 0, 0]  # the other three finished, having asked the first for a window
+    assert len(launches.asked) == 3
+    assert len(launches.windows) == 1  # and the person sees one window
+    launches.icons[0].stop()
+    for thread in threads:
+        thread.join(30)
+    assert results == [0, 0, 0, 0]
+    assert runtime.read() is None
+
+
+def test_stealth_can_be_opened_again_after_it_has_quit(launches):
+    for _ in range(2):
+        results = []
+        thread = _launch(results)
+        deadline = time.monotonic() + 30
+        while not launches.icons and time.monotonic() < deadline:
+            time.sleep(0.05)
+        launches.icons.pop().stop()
+        thread.join(30)
+        assert results == [0]
+    assert len(launches.servers) == 2
+
+
+def test_the_place_of_the_one_copy_is_free_again_however_its_holder_ended(tmp_path):
+    with runtime.only_agent(tmp_path) as mine:
+        assert mine
+        with runtime.only_agent(tmp_path) as second:
+            assert not second
+        assert runtime.agent_starting(tmp_path)
+    assert not runtime.agent_starting(tmp_path)
+    with runtime.only_agent(tmp_path) as again:
+        assert again
+
+
+def test_quitting_waits_for_a_copy_that_is_still_starting(monkeypatch, tmp_path):
+    """The installer asks Stealth to quit. A copy that has started but can't be reached yet
+    must not be taken for "nothing is running": its files would be held when they are replaced."""
+    monkeypatch.setenv("STEALTH_HOME", str(tmp_path))
+    quit_asked = []
+    holder = []
+    gone = threading.Event()
+
+    def quit_it():
+        quit_asked.append(1)
+        holder[0].stop()
+        gone.set()
+
+    def start_late():
+        with runtime.only_agent() as mine:
+            assert mine
+            time.sleep(0.8)
+            server = start_server(on_quit=quit_it)
+            holder.append(server)
+            runtime.write(runtime.AgentInfo(port=server.port, token=server.token, pid=1))
+            assert gone.wait(30)
+
+    thread = threading.Thread(target=start_late, daemon=True)
+    thread.start()
+    time.sleep(0.2)
+    assert runtime.quit_running_agent(wait=20) is True
+    assert quit_asked == [1]
+    thread.join(30)
+    assert not runtime.agent_starting()
+
+
+def test_quitting_gives_up_on_a_copy_that_never_becomes_reachable(monkeypatch, tmp_path):
+    monkeypatch.setenv("STEALTH_HOME", str(tmp_path))
+    with runtime.only_agent() as mine:
+        assert mine
+        assert runtime.quit_running_agent(wait=1) is False

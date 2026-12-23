@@ -51,14 +51,23 @@ class Agent:
 
 
 def run_agent(*, open_on_start: bool = True) -> int:
-    existing = runtime.running_agent()
-    if existing is not None:
-        # Launching again from the Start menu should just bring up a window.
-        log.info("agent already running on pid %s; asking it for a window", existing.pid)
-        if not runtime.request_show(existing):
-            open_window()
-        return 0
+    # Only one copy runs. The place is taken before looking for a running copy, so launches
+    # that arrive together can't each find none and each become one.
+    with runtime.only_agent() as mine:
+        existing = runtime.running_agent() if mine else runtime.wait_for_agent()
+        if existing is not None:
+            # Launching again from the Start menu should just bring up a window.
+            log.info("agent already running on pid %s; asking it for a window", existing.pid)
+            if not runtime.request_show(existing):
+                open_window()
+            return 0
+        if not mine:
+            log.warning("another copy of Stealth is starting and hasn't answered; leaving it to")
+            return 0
+        return _run(open_on_start)
 
+
+def _run(open_on_start: bool) -> int:
     app_update.clean_up()  # the installer from the last update, if there was one
 
     holder: list[Agent] = []
