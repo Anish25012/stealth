@@ -128,6 +128,30 @@ def test_fast_clicks_on_the_theme_are_safe(page):
     assert page.problems == []
 
 
+def test_clicks_a_moment_apart_show_the_newest_choice_at_once(page):
+    """A slower computer leaves a moment between "fast" clicks: long enough for one fade to
+    end, so the next click would start a fade of its own, and a fade shows its choice only
+    when the browser gets round to it. Someone trying the choices one after another gets each
+    at once, with no fade to wait for. (The click and the look are one step in the page, so
+    no frame can slip in between and hide a late change.)"""
+    click_and_look = """(theme) => {
+        document.querySelector(`.theme-switch button[value=${theme}]`).click();
+        return document.documentElement.dataset.theme || "system";
+    }"""
+    page.goto(page.base + "/")
+    page.click(".theme-switch button[value=light]")
+    for theme in ("dark", "light", "system", "dark"):
+        page.wait_for_timeout(350)  # longer than the fade, shorter than a second
+        assert page.evaluate(click_and_look, theme) == theme
+    page.wait_for_function("() => !document.documentElement.classList.contains('theme-changing')")
+    assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+    pressed = page.evaluate(
+        "[...document.querySelectorAll('.theme-switch button[aria-pressed=true]')].map(b=>b.value)"
+    )
+    assert pressed == ["dark"]
+    assert page.problems == []
+
+
 def test_reduced_motion_changes_the_theme_at_once(browser):
     with screenshots.demo_server() as server:
         context = browser.new_context(reduced_motion="reduce")

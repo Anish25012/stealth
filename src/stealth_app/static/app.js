@@ -199,9 +199,14 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
       .catch(() => {});
   };
   let chosen = null; // the newest choice: whatever runs late shows this, never an older one
+  let last = -Infinity; // when the last choice was made
   const apply = (theme, csrf) => {
     save(theme, csrf);
     chosen = theme;
+    // Trying the choices one after another: each shows at once, with no fade. A fade shows its
+    // choice only when the browser gets round to it, which on a slow computer is a while.
+    const again = performance.now() - last < 1000;
+    last = performance.now();
     if (running) {
       // A second click while the first is still fading: finish that one at once and show this
       // one straight away. A browser may run the first one's change after this line; it shows
@@ -217,7 +222,7 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
         root.classList.remove("theme-changing");
       }
     };
-    if (!document.startViewTransition || still.matches) {
+    if (!document.startViewTransition || still.matches || again) {
       show(theme);
       const mine = (running = { skipTransition() {} });
       requestAnimationFrame(() => requestAnimationFrame(() => done(mine)));
