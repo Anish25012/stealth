@@ -38,6 +38,84 @@ one git worktree per branch you work on. The four checks (whole test suite, `ruf
 `ruff format --check .`, `mypy`) must pass on a branch before it is pushed. pytest's summary line
 is often hidden: go by the exit code.
 
+## Where things stand: desktop session, 23 December 2026 (newest; read this first)
+
+**The plan changed.** The maintainer can't review seven pull requests one by one. So: finish
+the review fixes below, start no new improvements (new problems go in the queue), then combine
+#37 to #43 into ONE release candidate branch with one draft pull request, let GitHub build the
+Windows installer from it, test upgrading a copy of a 0.4.0 demo profile, and stop with: the
+installer link, a plain-English list of changes, screenshots, and only the decisions that
+really need the maintainer. Never merge or release. If #43 is ready well before the rest, say
+so: it may be released alone as 0.4.1.
+
+Worktrees on this computer are under `C:\Users\anish\Desktop\Stealth-wt\<name>`; one
+virtual environment, in the main clone (`C:\Users\anish\Desktop\Stealth\.venv`), run with
+`PYTHONPATH` set to the worktree's `src`. On this computer `tests/test_verify_relay.py::
+test_loopback_tls` (3 cases) fails on every `needs-you`-based branch and passes on GitHub: it
+is this computer (Norton is installed), not the code. Don't count it; don't touch Norton.
+
+**Nothing below is pushed yet.** Local commits and uncommitted work, per worktree:
+
+| Worktree (branch) | State | Left to do |
+|---|---|---|
+| `recovery-rotate` (#43) | 083c703 + uncommitted fixes in `profiles/store.py`, `tests/test_backup.py` | Fifth review running. Then whole suite, commit, push, rewrite the PR text |
+| `no-duplicate-complaint` (#39) | e71765d + uncommitted simplification (`followups.py`, `tests/test_reply_types.py`) | Whole suite running. Commit, third review, push, update the PR text |
+| `status-consistency` (#42) | 5adadb9 committed, all four checks pass | Third review (of the last edits only) running. Then push, update the PR text |
+| `reread-filed` (for #41) | 661b92b + uncommitted worker fixes (classifier, reread, addresses, tests) | Worker on its second round. Then my checks, whole suite, a third review, commit, fast-forward `loop/reply-reading`, push, update #41, delete this branch |
+| `needs-you` (#38) | 974a2c2 committed: the screenshot tool's demo form uses an unseen window | Push. Fixes the red Linux check on #38, #41, #42 (to be proved by GitHub) |
+| `polish` (#40) | ca43cb5 committed: fast clicks on the theme | Whole suite, push. Fixes the red check on #40 (to be proved by GitHub) |
+
+**What the reviews of this session's fixes found, in short**
+
+- **#43.** Review 2 (of 54d4116..2ffbc9e) found the lock and waiting-file gaps, fixed in
+  083c703. Review 3 found 083c703 itself could send a database back two keys (a spare key
+  left by one change was believed by the next): fixed by noting the way back BEFORE the new
+  recovery file is written. Review 4 found that fix locked out a profile that 0.4.0 had left
+  half-way: fixed, and such a profile is now put back so the old code works again (checked
+  against real 0.4.0 code). One state can't be mended alone and is said so in the PR text:
+  0.4.0 stopped after saving its new key but before swapping the recovery file. It opens; the
+  code on paper still restores; changing the code again makes it whole.
+- **#39.** "A refused send doesn't use up the day's room" failed review twice (three bad
+  addresses could stop every answer; refusals still send the person's own copy). Dropped.
+  What is left is one change: what is due is sorted by the last day it can still go and cut
+  at the day's room. Finding A4 (an address refused every day takes a place every day) is NOT
+  fixed: it needs failures to be remembered. Queued.
+- **#42.** The storage side passed two reviews (42 stops of a delete, each retried). The pages
+  took three goes: People is now reachable whenever the profile on show can't be opened and
+  read, and nothing on it promises that the recovery code will work or points at a command the
+  installed app doesn't have.
+- **#41.** Second review of the reread work: one regression ("In this case we need..." was
+  filed) and older faults (reread hid an unread ask behind a later acknowledgement; a refusal
+  re-read as an acknowledgement still got a complaint; a controller letter could go to a
+  shared help-desk host or to a company the reply said not to contact; common closures still
+  filed). With the worker.
+
+**Building the release candidate (not started)**
+
+- Order to merge into a new branch cut from `polish` (which already holds #37, #38, #40):
+  `loop/reply-reading`, `loop/status-consistency`, `loop/no-duplicate-complaint`,
+  `loop/recovery-rotate`. Trial merges showed conflicts only in `src/stealth/followups.py`
+  (#39) and `src/stealth/profiles/store.py` (#43 against #42); expect `profiles/keys.py` and
+  `backup.py` to need a look too. #39 and #43 were cut from 0.3.4.
+- Then: all four checks, a fresh review of the combined result (the overlaps above all), push,
+  one draft pull request. The `package` job in `.github/workflows/ci.yml` builds the installer
+  for any pushed branch whose tests pass and uploads it as the artifact `stealth-Windows`.
+- Upgrade test: a 0.4.0 demo profile made with real 0.4.0 code is kept outside the repository
+  (in this session's scratch folder; remake it with 0.4.0's demo if it has gone). Open a COPY
+  with the release candidate's code: it must migrate, open again, and show its cases.
+
+**For the maintainer, so far** (each with a recommendation; none acted on)
+
+1. A second formal complaint can go in one round (`cycle._complaint_due` doesn't look at
+   `complaint_on`). A one-line fix worked in a reviewer's scratch copy. It is a sending rule,
+   so it waits. Recommend: yes.
+2. A recovery-code box in the app for a profile whose key is lost. Today only the command line
+   can do it, and the installed app has no command line. Recommend: yes, as its own change.
+3. Filing replies: a list of bad phrases can't be complete. Recommend, as its own change: file
+   a reply only when every sentence is known to be harmless, and show the rest.
+4. #39's A4 and "an email that may have gone is sent again at the next check": both need
+   Stealth to remember a try. Recommend: yes, as its own change, after the release.
+
 ## In progress: the improvement loop (branches `loop/*`)
 
 Rounds 1 to 19 are done; what each found and proved is in the pull request descriptions. On
