@@ -204,15 +204,36 @@ def test_a_number_added_since_the_letter_is_never_given_to_them(world):
     assert "900999" not in letter
 
 
-def test_thanks_for_the_number_is_not_a_request_for_it(world):
+@pytest.mark.parametrize("verb", ["providing", "sharing"])
+def test_thanks_for_the_number_is_not_a_request_for_it(world, verb):
     report = answer(
         world,
-        "We have deleted your personal data. Thank you for providing your phone number with "
+        f"We have deleted your personal data. Thank you for {verb} your phone number with "
         "the country code.",
     )
     assert world.case().status is Status.REMOVED
     assert report.followups == []
     assert len(world.bodies_to(COMPANY)) == 1  # the first letter, and nothing more
+
+
+def test_thanks_in_one_sentence_does_not_hide_a_request_in_the_next():
+    reading = classifier.classify(
+        "Re",
+        "Thank you for providing your details. Please send your phone number with the "
+        "country code.",
+    )
+    assert reading.phone_format
+
+
+def test_a_number_with_an_extension_is_not_mistaken_for_a_longer_number(world):
+    from stealth.inbox import responses
+
+    case = world.case()
+    assert responses.phones_to_give(world.profile, case) == ["+44 7700 900123"]
+    person = world.profile.person()
+    world.profile.save_person(replace(person, phones=["+44 7700 900 123 ext 4", "+447700900123"]))
+    # The same number written without spaces still counts; the one with an extension is new.
+    assert responses.phones_to_give(world.profile, case) == ["+447700900123"]
 
 
 def test_an_old_request_for_the_number_is_not_answered_again_next_time_round(world):

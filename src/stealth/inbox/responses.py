@@ -11,6 +11,7 @@ from __future__ import annotations
 import email
 import email.policy
 import json
+import re
 from dataclasses import dataclass, field
 from email.message import EmailMessage
 
@@ -203,8 +204,10 @@ def phones_given(profile: Profile, case: Case) -> list[str]:
     return [line[len("Phone: ") :].strip() for line in lines if line.startswith("Phone: ")]
 
 
-def _digits(phone: str) -> str:
-    return "".join(c for c in phone if c.isdigit())
+def _same_number(phone: str) -> str:
+    """A number without its spacing, for comparing. Anything else in it (an extension) stays,
+    so "...0958 ext 12" is never taken for "...095812"."""
+    return re.sub(r"[\s().-]", "", phone).lower()
 
 
 def phones_to_give(profile: Profile, case: Case) -> list[str]:
@@ -213,9 +216,9 @@ def phones_to_give(profile: Profile, case: Case) -> list[str]:
     person = profile.person()
     if case.tier == "extended":
         return []
-    given = {_digits(phone) for phone in phones_given(profile, case)}
+    given = {_same_number(phone) for phone in phones_given(profile, case)}
     numbers = [international(phone, person.country) for phone in person.phones]
-    return [number for number in numbers if _digits(number) in given]
+    return [number for number in numbers if _same_number(number) in given]
 
 
 def phone_allowed(profile: Profile, case: Case) -> bool:
