@@ -1177,3 +1177,413 @@ def test_the_opposite_or_the_merely_possible_is_never_a_sure_reading(kinds, text
     an ID request, a letter to another company, a formal complaint."""
     reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
     assert not (reading.kind in kinds and reading.confident), reading
+
+
+# Found by the review of the rules above ------------------------------------------------------
+
+CLOSED_OR_REJECTED = [
+    "Your request 48213 has been closed.",
+    "Your request (ref 48213) has been closed.",
+    "Ticket #48213 has been closed.",
+    "Your erasure request has now been closed.",
+    "Your enquiry has since been closed.",
+    "Both of your requests have been closed.",
+    "Your requests have been rejected.",
+    "Your application has been rejected.",
+    "Your request has been automatically closed.",
+    "Your request has been marked as closed.",
+    "We've closed your request.",
+    "We\u2019ve closed your request.",
+    "We have closed ticket 48213.",
+    "We have closed it.",
+    "Your request 48213 is closed.",
+    # Only the offices are let off, not a request sent to one.
+    "Your request to our offices has been closed.",
+    "Our offices have been closed for the holiday and your request has been closed.",
+]
+A_COURTESY_EXCUSES_NO_REAL_REQUEST = [
+    "To track your request, please provide your account number.",
+    "To view your data, please send us your customer number.",
+    "To check your records, please complete the attached form.",
+    "For further information to be located, please provide your date of birth.",
+    "If you do not receive a reply, please send your request to dpo@acme.example.",
+    "If you need any data deleted, please submit the attached form.",
+    "If you want any data erased, please log in and submit a ticket.",
+    "If you have any other accounts, you must complete a form for each.",
+    "Please contact our privacy team at dpo@acme.example to make this request, or this address "
+    "for any queries.",
+    "Please call us to check your records.",
+    # A footer line with no full stop doesn't excuse the line after it.
+    "For more information visit https://acme.example\nPlease complete the attached form and "
+    "return it to us.",
+    "If you have questions call 0800 000 000\nPlease send your account number to dpo@acme.example",
+    "If you have questions call 0800 000 000\nPlease contact dpo@acme.example",
+    "Your customer number is required before we process your request.",
+    "A signed form is required before we begin.",
+    "Your account number must be given before we start.",
+]
+SAID_ANOTHER_WAY = [
+    "We'll need your account number.",
+    "We\u2019ll need you to complete a form.",
+    "You'll need to complete a form.",
+    "You\u2019ll have to log in.",
+    "We're not able to process requests by email.",
+    "We\u2019re unable to respond to requests sent by email.",
+    "We've not been able to process your request.",
+    "We won't be able to deal with your request.",
+    "We are unable to assist with your request.",
+    "We cannot help with this request.",
+    "We can't action this.",
+    "This mailbox isn't monitored.",
+    "This inbox is not monitored; privacy requests go to dpo@acme.example.",
+    "Your request hasn't been accepted.",
+    "Your request will be deleted unless you confirm within 7 days.",
+    "You should send your request to dpo@acme.example.",
+    "You can only make this request by post.",
+    "Please visit https://acme.example/privacy to exercise your rights.",
+    "Please use the link below to delete your account.",
+    "Please reply with your date of birth and do not hesitate to call us.",
+    "Please reply with your account number, as we may need it to find you.",
+]
+
+
+@pytest.mark.parametrize(
+    "text", CLOSED_OR_REJECTED + A_COURTESY_EXCUSES_NO_REAL_REQUEST + SAID_ANOTHER_WAY
+)
+def test_a_reply_that_closes_asks_or_redirects_is_shown_however_it_is_worded(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert not reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "If you have any questions about your request,\nplease contact us.",
+        "Should you have any questions, please send us an email.",
+        "To follow your request, please sign in at https://help.acme.example.",
+    ],
+)
+def test_a_courtesy_still_excuses_getting_in_touch_and_logging_in(text):
+    """Also when the email wraps its lines."""
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert reading.needs_nothing, reading
+
+
+PROCESSOR_REPLY = "We act as a data processor for our business partners. "
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please contact the controller, Retail Ltd, at privacy@retail.example.",
+        "Please contact our client Retail Ltd at privacy@retail.example.",
+        "Please contact the relevant controller at privacy@retail.example.",
+        "The controller is Retail Ltd (privacy@retail.example).",
+        "The data controller for your information is Retail & Sons Ltd: privacy@retail.example",
+        "Our customer is Retail Ltd, email privacy@retail.example.",
+    ],
+)
+def test_a_controller_named_with_its_address_is_kept(text):
+    reading = c.classify("Re", PROCESSOR_REPLY + text)
+    assert reading.kind == c.PROCESSOR and reading.confident
+    assert reading.controllers == ("privacy@retail.example",)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Dear customer, tickets are handled for us by HelpDesk (privacy@helpdesk.example).",
+        "Customers can reach our ticketing provider at help@helpdesk.example.",
+        "Customer happiness desk: help@helpdesk.example",
+        "Customer-service: help@helpdesk.example",
+        "Customer & client services: help@helpdesk.example",
+        "Please contact our Customer Contact Centre at help@helpdesk.example.",
+        "Please contact our customer Support Desk at help@helpdesk.example.",
+        "Please contact the relevant controller\nThis message was sent through HelpDesk, "
+        "privacy@helpdesk.example",
+        "We are not the controller; our sub-processor HelpDesk (privacy@helpdesk.example) stores "
+        "the ticket.",
+        "The controller is served by HelpDesk (privacy@helpdesk.example).",
+        "The controller is Retail Ltd and tickets are kept by Stacks, privacy@helpdesk.example.",
+        "This email was sent to customers of Acme by no-reply@mailer.example.",
+        "The controller is Retail Ltd (no-reply@retail.example).",
+        "The controller is Retail Ltd, notifications@mailer.example",
+        "You can complain about the controller to the regulator at casework@watchdog.example.",
+        "Please contact our client Retail Ltd at retail.ltd@gmail.com.",
+        "Please contact our client Retail Ltd at retail.ltd@yahoo.co.uk.",
+        "Please contact our client Retail Ltd at retail.ltd@proton.me.",
+        "The controller is Retail Ltd (privacy@retail.example) and Shop plc.",
+    ],
+)
+def test_an_address_not_plainly_the_controllers_is_not_kept_as_one(text):
+    assert c.classify("Re", PROCESSOR_REPLY + text).controllers == ()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We're extending the deadline by two months if we're unable to finish. We'll reply "
+        "within one month.",
+        "We've extended nothing: it's possible we'll need a further two months. We\u2019ll "
+        "respond within a month.",
+    ],
+)
+def test_a_contraction_does_not_hide_that_they_still_mean_to_answer_in_the_month(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert not (reading.kind == c.EXTENDED and reading.confident), reading
+
+
+# Found by the second review ------------------------------------------------------------------
+
+IN_THIS_CASE_IS_AN_ASK = [
+    "In this case we need your account number.",
+    "In your case we need a signed form.",
+    "In such a case we require your date of birth.",
+    "In this case we will need some more information.",
+    "This is where we need your account number.",
+    # "Will" and "still" say they do need it, whatever comes before.
+    "Please check where we still need your date of birth.",
+    "We are at the stage where we will need some more information.",
+    "Please check where we will need some more information.",
+    "It is unclear if we will need some more information.",
+    "Just in case we will need some more information.",
+]
+WONT_DO_IT = [
+    "We cannot delete your data.",
+    "We will not delete your data.",
+    "We won't be deleting your data.",
+    "We cannot comply with your request.",
+    "We cannot fulfil your request.",
+    "We can't act on your request.",
+    "We cannot proceed with your request.",
+    "We cannot proceed without your account number.",
+    "Your request could not be processed.",
+    "Your request couldn't be completed.",
+    "Your request 48213 could not be actioned.",
+    "We no longer accept requests by email.",
+]
+CLOSED_IN_OTHER_WORDS = [
+    "We are closing your request.",
+    "We're now closing this ticket.",
+    "This ticket is being closed.",
+    "We closed your request.",
+    "We will therefore close your request.",
+    "Your request will be automatically closed in 7 days.",
+    "We have decided to close your request.",
+    "Your request has been denied.",
+    "Your request has been dismissed.",
+    "Your request has been refused.",
+    "Your request has been withdrawn.",
+    "Your request has been archived.",
+    "Your request was refused.",
+    "Your ticket has been resolved.",
+    "Your ticket has been marked as solved.",
+    "We have marked your request as closed.",
+    "We have marked your ticket as resolved.",
+    "Your request to our offices has been closed for inactivity.",
+]
+ASKED_IN_OTHER_WORDS = [
+    "Please click the link below to continue.",
+    "Please follow the link below.",
+    "Please verify your email address by replying to this email.",
+    "Please use our privacy form.",
+    "Please visit https://acme.example/erase.",
+    "Please go to https://acme.example/erase.",
+    "To exercise your rights, please visit our website.",
+    "We would need your account number.",
+    "We'd need your account number.",
+    "We will also need your date of birth.",
+    "Could you reply with your account number?",
+    "Please give us your account number.",
+    "Please share your account number.",
+    "Please upload your documents to our portal.",
+    "Please sign the attached form.",
+    "Please include your account number in your reply.",
+    "Please quote your account number in your reply.",
+    "Please ensure you send your account number.",
+    "Please, send us your account number.",
+    "Further information is required.",
+    "Your request is incomplete.",
+    "Privacy requests are handled at https://acme.example/privacy.",
+    "Privacy requests can be made at https://acme.example/privacy.",
+    "If you have any questions, please send us an email with your account number.",
+    # A courtesy has to come first to excuse these.
+    "Please log in to your account if you have any questions.",
+    "Please let us know your account number if you have any questions.",
+    # Only the two lines together say it.
+    "Requests to\nOur mailbox are not read.",
+]
+
+
+# What they will do themselves ("before we process your request we will check our records") and
+# "there is nothing you need to do" ask for nothing. But the same words can have an ask between
+# them or after them.
+AN_ASK_INSIDE_WORDS_THAT_ASK_FOR_NOTHING = [
+    "Before we process your request we need your account number and we will check our records.",
+    "Before we process your request please send your account number and we will check our systems.",
+    "Before we proceed please fill in the attached form and we will review our records.",
+    "Before we process this could you confirm your date of birth so we will search our records.",
+    "Before we process anything a fee of 10 pounds is payable and we will check our files.",
+    "There is nothing you have to do other than reply with your account number.",
+    "There is nothing you have to do except confirm your address.",
+    "There is nothing you have to do once you have returned the attached form.",
+    "There is nothing further that you have to do apart from sending your ID.",
+    "There is nothing you need to do except send your account number.",
+    "There is nothing you need to do but you must send your account number.",
+]
+# A reason to get in touch makes "please contact us" a footer. It doesn't make "you must" one,
+# and "to see your data" is the request itself, not a reason.
+A_REASON_FIRST_EXCUSES_NO_MUST = [
+    "If you do not hear from us you must contact dpo@acme.example.",
+    "For more information you must reply with your account number.",
+    "To view your data you must log in and accept the terms.",
+    "To see your data please contact dpo@acme.example.",
+]
+# Their door being shut for a holiday is no news. Shut for good, or shut and not dealing with
+# requests, is.
+SHUT_FOR_MORE_THAN_A_HOLIDAY = [
+    "Our offices have been closed over Christmas and will not process requests.",
+    "Our offices have been closed for good.",
+    "Our office has been closed since January as the company has ceased trading.",
+    "Our offices have been closed from May and all requests rejected.",
+    "Our offices have been closed for the foreseeable future, so requests are not being handled.",
+    "Our offices have been closed over Christmas we cannot respond to emails.",
+    "Our offices have been closed until further notice.",
+    "The telephone lines have been closed until it is resubmitted.",
+]
+
+
+@pytest.mark.parametrize(
+    "text",
+    IN_THIS_CASE_IS_AN_ASK
+    + WONT_DO_IT
+    + CLOSED_IN_OTHER_WORDS
+    + ASKED_IN_OTHER_WORDS
+    + AN_ASK_INSIDE_WORDS_THAT_ASK_FOR_NOTHING
+    + A_REASON_FIRST_EXCUSES_NO_MUST
+    + SHUT_FOR_MORE_THAN_A_HOLIDAY,
+)
+def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(text):
+    """Shown, and no more than that: a surer "refused" would have Autopilot complain."""
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert not reading.needs_nothing, reading
+    assert not (reading.kind == c.REFUSED and reading.confident), reading
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "If we need more information, we will be in touch.",
+        "Should we need more information, we will be in touch.",
+        "Where we need more information, we will be in touch.",
+        "We will keep your email in case we need more information.",
+        "This service is free of charge and no payment is due.",
+        "No further information is required.",
+        "Your request will be resolved within one month.",
+        "If further information is required, we will be in touch.",
+        "We will contact you if any further information is needed.",
+        "Where further information is required, we will be in touch.",
+        "We will keep your email in case further information is required.",
+        "Before we begin, we will check our records.",
+        "Before we process your request, we will review our systems.",
+        "Before we proceed with it we will search our records.",
+        "There is nothing further you need to do.",
+        "Our offices have been closed over Christmas.",
+        "Our offices have been closed until 2 January.",
+        "Our offices have been closed from 24 December to 2 January.",
+        "Our office has been closed over Christmas and New Year.",
+        "The phone lines have been closed for the weekend.",
+        "Please note that our offices have been closed for the bank holiday.",
+        "To track your request, please log in at https://help.acme.example.",
+        "If you do not hear from us within one month, please email us.",
+        "Please follow the link below to view our privacy notice.",
+        "Please visit https://acme.example/help to see our opening hours.",
+        "Please quote your reference number in any correspondence.",
+        "For more information, please visit https://acme.example.",
+        "Please click here to read our privacy notice.",
+    ],
+)
+def test_words_that_only_look_like_an_ask_are_still_filed(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A capital letter must not let the company's name swallow the start of the mailbox.
+        "Please contact our client Retail Ltd Support@helpdesk.example.",
+        "Please contact our client Retail Ltd NoReply@retail.example.",
+        "Please contact our client Retail Ltd Help@retail.example.",
+        # A shared help-desk service: the part that names the company is only a subdomain.
+        "Please contact our client Retail Ltd at privacy@retail.helpdesk.example.",
+        "Please contact our client Retail Ltd at retail@zendesk.com.",
+        "Please do not contact our client Retail Ltd at privacy@retail.example.",
+        "Please don't contact our client Retail Ltd at privacy@retail.example.",
+        "You can't contact our client Retail Ltd at privacy@retail.example.",
+        "You cannot contact our client Retail Ltd at privacy@retail.example.",
+        "You should not contact our client Retail Ltd at privacy@retail.example.",
+        "There is no need to contact our client Retail Ltd at privacy@retail.example.",
+        "Please contact the controller via support@helpdesk.example.",
+        "Please contact the controller at casework@watchdog.example.",
+        "Please contact the client at hello@helpdesk.example.",
+        "Please contact the client at customer.care@helpdesk.example.",
+        "The controller is Retail Ltd (privacy@retail.example); Shop plc is a joint controller.",
+        "The controller is Retail Ltd (privacy@retail.example). Shop plc is also a controller.",
+        "The controller is Retail Ltd (privacy@retail.example). Shop plc is another controller.",
+        "The controller is Retail Ltd (privacy@retail.example). There are other controllers.",
+        "Please contact our client Account Manager at jo@vendor.example.",
+        "Please contact our customer Hotline at jo@vendor.example.",
+        "Please contact our customer Operations at jo@vendor.example.",
+        "Please contact our customer Representative at jo@vendor.example.",
+        "Please contact the controller, Data Protection Officer, at acme@vendor.example.",
+        "Please contact the controller, EU Representative, at gdpr@vendor.example.",
+        "Please contact the controller, ICO, at jo@watchdog.example.",
+        "Please contact the controller, Smith & Jones Solicitors, at jo@smithjones.example.",
+        # A line of its own, with no full stop before it, is somebody's footer.
+        "Please contact the relevant controller\nStacks Ltd privacy@stacks.example",
+        *(
+            f"The controller is Retail Ltd: retail@{domain}"
+            for domain in [
+                "mail.com",
+                "zoho.com",
+                "fastmail.com",
+                "tutanota.com",
+                "tuta.io",
+                "web.de",
+                "qq.com",
+                "mail.ru",
+                "yandex.ru",
+                "yandex.com",
+                "btinternet.com",
+                "sky.com",
+                "virginmedia.com",
+                "talktalk.net",
+                "aol.co.uk",
+                "msn.co.uk",
+                "hey.com",
+                "duck.com",
+            ]
+        ),
+        *(
+            f"The controller is Retail Ltd: {local}@retail.example"
+            for local in (
+                ["mail-no-reply", "automated", "auto", "postmaster", "mailer-daemon", "system"]
+            )
+        ),
+    ],
+)
+def test_an_address_that_may_be_somebody_elses_is_not_the_controllers(text):
+    assert c.classify("Re", PROCESSOR_REPLY + text).controllers == ()
+
+
+@pytest.mark.parametrize(
+    ("kind", "text"),
+    [
+        (c.REFUSED, "We will decline your request if we're unable to find you."),
+        (c.ID_REQUESTED, "We asked for proof of identity. We've now verified your identity."),
+    ],
+)
+def test_a_contraction_does_not_make_a_doubtful_reading_sure(kind, text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert reading.kind == kind and not reading.confident, reading

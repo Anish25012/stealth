@@ -21,6 +21,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
+from urllib.parse import urlsplit
 from urllib.robotparser import RobotFileParser
 
 from stealth import autopilot
@@ -246,14 +247,25 @@ def named_controller(profile: Profile, case: Case, brokers: dict[str, Broker]) -
     own = _own_domains(profile, case, brokers)
 
     def others(found: Iterable[str]) -> set[str]:
-        return {registrable(a.rsplit("@", 1)[-1]) for a in found if "@" in a} - own
+        return {registrable(name) for name in found if name} - own
 
-    # Exactly one other company in the whole reply, and its address given where the reply
-    # says who the controller is. An address in the small print (a help-desk service, a
-    # complaints line) belongs to somebody else; and with two other companies to choose from,
-    # choosing is the person's job.
-    named = others(reading.controllers)
-    return named.pop() if len(named) == 1 and others(reading.addresses) == named else None
+    # Exactly one other company in the whole reply, whether by email address or by website, and
+    # its address given where the reply says who the controller is. An address in the small
+    # print (a help-desk service, a complaints line) belongs to somebody else; and with two
+    # other companies to choose from, choosing is the person's job.
+    named = others(a.rsplit("@", 1)[-1] for a in reading.controllers)
+    everyone = others([a.rsplit("@", 1)[-1] for a in reading.addresses] + _hosts(reading.urls))
+    return named.pop() if len(named) == 1 and everyone == named else None
+
+
+def _hosts(urls: Iterable[str]) -> list[str]:
+    hosts = []
+    for url in urls:
+        try:
+            hosts.append(urlsplit(url).hostname or url)
+        except ValueError:
+            hosts.append(url)  # unreadable: some other company's, so nothing is sent
+    return hosts
 
 
 def controllers_due(profile: Profile, brokers: dict[str, Broker]) -> list[tuple[Case, str]]:
