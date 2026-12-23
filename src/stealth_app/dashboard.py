@@ -575,13 +575,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 for t in tasks.for_profile(profile, brokers=state.workspace.brokers())
                 if t.group != tasks.OPTIONAL
             ]
+            # One past the end: the last thing was just done, and what's left was skipped.
+            ended = bool(must) and at == len(must)
             at = max(0, min(at, len(must) - 1))
             return render(
                 request,
                 "needs_one.html",
                 profile=profile,
                 title=f"Needs you: {must[at].company}" if must else "Needs you",
-                task=must[at] if must else None,
+                task=must[at] if must and not ended else None,
+                skipped=len(must) if ended else 0,
                 position=at + 1,
                 total=len(must),
                 previous=at - 1 if at > 0 else None,

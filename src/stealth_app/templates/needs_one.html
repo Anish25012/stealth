@@ -23,9 +23,15 @@
 <section class="card">
   <div class="empty">
     <span class="glyph l tone-good">{{ icon("circle-check", "xl") }}</span>
+    {% if skipped %}
+    <h2>That's the end of the list</h2>
+    <p>{{ skipped }} you skipped {{ "is" if skipped == 1 else "are" }} still waiting.</p>
+    <p><a class="button" href="/needs/one">Go through {{ "it" if skipped == 1 else "them" }}</a> <a class="button secondary" href="/">Back to the dashboard</a></p>
+    {% else %}
     <h2>That's all of them</h2>
     <p>Nothing else needs you right now.</p>
     <p><a class="button secondary" href="/">Back to the dashboard</a></p>
+    {% endif %}
   </div>
 </section>
 {% endif %}

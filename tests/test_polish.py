@@ -177,14 +177,7 @@ def test_a_second_press_does_nothing_more(page):  # noqa: F811
     page.goto(page.base + "/cases/refusing-corp")
     posts = []
     page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
-    page.evaluate(
-        """() => {
-          const form = document.querySelector('form[action$="/complain"]');
-          const button = form.querySelector('button[type="submit"]');
-          button.click();
-          button.click();
-        }"""
-    )
+    page.dblclick('form[action$="/complain"] button[type="submit"]')  # a real double-click
     page.wait_for_url("**/jobs/**")
     page.wait_for_function("() => document.querySelector('h1').textContent.trim() === 'Finished'")
     assert len([url for url in posts if url.endswith("/complain")]) == 1
@@ -261,6 +254,7 @@ def test_focus_is_never_under_the_approve_bar(page):  # noqa: F811
         if hit:
             covered.append(hit)
     assert covered == []
+    assert page.locator(".action-bar").count() == 1  # the bar was there to be under
 
 
 def test_an_email_shows_its_date_the_way_the_app_writes_dates(page):  # noqa: F811
@@ -409,3 +403,37 @@ def test_small_print_never_touches_the_button_above_it(page, path, button):  # n
     if gap is None:
         pytest.skip("that button isn't followed by small print here")
     assert gap >= 8
+
+
+def test_a_download_button_works_a_second_time(page):  # noqa: F811
+    """A download leaves the page where it is: the one-press guard must let go again."""
+    page.goto(page.base + "/help")
+    posts = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" else None)
+    page.evaluate(
+        """() => {
+          const frame = document.createElement("iframe");
+          frame.name = "sink"; frame.hidden = true;
+          const form = document.createElement("form");
+          form.method = "post"; form.action = "/made-up-download"; form.target = "sink";
+          form.dataset.download = "";
+          form.innerHTML = '<button id="dl" type="submit">Download</button>';
+          document.querySelector("main").append(frame, form);
+        }"""
+    )
+    page.click("#dl")
+    page.click("#dl")  # at once: dropped
+    page.wait_for_timeout(300)
+    assert len(posts) == 1
+    page.wait_for_timeout(1600)
+    page.click("#dl")  # later: a second download
+    page.wait_for_timeout(300)
+    assert len(posts) == 2
+
+
+def test_one_by_one_ends_instead_of_reopening_what_was_skipped(page):  # noqa: F811
+    page.goto(page.base + "/needs/one")
+    total = int(page.inner_text(".page-head p").split(" of ")[1])
+    page.goto(page.base + f"/needs/one?at={total}")  # where finishing the last one leads
+    assert "end of the list" in page.inner_text("main")
+    assert f"{total} you skipped" in page.inner_text("main")

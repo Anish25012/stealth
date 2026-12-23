@@ -23,6 +23,15 @@ document.addEventListener("submit", (event) => {
     if (event.defaultPrevented) return;
     form.dataset.sent = "1";
     form.setAttribute("aria-busy", "true");
+    // A download leaves this page where it is, so its button must work again; and nothing
+    // stays shut for good if the answer never comes.
+    setTimeout(
+      () => {
+        delete form.dataset.sent;
+        form.removeAttribute("aria-busy");
+      },
+      "download" in form.dataset ? 1500 : 20000,
+    );
     try {
       // Where the person was, in case the answer is "that didn't work" and they come back.
       const place = [...document.forms].indexOf(form);
@@ -51,9 +60,10 @@ addEventListener("pageshow", (event) => {
   const back = event.persisted || performance.getEntriesByType("navigation")[0]?.type === "back_forward";
   const [path, index] = place.split(" ");
   if (!back || path !== location.pathname || document.activeElement !== document.body) return;
-  const field = document.forms[Number(index)]?.querySelector(
-    "input:not([type=hidden], [type=radio], [type=checkbox]), textarea, select, input, button",
-  );
+  const form = document.forms[Number(index)];
+  const field =
+    form?.querySelector("input:not([type=hidden], [type=radio], [type=checkbox]), textarea, select") ||
+    form?.querySelector("input:not([type=hidden]), button");
   if (field && field.offsetParent !== null) field.focus({ preventScroll: true });
 });
 
@@ -295,7 +305,7 @@ document.documentElement.classList.add("counted");
   // focus) to the next.
   const lead = (node) =>
     node.getAttribute("href") ||
-    (node.matches("li") && node.querySelector(":scope > a")?.getAttribute("href")) ||
+    (node.matches("li") && node.querySelector("a[href]")?.getAttribute("href")) ||
     "";
   const kind = (node) =>
     node.nodeType === Node.ELEMENT_NODE

@@ -111,7 +111,7 @@
       {{ csrf_field(csrf) }}
       <button class="button secondary small" type="submit">Remove key</button>
     </form>
-    <form data-done="Saved" method="post" action="/protect/breaches/check">
+    <form method="post" action="/protect/breaches/check">
       {{ csrf_field(csrf) }}
       <button class="button small" type="submit">{{ icon("refresh-cw") }} Check now</button>
     </form>

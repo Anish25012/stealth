@@ -1478,4 +1478,7 @@ body.phone { margin: 0; }
   td.mono[data-label]::before { font-family: var(--font); letter-spacing: 0; }
   input.switch { margin: 0; }
   .notice { max-width: none; }
+  :is(ol, ul) + p:is(.muted, .small), .hero-text p + form { margin-top: var(--space-3); }
+  /* The score sits at the card's right edge at every width where it shares a line. */
+  .panel-head > .panel-side { margin-left: auto; }
 }

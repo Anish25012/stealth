@@ -142,9 +142,13 @@ with proof and status for every problem, is `C:\Users\anish\projects\stealth-red
 - Round 3 (done): six fresh testers, no blockers, 25 fixes (live updates rebuilt rows after a
   new one; one-by-one lost its place; sheets shut on a double-click; code names in history;
   skipping letters now asks first). Whole suite, ruff and mypy pass.
-- Round 4: next. Six fresh testers who have not seen the list (tell them not to read
-  `stealth-redesign-shots`), then merge, fix, test, commit. Stop when a round finds nothing a
-  normal user would notice, or after round 5.
+- Round 4 (cut short, 23 Dec): the session restarted with one of six testers reported (small
+  screens: no blockers or majors). Codex reviewed round 3's code, read-only: its six real
+  findings are fixed (a second download was blocked by the one-press guard; the breach check
+  said "Saved" before it ran; focus after an error; one-by-one after the last thing; Recent
+  activity rows in a live update; a refused company with no address), and two tests tightened.
+  Not re-run: the other five round-4 testers. Round 5 was not run.
+- The branch is pushed and has a draft PR (base `needs-you`).
 - At the end: push `polish`, open a draft PR based on `needs-you` with what each round found and
   fixed, the clips, decisions made, and anything left. Ask "push to sync/wip?" once.
 

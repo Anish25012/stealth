@@ -51,7 +51,7 @@
     </div>
     {% endif %}
     {% if case.status.value == "refused" %}
-    <p>Stealth has this down as a refusal, and you can send them a formal complaint{% if can_complain %} under "Take it further" on this page{% endif %}. Only if they've changed their answer since, choose the new one here.</p>
+    <p>Stealth has this down as a refusal{% if can_complain %}, and you can send them a formal complaint under "Take it further" on this page{% endif %}. Only if they've changed their answer since, choose the new one here.</p>
     {% else %}
     <p>{% if reply %}Choose what it meant.{% else %}Choose what the company told you.{% endif %} Stealth uses your answer to decide what to do next.</p>
     {% endif %}
@@ -177,7 +177,7 @@
     {% if can_ico %}
     <p class="muted">Download a complaint to the ICO, written from this company's history. You send
     it yourself using the ICO's online form.</p>
-    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/ico">
+    <form data-download method="post" action="/cases/{{ case.broker_id|urlencode }}/ico">
       {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit">{{ icon("scale") }} Download ICO complaint</button>
     </form>
