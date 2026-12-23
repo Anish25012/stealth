@@ -274,3 +274,16 @@ def test_on_autopilot_core_letters_dont_wait_for_an_ok_and_the_check_sends_them(
 def test_the_list_is_empty_before_anything_is_sent(client, demo):  # noqa: F811
     page = client.get("/sent-automatically").text
     assert "Nothing sent automatically yet." in page and "Autopilot is\n    <strong>off" in page
+
+
+def test_no_page_claims_nothing_is_sent_without_an_ok_while_autopilot_is_on(client, demo):  # noqa: F811
+    off = client.get("/").text
+    assert "never sends a letter you haven't approved" in off
+    post(client, "/autopilot/choose", autopilot="yes")
+    chatty = "/cases/new-lists"
+    for url in ("/", "/needs", "/approve", chatty):
+        page = client.get(url).text
+        assert "never sends a letter you haven" not in page, url
+        assert "Nothing is ever sent without your OK" not in page, url
+        assert "Nothing is sent until you approve" not in page, url
+    assert "Autopilot sends" in client.get(chatty).text

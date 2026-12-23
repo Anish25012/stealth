@@ -170,7 +170,7 @@ class SearchWindow:
         if not self._alive():
             raise StealthError(
                 "The search window isn't open.",
-                hint="Open it again from the Scan page, search, then capture.",
+                hint="Open it again from the Exposure page, search, then capture.",
             )
         page = self._context.pages[-1]  # the newest tab: sites often open results in one
         # Ask the page itself (Playwright's load-state wait can miss an event that fired early),

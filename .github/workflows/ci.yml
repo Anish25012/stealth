@@ -4,11 +4,12 @@ on:
   pull_request:
 
 jobs:
+  # Windows and Ubuntu are required: the installers and a release wait for them.
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,6 +22,32 @@ jobs:
       - run: mypy
       - run: pytest --cov --cov-report=term-missing
 
+  # macOS is optional: GitHub sometimes has no Mac runner free and cancels the job after a
+  # quarter of an hour in the queue. Only the optional Mac build waits for this job, so that can't
+  # hold up a merge or the Windows installer; a release waits for the Mac jobs to finish or give
+  # up (the time limits below), then goes ahead with or without a Mac build. A real test failure
+  # still shows as a failed job on the commit and the pull request.
+  test-macos:
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    # Set only by the last step, so it means every check ran and passed. The job's own result
+    # can't say that: continue-on-error reports a failed job as a success to the jobs after it.
+    outputs:
+      passed: ${{ steps.verified.outputs.passed }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[dev,app]"
+      - run: ruff check .
+      - run: ruff format --check .
+      - run: mypy
+      - run: pytest --cov --cov-report=term-missing
+      - id: verified
+        run: echo "passed=true" >> "$GITHUB_OUTPUT"
+
   # Builds the installer, installs it the way a person would, and runs the smoke test against the
   # installed copy. These runners aren't clean machines, so a real clean install is still manual.
   package:
@@ -30,7 +57,6 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-          - os: macos-latest
           - os: ubuntu-latest
     runs-on: ${{ matrix.os }}
     steps:
@@ -115,23 +141,26 @@ jobs:
           Start-Sleep 3
           if (Test-Path $app) { throw "uninstall left the app behind" }
 
-      - name: Mount, smoke test (macOS)
-        if: runner.os == 'macOS'
+      # An in-app update keeps the installer's file locked while it runs (app_update.locked), so
+      # check that a real installer still works that way.
+      - name: Install with the installer's file locked, as an in-app update does (Windows)
+        if: runner.os == 'Windows'
+        shell: python
         run: |
-          dmg="$(cat dist/artifact.txt)"
-          hdiutil attach "$dmg" -mountpoint /Volumes/Stealth -nobrowse
-          cp -R /Volumes/Stealth/Stealth.app "$RUNNER_TEMP/"
-          hdiutil detach /Volumes/Stealth
-          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --report "$RUNNER_TEMP/smoke.json"
+          import os
+          import subprocess
+          from pathlib import Path
 
-      # Allowed to fail while macOS support is parked: the page doesn't load in WKWebView on the
-      # runner. See https://github.com/Anish25012/stealth/issues/1. Every other macOS check is
-      # required by the step above. Remove continue-on-error when that issue is fixed.
-      - name: Window smoke check (macOS, allowed to fail)
-        if: runner.os == 'macOS'
-        continue-on-error: true
-        run: |
-          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --with-window --report "$RUNNER_TEMP/smoke-window.json"
+          from stealth_app import app_update
+
+          setup = Path(Path("dist/artifact.txt").read_text("utf-8").strip())
+          quiet = ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
+          with app_update.locked(setup):
+              code = subprocess.run([str(setup), *quiet]).returncode
+          assert code == 0, f"the installer exited {code}"
+          app = Path(os.environ["LOCALAPPDATA"], "Programs", "Stealth")
+          assert (app / "Stealth.exe").exists(), "not installed"
+          subprocess.run([str(app / "unins000.exe"), *quiet[:2]], check=True)
 
       # Linux is best effort (see the plan): headless checks only, until a GTK WebKit build is
       # bundled. xvfb gives the tray backend a display to load against.
@@ -147,16 +176,82 @@ jobs:
           name: stealth-${{ runner.os }}
           path: |
             dist/*.exe
-            dist/*.dmg
             dist/*.tar.gz
+          if-no-files-found: error
           retention-days: 14
+
+  # The macOS build is optional too (see test-macos). It only runs once the macOS tests have
+  # passed, and a release goes out without a Mac build if this job didn't finish.
+  package-macos:
+    needs: [test, test-macos]
+    if: ${{ !cancelled() && needs.test.result == 'success' && needs.test-macos.outputs.passed == 'true' }}
+    runs-on: macos-latest
+    continue-on-error: true
+    timeout-minutes: 60
+    # Set only after the upload, once every check before it has passed.
+    outputs:
+      built: ${{ steps.done.outputs.built }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[app,build]"
+
+      # The Google sign-in client secret stays out of Git (docs/google-sign-in.md). Builds without
+      # it work, just without "Sign in with Google"; a release must have it.
+      - name: Add the Google client secret
+        shell: bash
+        env:
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: |
+          if [ -n "$GOOGLE_CLIENT_SECRET" ]; then
+            printf 'CLIENT_SECRET = "%s"\n' "$GOOGLE_CLIENT_SECRET" > src/stealth/mail/google_secret.py
+          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "::error::The GOOGLE_CLIENT_SECRET repository secret is missing; releases need it."
+            exit 1
+          else
+            echo "No GOOGLE_CLIENT_SECRET: this build won't offer Google sign-in."
+          fi
+
+      - name: Build
+        run: python packaging/build.py
+
+      - name: Mount, smoke test (macOS)
+        run: |
+          dmg="$(cat dist/artifact.txt)"
+          hdiutil attach "$dmg" -mountpoint /Volumes/Stealth -nobrowse
+          cp -R /Volumes/Stealth/Stealth.app "$RUNNER_TEMP/"
+          hdiutil detach /Volumes/Stealth
+          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --report "$RUNNER_TEMP/smoke.json"
+
+      # Allowed to fail while macOS support is parked: the page doesn't load in WKWebView on the
+      # runner. See https://github.com/Anish25012/stealth/issues/1. Every other macOS check is
+      # required by the step above. Remove continue-on-error when that issue is fixed.
+      - name: Window smoke check (macOS, allowed to fail)
+        continue-on-error: true
+        run: |
+          "$RUNNER_TEMP/Stealth.app/Contents/MacOS/Stealth" --smoke-test --with-window --report "$RUNNER_TEMP/smoke-window.json"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stealth-macOS
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 14
+      - id: done
+        run: echo "built=true" >> "$GITHUB_OUTPUT"
 
   # Pushing a tag like v0.2.0 builds everything as usual, then puts the installers on a draft
   # release. Nothing is public until the draft is published by hand on GitHub.
+  # It waits for the macOS build to finish or give up, but only needs the required jobs: with no
+  # Mac build, the release is drafted without one.
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, package]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.package.result == 'success' }}
+    needs: [test, package, package-macos]
     runs-on: ubuntu-latest
+    # The update key is this environment's secret. Only `v*` tags and `main` can use it.
+    environment: release-signing
     permissions:
       contents: write
       id-token: write
@@ -170,12 +265,71 @@ jobs:
             echo "Tag ${GITHUB_REF_NAME} doesn't match __version__ ${version}" >&2
             exit 1
           fi
+      # The repo must not bring files of its own into the folders the release is made from.
+      - name: Start with no build folders
+        run: |
+          if [ -e staging ] || [ -e artifacts ]; then
+            echo "staging/ or artifacts/ is already there" >&2
+            exit 1
+          fi
+      # Each build is fetched by name. The Windows and Linux ones must be there; the macOS one is
+      # taken only if its job finished every step.
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
-          merge-multiple: true
+          name: stealth-Windows
+          path: staging/windows
+      - uses: actions/download-artifact@v4
+        with:
+          name: stealth-Linux
+          path: staging/linux
+      - uses: actions/download-artifact@v4
+        if: needs.package-macos.outputs.built == 'true'
+        with:
+          name: stealth-macOS
+          path: staging/macos
+      # Only installers named for this version go on the release: exactly one each for Windows
+      # and Linux, at most one for macOS, and nothing else.
+      - name: Collect the installers
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p staging/macos
+          mkdir artifacts
+          python3 - "$version" <<'PY'
+          import re, shutil, sys
+          from pathlib import Path
+
+          version = re.escape(sys.argv[1])
+          wanted = {
+              "windows": (rf"Stealth-{version}-windows-setup\.exe", 1, 1),
+              "linux": (rf"Stealth-{version}-linux-[A-Za-z0-9_]+\.tar\.gz", 1, 1),
+              "macos": (rf"Stealth-{version}-macos-[A-Za-z0-9_]+\.dmg", 0, 1),
+          }
+          for folder, (pattern, fewest, most) in wanted.items():
+              found = sorted(p for p in Path("staging", folder).rglob("*") if p.is_file())
+              odd = [p.name for p in found if not re.fullmatch(pattern, p.name)]
+              if odd:
+                  sys.exit(f"unexpected file in the {folder} build: {odd}")
+              if not fewest <= len(found) <= most:
+                  sys.exit(f"the {folder} build has {len(found)} files")
+              for path in found:
+                  shutil.copy2(path, Path("artifacts", path.name))
+          PY
+          ls -l artifacts
+      # SHA256SUMS lists exactly the files that go on the release.
       - name: Checksums
         run: cd artifacts && sha256sum * > SHA256SUMS && cat SHA256SUMS
+      # Installed copies only accept an update whose checksums are signed with the update key,
+      # which signs nothing else. Whatever is installed here can reach the key, so it's only
+      # what signing needs, at exact versions with known hashes.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: "python -m pip install --require-hashes --only-binary :all: -r tools/sign-requirements.txt"
+      - name: Sign the checksums
+        env:
+          PYTHONPATH: src
+          UPDATE_SIGNING_KEY: ${{ secrets.UPDATE_SIGNING_KEY }}
+        run: python tools/sign_checksums.py artifacts
       - uses: actions/attest-build-provenance@v2
         with:
           subject-path: artifacts/*
@@ -183,6 +337,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          cp packaging/release-notes.md "$RUNNER_TEMP/notes.md"
+          if ls artifacts/*.dmg > /dev/null 2>&1; then
+            printf '\n%s\n' "**macOS:** a build is attached, but it is untested." >> "$RUNNER_TEMP/notes.md"
+          else
+            echo "::warning::No macOS build finished, so this release has none."
+          fi
           gh release create "$GITHUB_REF_NAME" artifacts/* --draft --verify-tag \
             --title "Stealth ${GITHUB_REF_NAME#v}" \
-            --notes "Windows: download Stealth-${GITHUB_REF_NAME#v}-windows-setup.exe. See [Installing Stealth](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/installing.md). macOS and Linux builds are untested."
+            --notes-file "$RUNNER_TEMP/notes.md"

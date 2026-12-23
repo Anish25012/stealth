@@ -12,9 +12,9 @@ from PIL import Image, ImageDraw
 
 ROOT = Path(__file__).resolve().parent.parent
 SIZE = 1024
-NAVY = (22, 41, 66, 255)
+NAVY = (15, 27, 51, 255)
 WHITE = (245, 247, 250, 255)
-TEAL = (45, 170, 160, 255)
+BLUE = (37, 99, 235, 255)
 
 
 def draw() -> Image.Image:
@@ -34,7 +34,7 @@ def draw() -> Image.Image:
     shield.append((left, mid))
     pen.polygon(shield, fill=WHITE)
     # A strike through it: data crossed out.
-    pen.line((360, 640, SIZE - 360, 380), fill=TEAL, width=70)
+    pen.line((360, 640, SIZE - 360, 380), fill=BLUE, width=70)
     return image
 
 

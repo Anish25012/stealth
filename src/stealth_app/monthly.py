@@ -45,9 +45,9 @@ HAPPENED: dict[Status, str] = {
     Status.AWAITING_FORM: "Asked you to fill in their web form",
     Status.ID_REQUESTED: "Asked for ID or more details",
     Status.EXTENDED: "Took extra time, as the law allows",
-    Status.REMOVED: "Confirmed they removed your data",
+    Status.REMOVED: "Confirmed they deleted your data",
     Status.NO_DATA: "Said they hold no data about you",
-    Status.REFUSED: "Refused to remove you",
+    Status.REFUSED: "Refused to delete your data",
     Status.BOUNCED: "Your letter didn't reach them",
     Status.ICO_READY: "Ready to report to the ICO",
     Status.ESCALATED: "Reported to the ICO",
@@ -147,7 +147,7 @@ class Monthly:
     def headline(self) -> str:
         if not self.active:
             return "Stealth hadn't written to any companies yet."
-        done = f"{self.done} of {self.active} companies have removed you or hold nothing"
+        done = f"{self.done} of {self.active} companies have deleted your data or hold nothing"
         if self.confirmed:
             return f"{done}. {self.confirmed} of them confirmed it this month."
         return f"{done}."

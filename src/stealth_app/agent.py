@@ -14,7 +14,7 @@ import threading
 from typing import Any
 
 from stealth.mail.factory import open_drive
-from stealth_app import runtime, updates
+from stealth_app import app_update, runtime, updates
 from stealth_app.scheduler import Scheduler
 from stealth_app.server import RunningServer, start_server
 from stealth_app.tray import build_icon
@@ -59,6 +59,8 @@ def run_agent(*, open_on_start: bool = True) -> int:
             open_window()
         return 0
 
+    app_update.clean_up()  # the installer from the last update, if there was one
+
     holder: list[Agent] = []
     icons: list[Any] = []
     # Stopping the tray loop returns control here, where `finally` shuts everything down. That
@@ -84,6 +86,7 @@ def run_agent(*, open_on_start: bool = True) -> int:
         breach_provider=real.breach_provider,
         backups=open_drive,
     )
+    server.dashboard.updates_pending = lambda: scheduler.update_check_pending
 
     def check_now() -> None:
         threading.Thread(

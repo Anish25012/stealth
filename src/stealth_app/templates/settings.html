@@ -8,18 +8,30 @@
   </div>
 </div>
 
+<nav aria-label="On this page">
+  <ul class="chips">
+    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
+    {% set there = person or id in ("look-h", "updates-h") %}
+    {% if there and (id != "backup-h" or (account and account.provider == "gmail-oauth" and not demo)) %}<li><a href="#{{ id }}">{{ label }}</a></li>{% endif %}
+    {% endfor %}
+  </ul>
+</nav>
+
 <section class="card" aria-labelledby="look-h">
   <h2 id="look-h">Appearance</h2>
   <div class="setting">
     <div>
       <p class="setting-name" id="theme-l">Light or dark</p>
-      <p class="muted small">System follows your Windows setting. Your choice is saved on this computer.</p>
+      <p class="muted small">System follows your Windows setting. Your choice is saved on this
+      computer, and you can also change it from the top of any page.</p>
     </div>
-    <div class="segmented" role="radiogroup" aria-labelledby="theme-l">
-      {% for value, label, glyph in [("system","System","settings"),("light","Light","sun"),("dark","Dark","moon")] %}
-      <input type="radio" id="theme-{{ value }}" name="theme" value="{{ value }}"{% if loop.first %} checked{% endif %}><label for="theme-{{ value }}">{{ icon(glyph, "s") }} {{ label }}</label>
+    <form method="post" action="/settings/theme" class="segmented theme-choice" role="radiogroup" aria-labelledby="theme-l">
+      {{ csrf_field(csrf) }}
+      {% for value, label, glyph in [("dark","Dark","moon"),("light","Light","sun"),("system","System","monitor")] %}
+      <input type="radio" id="theme-{{ value }}" name="theme" value="{{ value }}"{% if (theme or "dark") == value %} checked{% endif %}><label for="theme-{{ value }}">{{ icon(glyph, "s") }} {{ label }}</label>
       {% endfor %}
-    </div>
+      <noscript><button class="button secondary small" type="submit">Save</button></noscript>
+    </form>
   </div>
 </section>
 
@@ -259,22 +271,35 @@
     <span class="glyph tone-accent">{{ icon("download") }}</span>
     <div>
       <h2 id="updates-h">Updates</h2>
-      <p class="muted">Once a day Stealth asks GitHub whether there's a newer version, and downloads
-      newer lists of company addresses. Nothing about you is sent. A new list is only used if it's
-      signed by the Stealth project.</p>
+      <p class="muted">When it starts, and once a day, Stealth asks GitHub whether there's a newer
+      version, and downloads newer lists of company addresses. Nothing about you is sent. A new list
+      is only used if it's signed by the Stealth project. A new version's installer is only
+      downloaded if you say so. With the switch off, Stealth contacts GitHub only when you ask it to,
+      with Check now or Install.</p>
     </div>
   </div>
-  {% if updates.latest_app %}
+  {% if new_app and can_install %}
   <div class="notice action">
     {{ icon("bell") }}
-    <p><strong>Stealth {{ updates.latest_app }} is available.</strong> You have {{ version }}.
+    <p><strong>Stealth {{ new_app }} is available.</strong> You have {{ version }}. Stealth can
+    download it from GitHub, check it's genuine and open the installer. Your data is kept.
+    <a href="{{ updates.latest_url }}" target="_blank" rel="noopener noreferrer">What's new</a> (opens in your web browser)</p>
+  </div>
+  <form method="post" action="/updates/install" class="button-row">
+    {{ csrf_field(csrf) }}<input type="hidden" name="version" value="{{ new_app }}">
+    <button class="button" type="submit">{{ icon("download") }} Install Stealth {{ new_app }}</button>
+  </form>
+  {% elif new_app %}
+  <div class="notice action">
+    {{ icon("bell") }}
+    <p><strong>Stealth {{ new_app }} is available.</strong> You have {{ version }}.
     <a href="{{ updates.latest_url }}" target="_blank" rel="noopener noreferrer">Download it from GitHub</a> (opens in your web browser), then run the installer. Your data is kept.</p>
   </div>
   {% endif %}
   <form method="post" action="/settings/updates">
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
-      <label for="f-check_updates">Check for updates every day</label>
+      <label for="f-check_updates">Check for new versions and company lists when Stealth starts, and every day</label>
       <input type="checkbox" class="switch" role="switch" id="f-check_updates" name="check_updates" value="yes"{% if updates.enabled %} checked{% endif %}>
     </div>
     <div class="button-row"><button class="button secondary" type="submit">Save</button></div>

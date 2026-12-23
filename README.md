@@ -24,7 +24,8 @@ it's from an unknown publisher, because the app isn't code-signed: choose **More
   genuine, updating and uninstalling.
 - [Stealth and antivirus](docs/antivirus.md): if Norton, Avast or Defender blocks it.
 
-**macOS is untested for now.** The Mac build is made and checked in CI, but its window doesn't
+**macOS is untested for now.** A Mac build is made and checked in CI when GitHub has a Mac free,
+so a release may not have one. Its window doesn't
 load yet ([#1](https://github.com/Anish25012/stealth/issues/1)) and nobody has tried it on a real
 Mac. Windows is the supported platform.
 
@@ -66,7 +67,9 @@ Mac. Windows is the supported platform.
 - An exposure score out of 100, with its formula on screen
 - Broker-list updates that install only when signed with the project's ed25519 key, and can't be
   rolled back to an older list
-- A daily check for a new version of Stealth (it tells you, and never installs anything itself)
+- Updates from inside the app, on Windows: it checks GitHub for a new version when it starts and
+  once a day, asks before downloading an installer, and only opens one that matches checksums
+  signed with the project's update key. The automatic checks can be turned off in Settings
 - A link on each company's page to report an address that bounced, as a prefilled GitHub issue
 - A read-only phone view over your home Wi-Fi, for 30 minutes at a time
 - Works alongside antivirus that inspects HTTPS, such as Norton, by trusting Windows' own
@@ -80,14 +83,15 @@ These are from the demo, so the details are made up.
 
 | Light | Dark |
 |---|---|
-| ![Overview in light mode](docs/screenshots/overview-light.png) | ![Overview in dark mode](docs/screenshots/overview-dark.png) |
+| ![Dashboard in light mode](docs/screenshots/overview-light.png) | ![Dashboard in dark mode](docs/screenshots/overview-dark.png) |
+| ![Requests](docs/screenshots/companies-light.png) | ![Data brokers](docs/screenshots/brokers-dark.png) |
 | ![A company's history](docs/screenshots/company-light.png) | ![Things that need you](docs/screenshots/needs-dark.png) |
 
 More, in both themes: [welcome](docs/screenshots/welcome-light.png),
-[companies](docs/screenshots/companies-light.png),
+[exposure](docs/screenshots/scan-light.png),
 [approving letters](docs/screenshots/approve-light.png),
 [reports](docs/screenshots/reports-light.png),
-[a monthly report](docs/screenshots/report-month-light.png), [scan](docs/screenshots/scan-light.png),
+[a monthly report](docs/screenshots/report-month-light.png), [the activity log](docs/screenshots/activity-light.png),
 [adding a company](docs/screenshots/add-company-light.png), [settings](docs/screenshots/settings-light.png),
 [help](docs/screenshots/help-light.png) and the rest in [docs/screenshots](docs/screenshots).
 

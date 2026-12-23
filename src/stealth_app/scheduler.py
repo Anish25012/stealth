@@ -84,6 +84,9 @@ class Scheduler:
         # None in tests: only the running app goes online to check for updates.
         self.check_updates = check_updates
         self.update_state = update_state
+        # Updates are looked for at every launch, not just daily. If the network isn't up yet
+        # (Stealth can start with the computer), once more after the start-up grace.
+        self._launch_checks_left = 2 if check_updates is not None else 0
         # None in tests too: given an API key, makes the provider that checks Have I Been Pwned.
         self.breach_provider = breach_provider
         self._breach_retry_at: dict[str, datetime] = {}
@@ -103,7 +106,13 @@ class Scheduler:
     def stop(self) -> None:
         self._stop.set()
 
+    @property
+    def update_check_pending(self) -> bool:
+        """Whether this launch's look for updates is still to come, so the window can wait."""
+        return self._launch_checks_left > 0 and self.update_state().enabled
+
     def _loop(self) -> None:
+        self._updates(self.now())
         self._stop.wait(STARTUP_GRACE.total_seconds())
         while not self._stop.is_set():
             try:
@@ -225,21 +234,27 @@ class Scheduler:
             )
 
     def _updates(self, now: datetime) -> None:
-        """Once a day, look for a newer app and broker list. Never stops the daily checks."""
-        if self.check_updates is None or not updates.due(self.update_state(), now):
+        """At launch and once a day, look for a newer app and broker list. Never raises."""
+        if self.check_updates is None:
             return
         try:
+            state = self.update_state()
+            launching = state.enabled and self._launch_checks_left > 0
+            if not launching and not updates.due(state, now):
+                return
             result = self.check_updates()
         except Exception:
             log.exception("update check failed")
+            self._launch_checks_left = max(0, self._launch_checks_left - 1)
             return
+        # Last, so the window doesn't stop waiting before the result is saved.
+        self._launch_checks_left = 0 if result.ok else max(0, self._launch_checks_left - 1)
         if result.list_updated:
             self.workspace.forget_brokers()
-        if result.new_app:
-            self.notify(
-                "Stealth update",
-                f"Stealth {result.new_app} is out. Open Settings in Stealth to download it.",
-            )
+        # Each launch mentions it again until it's installed; the daily check, only once.
+        new_app = updates.newer_app(result.state) if launching else result.new_app
+        if new_app:
+            self.notify("Stealth update", f"Stealth {new_app} is out. Open Stealth to install it.")
 
     def _announce_report(self, profile_id: str) -> None:
         """Once a month, say that last month's report is ready. Only once, even across restarts."""

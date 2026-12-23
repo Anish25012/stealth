@@ -8,9 +8,10 @@ app downloads by itself.
 | File | For |
 |---|---|
 | `Stealth-<version>-windows-setup.exe` | Windows 10 and 11. This is the one to use |
-| `Stealth-<version>-macos-<arch>.dmg` | Mac. Built and checked in CI, but untested on a real Mac ([#1](https://github.com/Anish25012/stealth/issues/1)) |
+| `Stealth-<version>-macos-<arch>.dmg` | Mac. Not in every release: it's built only when GitHub has a Mac free. Checked in CI, but untested on a real Mac ([#1](https://github.com/Anish25012/stealth/issues/1)) |
 | `Stealth-<version>-linux-<arch>.tar.gz` | Linux. Best effort |
-| `SHA256SUMS` | The checksum of every file above |
+| `SHA256SUMS` | The SHA-256 checksum of every installer on the release |
+| `SHA256SUMS.sig` | The project's signature on that list, which Stealth checks before updating itself |
 
 The installer doesn't need administrator rights. It installs to
 `%LOCALAPPDATA%\Programs\Stealth` and adds Stealth to the Start menu.
@@ -66,14 +67,31 @@ fails, don't run the file, and please [open an issue](https://github.com/Anish25
 
 ## Updating
 
-Stealth checks GitHub for a new version once a day (you can turn this off in **Settings** ›
-**Updates**). When there is one, it tells you in Settings and with a notice by the clock. It
-doesn't download or install anything itself: download the new installer from the Releases page
-and run it over the old one. Your records and settings are kept.
+Stealth checks GitHub for a new version when it starts and once a day, without asking each time.
+When there is one, it asks **"Install now?"**, with a notice by the clock if its window is closed.
+The installer is only downloaded if you say yes. **Not now** asks again next time Stealth starts.
 
-The list of companies is different: it updates by itself, and only if it's signed with the
-project's key. A list that has been tampered with, or an older one, is ignored. See
+If you choose **Install now**, Stealth:
+
+1. downloads the installer from this project's GitHub releases, and nowhere else;
+2. checks that `SHA256SUMS` is signed with the project's update key, and that the installer matches it.
+   If either check fails, it deletes the download and installs nothing. Don't install that version
+   by hand either;
+3. opens the installer's normal window for you to follow. The installer closes Stealth, updates it
+   and offers to open it again. Your records and settings are kept.
+
+Windows doesn't usually show the SmartScreen warning for a file Stealth downloads itself, but
+antivirus or Smart App Control may still block it. If that happens, or on Mac and Linux, download
+the new version from the Releases page and install it over the old one.
+
+This works from version 0.3.5. Update older versions by hand, once.
+
+The list of companies is different: it updates by itself in the same check, and only if it's
+signed with the project's broker-list key. A list that has been tampered with, or an older one, is ignored. See
 [Fixing the broker list](../README.md#fixing-the-broker-list).
+
+To turn the automatic checks off, switch off **Settings** › **Updates** › **Check for new versions
+and company lists**. Stealth then contacts GitHub only when you ask it to, with **Check now** or **Install** there.
 
 ## Uninstalling
 
@@ -84,11 +102,39 @@ Credential Manager under "stealth-privacy" until you delete it there, or revoke 
 
 ## For maintainers: making a release
 
-1. Set `__version__` in `src/stealth/__init__.py` and `version` in `pyproject.toml` to the new
-   version, and commit.
-2. Tag it and push the tag: `git tag v0.3.0 && git push origin v0.3.0`.
-3. CI builds and tests on every platform as usual. The release job then checks the tag matches
-   the version, writes `SHA256SUMS`, records build provenance, and creates a **draft** release
-   with every file attached.
+1. Set `__version__` in `src/stealth/__init__.py`, `version` in `pyproject.toml` and "The current
+   version is" in `site/index.html` to the new version, write the release's notes in `packaging/release-notes.md`, and commit.
+2. Tag it with that version and push the tag, for example `git tag v0.3.5 && git push origin v0.3.5`.
+3. CI builds and tests as usual. Windows and Linux must pass. macOS is optional: if GitHub has
+   no Mac runner free, or the Mac build fails, the release is drafted without a Mac build. The
+   release job checks the tag matches the version, writes `SHA256SUMS`, signs it with the update key, records build provenance, and
+   creates a **draft** release with every file attached.
 4. Read the draft on GitHub, install the Windows build on a real PC, then publish it. Apps only
    see published releases, never drafts or prereleases.
+   Check the draft has `SHA256SUMS.sig`: without it, no copy of Stealth will install that version.
+
+### Signing keys
+
+There are two, and each signs one thing. The app carries their public halves
+(`src/stealth/registry/signing.py`).
+
+| Key | Signs | Secret | GitHub environment | Used by |
+|---|---|---|---|---|
+| Update key | each release's `SHA256SUMS` | `UPDATE_SIGNING_KEY` | `release-signing` (`v*` tags and `main`) | the release job in `ci.yml` |
+| Broker-list key | the company list | `BROKER_LIST_SIGNING_KEY` | `broker-list` (`main` only) | `broker-list.yml` |
+
+- The private halves exist only as those secrets. There's no other copy, and GitHub never shows
+  them again.
+- The jobs that use them install only pinned packages with known hashes
+  (`tools/sign-requirements.txt` and `tools/sign-list-requirements.txt`).
+- **Test signing** (Actions › Test signing › Run workflow) signs with both and checks the results
+  against the app's public keys, publishing nothing. Run it after changing a key, a signing tool
+  or those package lists.
+- To replace a key: make a new ed25519 key, set the secret, put the new public key in
+  `signing.py` and release. Copies already installed only trust the key they shipped with, so
+  they need that release installed by hand (update key), or get no newer company list until they
+  update (broker-list key).
+
+Copies up to 0.3.4 trust an older broker-list key, now retired. `brokers.json` on the
+`broker-list` release is the last list signed with it and stays as it is for them. From 0.3.5 the
+app reads `brokers-2.json`.

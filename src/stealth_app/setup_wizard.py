@@ -45,7 +45,7 @@ from stealth_app.dashboard import (
     render,
 )
 
-STEPS = ["Who it's for", "Your details", "Email", "Recovery code", "Companies", "Finish"]
+STEPS = ["Who it's for", "Your details", "Email", "Recovery code", "Companies", "Review"]
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 CONSENT_METHODS = [
     "They told me in person",
@@ -582,7 +582,7 @@ def install(app: FastAPI, state: State) -> None:
         if first(form, "autostart") == "yes":
             autostart.set_enabled(True)
         drafts.pop("current", None)
-        return redirect("/approve")
+        return redirect("/approve?start=1")
 
     # People -------------------------------------------------------------------------------
 
