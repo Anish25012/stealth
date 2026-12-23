@@ -110,6 +110,39 @@ EXPECTED = re.compile(
     r"\byou (should|will) receive an? e-?mail\b[^.!?]{0,100}\.\s+"
     r"please click (on )?the links? in that e-?mail\b"
 )
+# A reading that settles a case ("deleted", "held nothing", "can't identify you") is recorded by
+# itself when the reply is proven, so wording that puts it in doubt makes it unsure and a person
+# checks. Each line is a way a reply used the words of an answer without giving one.
+DOUBT = re.compile(
+    r"\b("
+    # our own request, said back to us
+    r"you (have |had |'ve )?(asked|requested|want(ed)?) (us|that|for|to)\b|"
+    # still being looked at, or not known yet
+    r"(reviewing|under review|awaiting|await|pending|in progress|being (processed|reviewed|"
+    r"considered))\b|will (respond|reply|confirm|be in touch|update you|let you know)\b|"
+    r"not yet\b|whether\b|depends? on\b|"
+    # not done yet: "will have deleted", "will be deleted"
+    r"will (have|be) (deleted|erased|removed|purged)\b|"
+    # something is kept
+    r"still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains)\b|"
+    r"(is|are|been|be) (retained|kept)\b|(will|shall|must|to) (keep|retain)\b|"
+    r"remains? (active|open)\b|"
+    # a different person, account or address; or perhaps held somewhere else
+    r"(previous|another|other|different) (tenant|customer|person|user|individual|account)\b|"
+    r"(another|other|different) (e-?mail )?address(es)?\b|may (hold|have|still)\b|"
+    r"(but|however|although)\b[^.!?]{0,60}\bmay\b|"
+    # a ticket or message was deleted, not the data
+    r"(ticket|case|message|e-?mail|enquiry|inquiry|query|thread) (has|have|was|were) "
+    r"(been )?(deleted|removed|closed)\b|"
+    # a refusal, or a denial of having answered
+    r"(decline|refuse|reject)s?\b|never said\b"
+    r")"
+)
+SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
+MARKETING_LIST = re.compile(
+    r"\b(removed|unsubscribed|taken)\s+(you\s+)?(from|off)\s+[\w\s]{0,30}"
+    r"(list|emails|marketing|newsletter)"
+)
 CONDITIONAL = re.compile(r"\b(if|once|unless|until|provided that|subject to|after you)\b")
 
 RULES = [
@@ -605,6 +638,14 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n{2,}|\n(?=[-*•]\s)", text) if s.strip()]
 
 
+def _list_only(sentence: str) -> bool:
+    """ "We have removed you from our mailing list": removal from a list, with no word of data
+    being deleted in the same sentence."""
+    return bool(MARKETING_LIST.search(sentence)) and not re.search(
+        r"\b(deleted|erased|purged|anonymi[sz]ed)\b", sentence
+    )
+
+
 def _negated(sentence: str, start: int) -> bool:
     return bool(NEGATION.search(sentence[max(0, start - 30) : start]))
 
@@ -627,6 +668,7 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
     scores: dict[str, float] = {}
     best: dict[str, tuple[float, str]] = {}
     sentences = _sentences(text)
+    erasures: list[str] = []  # the sentences that say something was deleted or removed
     # Only set aside device instructions if another sentence gives a definite search result.
     separate_result = any(
         not DEVICE.search(s)
@@ -661,6 +703,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
             if rule.kind in (REMOVED, NO_DATA) and conditional:
                 continue
             if _matches(rule, sentence):
+                if rule.kind == REMOVED and rule.weight >= STRONG:
+                    erasures.append(sentence)
                 scores[rule.kind] = scores.get(rule.kind, 0.0) + rule.weight
                 if rule.weight > best.get(rule.kind, (0.0, ""))[0]:
                     best[rule.kind] = (rule.weight, sentence)
@@ -671,6 +715,10 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         text,
     ):
         confident = False
+    if kind in SETTLES and DOUBT.search(text):
+        confident = False
+    if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
+        confident = False  # off a mailing list, and nothing else: that isn't erasure
     if kind == VERIFY_LINK and not urls:
         confident = False  # "click the link below", and no link: a person looks
     if kind == REMOVED and best.get(REMOVED, (0.0, ""))[0] < STRONG:

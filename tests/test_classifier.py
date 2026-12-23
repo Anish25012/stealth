@@ -645,3 +645,83 @@ def test_header_requires_both_fields():
     body = "Check From: in the message.\nFrom: Firnest\nDate: Monday\nStill here"
     assert c.own_words(body) == body
     assert c.own_words("OK\nFrom: Firnest\nDate: Monday\nCc: Help\nSubject: Letter") == "OK"
+
+
+# A confident "deleted" or "held nothing" closes the case by itself, so a reply that doesn't
+# clearly say so must never be read that way. Each of these was read as a confident answer.
+NOT_AN_ANSWER = {
+    "their words are our request, echoed": (
+        "You asked us to delete your personal data and confirm that we have erased it. "
+        "We are reviewing your request and will respond within one month."
+    ),
+    "a ticket was deleted, not the data": (
+        "Your ticket has been deleted because it was a duplicate. Please see our earlier reply."
+    ),
+    "marketing list only, account data kept": (
+        "We have removed you from our marketing list. Your account data is retained while "
+        "your account remains open."
+    ),
+    "part deleted, the rest kept": (
+        "We have deleted your marketing profile. However, we will keep your transaction "
+        "records for six years as the law requires."
+    ),
+    "searched one address only": (
+        "We could not find any record for the email address this request was sent from. "
+        "If you used another address, please let us know."
+    ),
+    "a refusal, and a denial of holding nothing": (
+        "We decline your request. We never said that we hold no data about you."
+    ),
+    "they say they still store it": (
+        "We need your device ID to locate your profile. We still store your browsing history."
+    ),
+    "mailing list only, profile still active": (
+        "We have removed you from our mailing list. Your customer profile remains active."
+    ),
+    "someone else's account": (
+        "We have deleted the account belonging to the previous tenant. Your account remains open."
+    ),
+    "will have, and only if approved": (
+        "We will have deleted your data by Friday. This depends on your approval."
+    ),
+    "they don't know yet": (
+        "We have not yet established whether our contractors have deleted your data. "
+        "We are awaiting their report."
+    ),
+    "our request restated, still under review": (
+        "You asked us to confirm that we have deleted your data. Your request is awaiting review."
+    ),
+    "nothing in one system, maybe elsewhere": (
+        "We do not hold any data about you in our marketing system, but our parent company "
+        "may. Please contact them."
+    ),
+}
+
+
+@pytest.mark.parametrize("text", NOT_AN_ANSWER.values(), ids=NOT_AN_ANSWER.keys())
+def test_a_reply_that_does_not_clearly_settle_it_is_never_a_confident_answer(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    closes = (c.REMOVED, c.NO_DATA, c.CANT_IDENTIFY)  # each is recorded by itself when proven
+    assert not (reading.kind in closes and reading.confident), reading
+
+
+STILL_AN_ANSWER = {
+    "erased": "We confirm that we have erased all personal data we held about you.",
+    "nothing held": "We have searched our systems and hold no personal data about you.",
+    "erased, with a polite close": (
+        "Your personal data has been deleted from our systems. If you have any further "
+        "questions, please contact us."
+    ),
+    "nothing found": "We were not able to find any records matching your details.",
+    "erased, and off the mailing list too": (
+        "We have deleted all the personal data we held about you and removed you from our "
+        "mailing list."
+    ),
+    "erased as asked": "As you requested, we have erased your personal data from our systems.",
+}
+
+
+@pytest.mark.parametrize("text", STILL_AN_ANSWER.values(), ids=STILL_AN_ANSWER.keys())
+def test_a_clear_answer_is_still_read_confidently(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert reading.kind in (c.REMOVED, c.NO_DATA) and reading.confident, reading
