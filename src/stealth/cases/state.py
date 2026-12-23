@@ -41,11 +41,13 @@ TRANSITIONS: dict[Status, set[Status]] = {
     S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED},
     # QUEUED: Stealth found a privacy address on their site, so the letter goes by email.
     S.AWAITING_FORM: {S.SENT, S.SKIPPED, S.QUEUED},
-    S.SENT: {S.REPLIED, S.BOUNCED, S.COMPLAINT_SENT} | _OUTCOMES,
+    # ICO_READY from SENT or EXTENDED: waiting again after this round's formal complaint, and
+    # late again. A company gets one formal complaint in a round (`complained`).
+    S.SENT: {S.REPLIED, S.BOUNCED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     # Back to SENT when a vague reply is chased: the original deadline still stands.
     S.REPLIED: {S.SENT, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     S.ID_REQUESTED: {S.SENT, S.REPLIED, S.COMPLAINT_SENT} | _OUTCOMES,
-    S.EXTENDED: {S.REPLIED, S.COMPLAINT_SENT} | _OUTCOMES,
+    S.EXTENDED: {S.REPLIED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     # Back to a reply to read when Stealth re-reads a "refusal" as something else (`reread`).
     S.REFUSED: {S.COMPLAINT_SENT, S.ICO_READY, S.REMOVED, S.NO_DATA, S.REPLIED},
     S.COMPLAINT_SENT: {S.REPLIED, S.BOUNCED, S.ICO_READY, S.REMOVED, S.NO_DATA, S.NEEDS_YOU},
@@ -90,6 +92,12 @@ class Case:
     last_request_on: date | None
     next_action_on: date | None
     custom_url: str | None
+
+    @property
+    def complained(self) -> bool:
+        """A formal complaint has gone in this round. A company gets one in a round, whatever
+        happens to the case afterwards; the date is cleared when the request goes again."""
+        return self.complaint_on is not None
 
 
 def _to_case(row: Any) -> Case:

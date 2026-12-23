@@ -381,6 +381,112 @@ def test_a_complaint_is_never_sent_twice(world):
     assert world.case().status is Status.COMPLAINT_SENT
 
 
+# One formal complaint in a round, whatever happens to the case afterwards --------------------
+
+
+def formal_complaints(world, address="privacy@acme.example"):
+    return [b for b in world.bodies_to(address) if "formal complaint under" in " ".join(b.split())]
+
+
+@pytest.fixture
+def complained(world):
+    """The letter went, the deadline passed, the formal complaint went, and then they wrote."""
+    world.cycle()
+    go_to(date(2026, 2, 16))
+    assert world.cycle().complaints == ["acme Ltd"]
+    go_to(date(2026, 2, 20))
+    world.reply("acme", "We are looking into this.", day=date(2026, 2, 20))
+    world.cycle()
+    assert world.case().status in (Status.REPLIED, Status.NEEDS_YOU)
+    return world
+
+
+@pytest.mark.parametrize("outcome", ["extended", "info_supplied"])
+def test_a_case_that_goes_back_to_waiting_after_a_complaint_gets_no_second_one(complained, outcome):
+    """The person records that the company took more time, or that they sent what was asked
+    for. The case waits again, with a new deadline, and that deadline passes too. The company
+    has had its formal complaint this round: the next step is the regulator, not another."""
+    world = complained
+    first = world.case().complaint_on
+    case = engine.confirm(world.profile, "acme", outcome)
+    assert case.status in (Status.SENT, Status.EXTENDED) and case.deadline_on > date(2026, 2, 20)
+    go_to(case.deadline_on)
+    report = world.cycle()
+    assert report.complaints == [] and report.complaints_waiting == [] and report.ico_ready == []
+    assert world.case().status is case.status  # still within its time
+    go_to(case.deadline_on + timedelta(days=1))
+    report = world.cycle()
+    assert report.complaints == [] and report.complaints_waiting == []
+    assert report.ico_ready == ["acme Ltd"]
+    assert world.case().status is Status.ICO_READY
+    assert world.case().complaint_on == first  # the day it really went
+    assert len(formal_complaints(world)) == 1
+    go_to(case.deadline_on + timedelta(days=30))
+    assert world.cycle().complaints == []
+    assert len(formal_complaints(world)) == 1
+
+
+def test_the_regulator_step_still_waits_for_the_complaint_to_have_had_its_time(complained):
+    """A new deadline that passes sooner than the complaint's own time doesn't cut that short."""
+    world = complained
+    world.profile.save_settings(ico_ready_days=90)
+    case = engine.confirm(world.profile, "acme", "info_supplied")
+    ready = case.complaint_on + timedelta(days=90)
+    assert case.deadline_on < ready
+    go_to(case.deadline_on + timedelta(days=1))
+    report = world.cycle()
+    assert report.complaints == [] and report.ico_ready == []
+    assert world.case().status is Status.SENT
+    go_to(ready)
+    assert world.cycle().ico_ready == ["acme Ltd"]
+    assert len(formal_complaints(world)) == 1
+
+
+def test_a_complaint_already_sent_this_round_cannot_be_sent_again_by_hand(complained):
+    """From the app's button or `stealth complain`, in any state the case has reached since."""
+    world = complained
+    first = world.case().complaint_on
+    states = [world.case()]
+    states.append(engine.confirm(world.profile, "acme", "extended"))
+    go_to(states[-1].deadline_on + timedelta(days=1))  # late again, and not yet looked at
+    states.append(world.case())
+    for case in states:
+        for grievance in (engine.NO_REPLY, engine.REFUSED):
+            with pytest.raises(engine.ComplaintNotDueError, match="already"):
+                engine.send_complaint(world.profile, case, world.transport, grievance=grievance)
+    assert len(formal_complaints(world)) == 1
+    assert world.case().complaint_on == first
+    assert cycle.complaints_awaiting_approval(world.profile) == []
+
+
+def test_complaints_that_wait_for_an_ok_never_list_a_company_already_complained_to(complained):
+    world = complained
+    world.profile.save_settings(auto_complaints=False)
+    case = engine.confirm(world.profile, "acme", "extended")
+    go_to(case.deadline_on + timedelta(days=1))
+    assert cycle.complaints_awaiting_approval(world.profile) == []
+    report = world.cycle()
+    assert report.complaints_waiting == [] and report.complaints == []
+    assert world.case().status is Status.ICO_READY
+
+
+def test_a_new_round_can_be_complained_about_again(complained):
+    """Once per round, not once for ever: the request goes again months later, is ignored
+    again, and that round gets its own complaint."""
+    world = complained
+    engine.confirm(world.profile, "acme", "removed")
+    again = world.case().next_action_on
+    go_to(again)
+    world.cycle()
+    go_to(again + timedelta(days=1))
+    world.cycle()
+    case = world.case()
+    assert case.status is Status.SENT and case.round == 2 and case.complaint_on is None
+    go_to(case.deadline_on + timedelta(days=1))
+    assert world.cycle().complaints == ["acme Ltd"]
+    assert len(formal_complaints(world)) == 2
+
+
 def test_a_complaint_after_a_refusal_never_says_they_did_not_reply(world):
     """The grievance follows the case as it stands, not what the caller last saw."""
     world.cycle()

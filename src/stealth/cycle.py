@@ -14,7 +14,7 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from stealth import addresses, autopilot, emails, followups, reach, relevance, senders
-from stealth.cases import engine
+from stealth.cases import deadlines, engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
 from stealth.core import clock
@@ -24,7 +24,7 @@ from stealth.forms import flow
 from stealth.forms.window import FormWindow
 from stealth.inbox.processor import InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
-from stealth.profiles.models import MailAccount
+from stealth.profiles.models import MailAccount, Settings
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -56,8 +56,23 @@ def _overdue(case: Case, today: date) -> bool:
     return case.deadline_on is not None and case.deadline_on < today
 
 
-def _complaint_due(case: Case, today: date) -> bool:
+def _late(case: Case, today: date) -> bool:
     return case.status in (Status.SENT, Status.EXTENDED) and _overdue(case, today)
+
+
+def _complaint_due(case: Case, today: date) -> bool:
+    """Late, and not yet complained to in this round: a company gets one formal complaint."""
+    return _late(case, today) and not case.complained
+
+
+def _late_again(case: Case, today: date, settings: Settings) -> bool:
+    """Waiting again after this round's formal complaint (it answered, took more time or was
+    sent what it asked for), late again, and the complaint has had as long as any other."""
+    return (
+        _late(case, today)
+        and case.complaint_on is not None
+        and deadlines.ico_ready_on(case.complaint_on, settings) <= today
+    )
 
 
 def complaints_awaiting_approval(profile: Profile) -> list[Case]:
@@ -77,11 +92,16 @@ def _update_states(
     """Moves that need no email. With `hold`, letters due again wait for approval as drafts."""
     today = clock.local_date(jurisdiction_of(profile).tz)
     conn = profile.conn
+    settings = profile.settings()
     for case in all_cases(conn):
         if case.status is Status.REPLIED and _overdue(case, today):
             # They answered, but nobody has said what it meant. A complaint might be wrong.
             transition(conn, case, Status.NEEDS_YOU, reason="reply needs reading, deadline passed")
             report.needs_you.append(case.broker_name)
+        elif _late_again(case, today, settings):
+            # Never a second formal complaint: the regulator is next, and that is the person's.
+            transition(conn, case, Status.ICO_READY, reason="late again after the complaint")
+            report.ico_ready.append(case.broker_name)
         elif _complaint_due(case, today) and not case.contact:
             # A web-form company with no email: only a person can chase it.
             transition(conn, case, Status.NEEDS_YOU, reason="deadline passed, no email address")
@@ -138,7 +158,11 @@ def _send_complaints(
     on_autopilot = autopilot.is_on(settings)
     if on_autopilot:
         # A refusal gets the same formal complaint, with the refusal as the grievance.
-        refused = [c for c in all_cases(profile.conn) if c.status is Status.REFUSED and c.contact]
+        refused = [
+            c
+            for c in all_cases(profile.conn)
+            if c.status is Status.REFUSED and c.contact and not c.complained
+        ]
         due = refused + due
     remaining = max(0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction))
     report.complaints_held = max(0, len(due) - remaining)

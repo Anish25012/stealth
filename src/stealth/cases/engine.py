@@ -598,6 +598,15 @@ def send_complaint(
             hint="Nothing more was sent. They have until the date on the company's page to answer.",
         )
     person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
+    if case.complaint_on:
+        # It has answered, been given more time or been chased since, and may be late again.
+        # It still gets one formal complaint in a round: after that comes the regulator.
+        raise ComplaintNotDueError(
+            f"A formal complaint has already been sent to {case.broker_name}, on "
+            f"{format_date(case.complaint_on)}.",
+            hint="Nothing more was sent. A company gets one formal complaint for each request. "
+            f"If it still isn't put right, the next step is {jurisdiction.regulator_short}.",
+        )
     if not case.contact:
         raise ProfileError(
             f"Stealth has no email address for {case.broker_name}.",

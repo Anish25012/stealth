@@ -122,6 +122,12 @@ LATE = "Their reply was due by {deadline}. The next daily check sends them a for
 LATE_ASK = (
     "Their reply was due by {deadline}. A formal complaint is ready: Stealth sends it when you say."
 )
+# Late for a second time in one round. A company gets one formal complaint for each request.
+LATE_AGAIN = (
+    "A formal complaint went to them on {complaint}, and their reply was due again by "
+    "{deadline}. They won't get a second complaint: once the first has had its time, Stealth "
+    "will say that you can go to the ICO."
+)
 # A missed deadline, when complaints wait for the person's OK (the default).
 COMPLAINT_WAITING = StatusInfo("Deadline passed", "you", "action")
 # On Autopilot: letters to core companies, and complaints after a refusal, go by themselves.
@@ -143,11 +149,11 @@ def overdue(case: Case, today: date) -> bool:
 def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
     """The badge and list for a case. A missed deadline needs the person, unless complaints
     go automatically; on Autopilot, core drafts and refusals don't need them either."""
-    if overdue(case, today) and case.contact and not autopilot.complaints_automatic(settings):
+    if can_complain(case, today) and not autopilot.complaints_automatic(settings):
         return COMPLAINT_WAITING
     if autopilot.handles_draft(settings, case):
         return AUTOPILOT_SENDS
-    if autopilot.is_on(settings) and case.status is Status.REFUSED and case.contact:
+    if autopilot.is_on(settings) and case.status is Status.REFUSED and can_complain(case, today):
         return AUTOPILOT_COMPLAINS
     return STATUS[case.status]
 
@@ -165,12 +171,18 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
         )
     elif settings is not None and autopilot.is_on(settings) and case.status is Status.REFUSED:
         text = AUTOPILOT_REFUSED if case.contact else text
+    elif overdue(case, today) and case.complained:
+        text = LATE_AGAIN
     elif overdue(case, today):
         # With no address there is nobody to email a complaint to.
         text = FORM_LATE if not case.contact else LATE if automatic else LATE_ASK
     elif case.status is Status.NEEDS_YOU and (case.method == "form" or not case.contact):
         text = FORM_LATE
-    return text.format(deadline=_on(case.deadline_on), next=_on(case.next_action_on))
+    return text.format(
+        deadline=_on(case.deadline_on),
+        next=_on(case.next_action_on),
+        complaint=_on(case.complaint_on),
+    )
 
 
 # Overview ----------------------------------------------------------------------------------
@@ -443,8 +455,13 @@ def can_skip(case: Case) -> bool:
 
 
 def can_complain(case: Case, today: date) -> bool:
-    """A formal complaint can go after a refusal, or once the deadline has passed."""
-    return bool(case.contact) and (case.status is Status.REFUSED or overdue(case, today))
+    """A formal complaint can go after a refusal, or once the deadline has passed: one in a
+    round, so not to a company that has already had this round's."""
+    return (
+        bool(case.contact)
+        and not case.complained
+        and (case.status is Status.REFUSED or overdue(case, today))
+    )
 
 
 def plural(count: int, one: str, many: str | None = None) -> str:
