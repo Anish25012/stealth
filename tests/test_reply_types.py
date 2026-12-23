@@ -1401,7 +1401,37 @@ DELETED_WITH_A_DOUBT = [
 ]
 
 
-@pytest.mark.parametrize("text", DELETED_WITH_A_DOUBT)
+_LIST = "We have removed you from our mailing list. "
+_KEPT = " We will retain your invoices for six years."
+# Beside the marketing answer the reply says something about the data itself: deleted in words
+# no rule knows, not deleted, not yet, refused, or only that the request is finished. Which of
+# these it is, is not for a list of wordings to say. All of them are the person's to read.
+SAYS_MORE_THAN_MARKETING = [
+    _LIST + "Your personal data has been destroyed." + _KEPT,
+    _LIST + "We have wiped your personal data." + _KEPT,
+    _LIST + "Your personal data is now removed from our systems." + _KEPT,
+    _LIST + "The erasure of your personal data is complete." + _KEPT,
+    _LIST + "We have completed the erasure of your personal data, subject to our legal duties.",
+    _LIST + "Your personal data has been removed from our systems, subject to our legal duties.",
+    _LIST + "We no longer hold your personal data, unless the law requires it.",
+    _LIST + "We have not only done that but also deleted your personal data." + _KEPT,
+    _LIST + "We do not sell data and have deleted yours." + _KEPT,
+    _LIST + "We will delete your personal data within 30 days.",
+    _LIST + "We have not deleted your personal data because the law requires us to keep it.",
+    _LIST + "We have not deleted your personal data.",
+    _LIST + "We have not yet deleted your personal data. We will do so next week.",
+    _LIST + "We cannot delete your personal data.",
+    _LIST + "Your request has now been fully actioned.",
+    # One for each kind of word, alone: of deleting, of keeping, and of what is held.
+    _LIST + "Anything else will be wiped in due course.",
+    _LIST + "We still hold your order history.",
+    _LIST + "Your account remains open.",
+    "You have been unsubscribed from our marketing emails. Your personal data is now removed "
+    "from our systems." + _KEPT,
+]
+
+
+@pytest.mark.parametrize("text", DELETED_WITH_A_DOUBT + SAYS_MORE_THAN_MARKETING)
 def test_a_deletion_put_in_doubt_is_for_the_person_and_is_never_chased(world, text):
     """ "Removed, but not surely" used to mean only "unsubscribed", which Autopilot chases. A
     plain deletion with a doubt beside it is unsure too now, and was chased as if it were the
@@ -1423,7 +1453,10 @@ def test_a_deletion_put_in_doubt_is_for_the_person_and_is_never_chased(world, te
         "We have removed you from our mailing list. You have been unsubscribed from our "
         "newsletters.",
         "You will no longer receive marketing emails.",
-        "We have removed you from our mailing list. We have not deleted your personal data.",
+        "We have removed your email address from our marketing list.",
+        "We have opted you out.",
+        "Thank you for getting in touch. We have removed you from our mailing list.\n\n"
+        "Kind regards,\nCustomer Support",
     ],
 )
 def test_an_answer_that_only_stops_marketing_is_still_chased(world, text):
