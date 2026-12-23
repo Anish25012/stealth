@@ -37,7 +37,7 @@ from stealth import autopilot
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
-from stealth.core.errors import MailSendError, StealthError
+from stealth.core.errors import StealthError
 from stealth.db import events
 from stealth.inbox import classifier, responses
 from stealth.inbox.responses import Reading
@@ -160,9 +160,17 @@ def due(profile: Profile) -> list[FollowUp]:
     return found
 
 
-# This many refusals one after another and a check stops answering: it is probably the mail
-# provider saying "too much today" (which reads the same as a bad address), not the companies.
-REFUSALS_IN_A_ROW = 3
+def _last_chance(item: FollowUp) -> date:
+    """The last day this answer can still go, for putting the nearest first.
+
+    After its company's deadline an answer isn't sent any more: a person reads the reply
+    instead, or a complaint goes. Two kinds can wait: an answer to an ID request (that case has
+    no deadline while it waits), and a phone number for a company that has already settled."""
+    deadline = item.case.deadline_on
+    settled = item.case.status in (Status.NO_DATA, Status.REMOVED)
+    if deadline is None or (item.kind == "phone" and settled):
+        return date.max
+    return deadline
 
 
 def send_due(
@@ -173,24 +181,15 @@ def send_due(
     failed: list[str] = []
     settings = profile.settings()
     delay = settings.send_delay_seconds
-    today = clock.local_date(jurisdiction_of(profile).tz)
-
-    def last_chance(item: FollowUp) -> date:
-        """The day after which this answer is no longer sent, for putting the nearest first."""
-        deadline = item.case.deadline_on
-        if deadline is None or (item.kind == "phone" and deadline < today):
-            return date.max  # still sent after the deadline: it can wait a day
-        return deadline
-
     # "Emails a day, at most" covers these too. What doesn't fit stays due and goes on a later
-    # day, unless its company's deadline passes first: after that a person reads the reply
-    # instead (`_kind`). So the nearest deadline goes first, and the one held back is the one
-    # with time to spare. Sorting keeps a company's two answers in their order.
+    # day, unless its last chance passes first: so the nearest goes first, and the one held
+    # back is the one with time to spare. Sorting keeps a company's two answers in their order.
+    #
+    # Every try uses one of the day's places, whether or not it goes. A refusal can leave a
+    # copy in the person's own mailbox, a dropped line can mean the email went, and a server
+    # that is down fails them all alike: so a check never tries more than the day has room for.
     room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
-    used = refused = 0
-    for number, item in enumerate(sorted(due(profile), key=last_chance)):
-        if used >= room or refused >= REFUSALS_IN_A_ROW:
-            break
+    for number, item in enumerate(sorted(due(profile), key=_last_chance)[:room]):
         if number:
             sleep(delay)
         round_ = item.case.round
@@ -204,19 +203,9 @@ def send_due(
                 )
             else:
                 case = responses.send_response(profile, item.case, transport, actor=autopilot.ACTOR)
-        except MailSendError:
-            # Refused outright, so nothing left the mailbox and none of the day's room is used:
-            # a company whose address fails every day doesn't keep the others waiting.
-            refused += 1
-            failed.append(item.case.broker_name)
-            continue
         except StealthError:
-            # The server couldn't be reached, the sign-in failed, or the line dropped part-way.
-            # The email may have gone, and the next would fail the same way: this one counts.
-            used += 1
             failed.append(item.case.broker_name)
             continue
-        used, refused = used + 1, 0
         what = "chase" if item.kind == "chase" else "response"
         autopilot.record(profile, case, what, REASONS[item.kind], round=round_, asked=item.kind)
         sent.append(case.broker_name)
