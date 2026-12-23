@@ -200,13 +200,18 @@ def test_a_refusal_nobody_can_be_named_for_still_says_what_happened():
 @pytest.mark.parametrize("code", [WRONG_NAME, OUT_OF_DATE, 10, 62])
 def test_the_antivirus_is_not_blamed_for_a_sites_own_bad_certificate(code):
     """Out of date, or made out to another name: the antivirus only passed it on."""
+    asked = []
 
-    def never(*_, **__):
-        raise AssertionError("no need to look at who signed it")
+    def norton(*_, **__):
+        asked.append(1)
+        return "Norton Web/Mail Shield"
 
-    message, hint = tls.blocked("acme.test", "acme.test", exc=_failure(code), issuer=never)
-    assert message.startswith("Stealth couldn't confirm it was really talking to acme.test")
+    failure = _failure(code)
+    assert tls.unknown_signer(failure) is False
+    message, hint = tls.blocked("acme.test", "acme.test", exc=failure, issuer=norton)
+    assert message == "Stealth couldn't confirm it was really talking to acme.test, so it stopped."
     assert "out of date, made out to another name" in hint
+    assert asked == []  # no need to look at who signed it
 
 
 @pytest.mark.parametrize("code", [UNTRUSTED_ROOT, 0x800B010A, 0x800B0112, 18, 19, 20, 21, None])
@@ -323,6 +328,22 @@ def test_a_website_the_antivirus_blocks_says_so_and_looks_only_where_it_was_allo
     # The look at who signed it goes to the address that was checked as public, never to
     # wherever the name points by then.
     assert looked == [("company.test", 8443, public)]
+
+
+def test_a_website_with_its_own_bad_certificate_is_not_put_down_to_the_antivirus(monkeypatch):
+    from stealth.core.errors import StealthError
+
+    monkeypatch.setattr(policy_fetch, "_addresses", lambda host, port=443: ["93.184.216.34"])
+
+    def send(host, port, addresses, target):
+        raise _failure(WRONG_NAME)
+
+    monkeypatch.setattr(policy_fetch, "_send", send)
+    monkeypatch.setattr(tls, "presented_issuer", _norton)
+    with pytest.raises(StealthError) as err:
+        policy_fetch.http_get("https://company.test/privacy")
+    assert err.value.message.startswith("Stealth couldn't confirm it was really talking to")
+    assert "ntivirus (" not in err.value.message
 
 
 def test_the_look_at_who_signed_it_goes_to_the_address_it_is_given(monkeypatch):

@@ -501,6 +501,40 @@ def test_a_download_the_antivirus_blocks_says_so(install, monkeypatch, tmp_path)
     assert not (tmp_path / "updates").exists()
 
 
+def _refused_download(install, monkeypatch, code, proxies=None):
+    import ssl
+    import urllib.request
+    from urllib.error import URLError
+
+    from stealth.core import tls
+
+    def refuse(url):
+        failure = ssl.SSLCertVerificationError("the certificate could not be trusted")
+        failure.verify_code = code
+        raise URLError(failure)
+
+    install.open = refuse
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies or {})
+    monkeypatch.setattr(tls, "presented_issuer", lambda *a, **k: "Norton Web/Mail Shield")
+    with pytest.raises(app_update.UpdateError) as err:
+        install()
+    return err.value.message
+
+
+def test_a_download_refused_for_its_own_bad_certificate_is_not_put_down_to_the_antivirus(
+    install, monkeypatch
+):
+    wrong_name, unknown_signer = 0x800B010F, 0x800B0109
+    general = "Stealth couldn't confirm it was really talking to GitHub, so it stopped."
+    assert _refused_download(install, monkeypatch, wrong_name) == general
+    assert "Norton" in _refused_download(install, monkeypatch, unknown_signer)
+
+
+def test_a_download_through_a_proxy_does_not_go_round_it_to_look(install, monkeypatch):
+    proxies = {"https": "http://proxy.test:3128"}
+    assert "Norton" not in _refused_download(install, monkeypatch, 0x800B0109, proxies)
+
+
 def test_a_download_with_no_connection_keeps_its_message(install, monkeypatch):
     from urllib.error import URLError
 
