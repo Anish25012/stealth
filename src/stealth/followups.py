@@ -163,11 +163,10 @@ def due(profile: Profile) -> list[FollowUp]:
 def _last_chance(item: FollowUp) -> date:
     """The last day this answer can still go, for putting the nearest first.
 
-    Most answers go only while their case is waiting on the company's reply ("replied"): once
-    the deadline has passed, a person reads the reply instead. Two kinds can wait. An answer
-    to an ID request: that case has no deadline while it waits. And a phone number for a case
-    that isn't waiting on a reply: the company has settled, or has only acknowledged, and the
-    number is still sent after the deadline."""
+    Most answers go only while the company's reply is waiting to be dealt with ("replied"): at
+    the first check after the deadline, it goes to a person instead. Two kinds can wait. An
+    answer to an ID request: that case has no deadline while it waits. And a phone number for
+    a case in any other status: the number is still sent after the deadline."""
     deadline = item.case.deadline_on
     waits = item.kind == "phone" and item.case.status is not Status.REPLIED
     if deadline is None or waits:
