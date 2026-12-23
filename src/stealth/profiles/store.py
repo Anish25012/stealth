@@ -257,9 +257,6 @@ DELETING = ".deleting-"  # before a profile's id: its folder on the way out, nev
 HALF_DELETED = "Stealth stopped while it was deleting this person."
 
 
-log = logging.getLogger("stealth.profiles")
-
-
 def _rekey(conn: Connection, key: bytes) -> None:
     """Re-encrypt the whole database under `key`."""
     # SQLCipher re-encrypts every page. Leave WAL mode first, so no page stays in the

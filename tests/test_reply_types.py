@@ -470,6 +470,29 @@ def test_an_acknowledgement_that_asks_outright_for_the_number_is_shown_and_answe
         assert len(w.bodies_to("privacy@acme.example")) == 2
 
 
+def test_two_answers_on_their_last_day_and_room_for_one(profile):
+    """A trade-off, written down. An acknowledgement that asks outright for the number arrives
+    after its own deadline, another company's question arrives on its last day, and the day has
+    room for one email. Neither answer can wait: the first goes to the person once this check
+    is over, the second tomorrow. The one whose deadline came first is sent; the other company's
+    question is put to the person. Nothing is complained about and nothing goes twice."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = two_written_a_day_apart(profile, smtp, imap)  # zeta's deadline is a day before acme's
+        last_day = w.case("acme").deadline_on
+        go_to(last_day)
+        w.reply("zeta", ACKNOWLEDGED_AND_ASKS_FOR_THE_NUMBER, day=last_day)
+        w.reply("acme", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("zeta").status is Status.NEEDS_YOU
+        go_to(last_day + timedelta(days=1))
+        report = w.cycle()
+        assert report.followups == [] and report.complaints == []
+        assert w.case("acme").status is Status.NEEDS_YOU
+        assert len(w.bodies_to("privacy@acme.example")) == 1
+        assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
 def test_an_answer_to_an_id_request_waits_behind_one_whose_time_is_nearly_up(profile):
     """A case waiting on an ID request has no deadline, so its answer can go any day."""
     go_to(START)
@@ -1330,3 +1353,82 @@ def test_wording_seen_in_real_replies(body, kind):
 def test_unclear_replies_still_go_to_the_person(body):
     reading = classifier.classify("Re: your request", body)
     assert not (reading.confident and reading.kind in (classifier.NO_DATA, classifier.REMOVED))
+
+
+# Two older ways of acting on a reply that did not ask what the careful reading asks -----------
+
+DELETED_WITH_A_DOUBT = [
+    "We have deleted your data. We will retain your invoices for six years.",
+    "We have deleted the data of another customer.",
+    "We have deleted your ticket. Your request is still under review.",
+    "We have deleted your personal data from our systems. We will keep a minimal record of this "
+    "request to comply with our legal obligations.",
+    "Your personal data has been deleted. We will retain your email address on our suppression "
+    "list so that you are not contacted again.",
+    "We have deleted your data. However, some information may remain in backups for up to 30 days.",
+    "We have erased your personal data. If you write to us again, we will respond within 5 "
+    "working days.",
+]
+
+
+@pytest.mark.parametrize("text", DELETED_WITH_A_DOUBT)
+def test_a_deletion_put_in_doubt_is_for_the_person_and_is_never_chased(world, text):
+    """ "Removed, but not surely" used to mean only "unsubscribed", which Autopilot chases. A
+    plain deletion with a doubt beside it is unsure too now, and was chased as if it were the
+    same: the case went back to "Letter sent", and a formal complaint followed that said no
+    answer had come."""
+    assert answer(world, text).followups == []
+    assert world.case().status is Status.REPLIED
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == []
+    assert world.case().status is Status.NEEDS_YOU
+    assert len(world.bodies_to(COMPANY)) == 1  # the first letter, and nothing since
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We have removed you from our mailing list.",
+        "You have been unsubscribed from our marketing emails.",
+    ],
+)
+def test_an_answer_that_only_stops_marketing_is_still_chased(world, text):
+    assert answer(world, text).followups == ["acme Ltd"]
+
+
+@pytest.mark.parametrize(
+    "more",
+    [
+        "We have closed your request.",
+        "If we do not hear from you within 7 days we will close your request.",
+        "Requests sent by email will not be actioned.",
+        "Please send your request to dpo@other.example instead.",
+    ],
+)
+def test_a_repeated_question_with_something_new_beside_it_is_not_filed(world, more):
+    """A question Stealth has already answered is filed when it comes again. Only the question
+    was compared, so the same question with "we have closed your request" after it was filed
+    unseen, and a formal complaint followed."""
+    assert answer(world, RELATIONSHIP).followups == ["acme Ltd"]
+    day = LATER + timedelta(days=3)
+    go_to(day)
+    world.reply("acme", RELATIONSHIP + " " + more, day=day)
+    world.cycle()
+    assert world.case().status is Status.REPLIED
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == []
+    assert world.case().status is Status.NEEDS_YOU
+
+
+def test_a_repeat_that_cannot_be_compared_is_not_filed(world):
+    """The earlier reply's file has gone, so nobody can say the two are the same."""
+    assert answer(world, RELATIONSHIP).followups == ["acme Ltd"]
+    stored = world.profile.conn.execute(
+        "SELECT path FROM message WHERE direction = 'in' AND kind = 'reply'"
+    ).fetchone()["path"]
+    (world.profile.folder / stored).unlink()
+    day = LATER + timedelta(days=3)
+    go_to(day)
+    world.reply("acme", RELATIONSHIP, day=day)
+    world.cycle()
+    assert world.case().status is Status.REPLIED
