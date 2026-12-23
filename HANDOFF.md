@@ -12,6 +12,21 @@ released. Do not merge, tag, release or send anything without the maintainer say
 push to `sync/wip` (the maintainer said no on 23 December). Start no other new work: anything
 new goes in the queue below.
 
+**The 0.5.0 installer to try** is from GitHub's run 51449130712 on 26e3a9d (artifact
+`stealth-Windows`, a zip holding `Stealth-0.5.0-windows-setup.exe`):
+https://github.com/Anish25012/stealth/actions/runs/51449130712/artifacts/17711379537
+That run: Windows 2,651 passed, 1 skipped; Linux 2,645 passed, 7 skipped; none failed. The
+installer was scanned with Defender, refused the pretend run as administrator, installed,
+smoke-tested, uninstalled and installed again while locked. GitHub's Windows machine has
+elevation type 1. The run shows as failed only because the Mac job is cancelled (no Mac
+runner). On the desktop the whole suite at 354d52e had 3 failures, the antivirus-only
+`test_loopback_tls` cases. Artifacts expire after 90 days. This paragraph is in a commit
+that is not pushed, so that the installer above stays the one built from the branch's tip;
+it goes up with the next push.
+
+A wake-up was set in the Claude session of 23 December for 27 December 00:53, to start step
+1 below. It only fires if that session is still open; otherwise start step 1 by hand.
+
 **The in-app updater has had its first real test.** On the desktop the maintainer went from
 0.4.0 to 0.4.1 with "Install now", with the antivirus running, and Settings then said 0.4.1.
 If the message is missed, the update is still offered in Settings.
