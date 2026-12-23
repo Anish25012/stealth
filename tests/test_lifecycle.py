@@ -770,6 +770,35 @@ def test_the_answer_to_an_id_request_cites_the_law_and_restarts_the_clock(world)
     assert case.ref in sent["Subject"]
 
 
+def test_an_answer_to_an_id_request_is_never_sent_twice(world):
+    """Asked twice with the case as it was before the first answer went, nothing more is sent."""
+    world.cycle()
+    world.reply(text="Please send a copy of your passport so we can verify your identity.")
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    go_to(date(2026, 1, 25))
+    before = world.case()
+    responses.send_response(world.profile, before, world.transport)
+    sent = len(world.smtp.delivered)
+    with pytest.raises(ProfileError, match="hasn't asked"):
+        responses.send_response(world.profile, before, world.transport)
+    assert len(world.smtp.delivered) == sent
+
+
+def test_a_chase_is_never_sent_twice(world):
+    world.cycle()
+    world.reply(text="We have unsubscribed you from our newsletter.")
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    before = world.case()
+    if before.status is not Status.REPLIED:
+        engine.confirm(world.profile, "acme", "replied")
+        before = world.case()
+    responses.send_chase(world.profile, before, world.transport, actor="stealth")
+    sent = len(world.smtp.delivered)
+    with pytest.raises(ProfileError, match="no reply to chase"):
+        responses.send_chase(world.profile, before, world.transport, actor="stealth")
+    assert len(world.smtp.delivered) == sent
+
+
 def test_nothing_to_answer_is_refused(world):
     world.cycle()
     with pytest.raises(ProfileError):

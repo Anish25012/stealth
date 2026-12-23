@@ -23,7 +23,7 @@ from stealth.cases.engine import (
     details_for,
     jurisdiction_of,
 )
-from stealth.cases.state import TRANSITIONS, Case, Status, transition
+from stealth.cases.state import TRANSITIONS, Case, Status, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.inbox import classifier
@@ -125,6 +125,7 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
 def send_response(
     profile: Profile, case: Case, transport: Transport, *, actor: str = "you"
 ) -> Case:
+    case = find_case(profile.conn, case.broker_id)  # as it stands now: never answer twice
     asked = what_they_asked(profile, case)
     if asked is None:
         raise ProfileError(f"{case.broker_name} hasn't asked for anything Stealth can answer.")
@@ -147,6 +148,7 @@ def send_response(
 
 def send_chase(profile: Profile, case: Case, transport: Transport, *, actor: str) -> Case:
     """Ask a company whose reply was vague to confirm the erasure. Their deadline doesn't move."""
+    case = find_case(profile.conn, case.broker_id)  # as it stands now: never chase twice
     if case.status is not Status.REPLIED or not case.deadline_on:
         raise ProfileError(f"{case.broker_name} has no reply to chase.")
     message = response_message(profile, case, "chase")
@@ -224,6 +226,7 @@ def send_follow_up(
 ) -> Case:
     """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
     waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
+    case = find_case(profile.conn, case.broker_id)  # as it stands now
     if kind in ("form", "relationship") and (
         case.status is not Status.REPLIED or not case.deadline_on
     ):
