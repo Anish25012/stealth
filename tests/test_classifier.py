@@ -1076,3 +1076,104 @@ def test_a_plain_acknowledgement_still_needs_nothing(text):
 def test_a_plain_automatic_reply_still_needs_nothing(text):
     reading = c.classify(AUTOMATIC, text)
     assert reading.needs_nothing, reading
+
+
+# Found by an independent review of the rules above -----------------------------------------
+
+RECEIVED = "We have received your request. "
+STILL_HIDES_SOMETHING = [
+    "We won't respond to requests sent by email.",
+    "We can't process requests by email.",
+    "Requests sent by email won't be actioned.",
+    "Requests sent by email cannot be processed.",
+    "We are not able to deal with your request.",
+    "We have closed your request.",
+    "Your request is closed.",
+    "Your ticket is now closed.",
+    "We will not be taking any further action.",
+    "Please visit https://privacy.acme.example/form to submit your request.",
+    "Please direct your request to dpo@acme.example.",
+    "Privacy requests should be sent to dpo@acme.example.",
+    "Requests must be made through our portal.",
+    "Please let us know your account number.",
+    "Could you confirm the email address on your account?",
+    # A courtesy in the same sentence doesn't excuse a real request before it.
+    "Please complete the attached form and do not hesitate to call us with questions.",
+    "Please send us your account number, as we may need it to find you.",
+    "For urgent matters or data protection requests please email dpo@acme.example.",
+    "If you wish to contact us about a data protection matter, please email dpo@acme.example.",
+]
+ONLY_A_FOOTER = [
+    "For more information, please contact us at help@acme.example.",
+    "If you have questions, please contact us.",
+    "Please contact us if you have any questions.",
+    "For any queries, please email help@acme.example.",
+    "If you do not hear from us within one month, please contact us.",
+    "If you have received this message by mistake, please contact the sender.",
+    "You must not copy or disclose this message.",
+    "Before we process your request we will check our records.",
+    "Our offices have been closed for the holiday.",
+    "To view your ticket, please log in at https://help.acme.example.",
+    "Please note that our offices are closed on bank holidays.",
+    "Please keep this email for your records.",
+    "Please allow up to one month for a full response.",
+    "Please be assured that we take your privacy seriously.",
+    "Please quote reference 48213 in any further correspondence.",
+    "Please see our privacy policy at https://acme.example/privacy for more details.",
+    "Please visit our website for more information about how we use personal data.",
+    "You do not need to do anything further.",
+    "There is no need to reply to this email.",
+    "Please do not reply to this email, as this mailbox is not monitored.",
+    "If you have any questions about our privacy policy, please contact us.",
+]
+
+
+@pytest.mark.parametrize("text", STILL_HIDES_SOMETHING)
+def test_an_acknowledgement_with_one_of_these_in_it_is_not_filed_away(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert not reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize("text", ONLY_A_FOOTER)
+def test_an_everyday_footer_does_not_stop_an_acknowledgement_being_filed(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "We may need a further two months to respond.",
+        "It may take up to a further two months.",
+        "The law allows an extension of up to two further months for complex requests.",
+        "We reserve the right to extend this period by a further two months.",
+        "Please note the period may in complex cases be extended by two months.",
+    ],
+)
+def test_more_ways_of_saying_an_extension_is_only_possible(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert not (reading.kind == c.EXTENDED and reading.confident), reading
+
+
+@pytest.mark.parametrize(
+    ("kinds", "text"),
+    [
+        ((c.ID_REQUESTED, c.INFO_REQUESTED), "We don't need you to verify your identity."),
+        ((c.ID_REQUESTED, c.INFO_REQUESTED), "We may contact you to verify your identity."),
+        (
+            (c.ID_REQUESTED, c.INFO_REQUESTED),
+            "If necessary, we will ask you to verify your identity.",
+        ),
+        ((c.ID_REQUESTED, c.INFO_REQUESTED), "You may be asked to verify your identity."),
+        ((c.ID_REQUESTED, c.INFO_REQUESTED), "You may be required to provide proof of identity."),
+        ((c.PROCESSOR,), "We aren't acting as a data processor here."),
+        ((c.PROCESSOR,), "We don't act as a data processor."),
+        ((c.REFUSED,), "We haven't refused your request."),
+        ((c.REFUSED,), "We aren't refusing your request; we are still working on it."),
+    ],
+)
+def test_the_opposite_or_the_merely_possible_is_never_a_sure_reading(kinds, text):
+    """Each of these sure readings makes Autopilot write something by itself: a push-back on
+    an ID request, a letter to another company, a formal complaint."""
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert not (reading.kind in kinds and reading.confident), reading
