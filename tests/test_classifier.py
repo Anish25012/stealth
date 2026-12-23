@@ -907,3 +907,172 @@ def test_saying_an_extension_is_possible_is_not_taking_one(text):
 def test_taking_an_extension_is_still_read_confidently(text):
     reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
     assert reading.kind == c.EXTENDED and reading.confident, reading
+
+
+# "Just confirming they got it" and "an automatic reply" are filed away without a word to the
+# person, and the company's time limit runs on. So such a reply must hold nothing they need.
+MORE_THAN_AN_ACKNOWLEDGEMENT = {
+    "asks for the account number": (
+        "Thank you for your email. We have received your request. To proceed, please reply "
+        "with your account number and the email address you registered with."
+    ),
+    "only takes requests through a portal": (
+        "We acknowledge receipt of your request. Please note that we only accept such requests "
+        "through our online portal; requests sent by email will not be actioned."
+    ),
+    "wants a form back by post": (
+        "We have received your request and will respond within 30 days. Before we can start, "
+        "you must complete the attached form and return it by post."
+    ),
+    "points to another address": (
+        "Thank you for contacting us. Your request has been logged. Unfortunately this address "
+        "is not monitored for privacy matters. Please write to our Data Protection Officer at "
+        "dpo@acme.example."
+    ),
+    "wants a phone call": (
+        "Thank you for your message. We have received your request. Please call us on 0800 000 "
+        "000 to complete your request."
+    ),
+    "will do nothing": (
+        "We have received your request. As you are not a customer, we will take no further action."
+    ),
+    "wants a fee": "We acknowledge your request. A fee of 10 pounds is payable before we proceed.",
+    "will close it unless answered": (
+        "We have received your request. We will close this request if we do not hear from you "
+        "within 7 days."
+    ),
+    "has closed it": "We have received your request. Your request has been closed.",
+    "nobody will read it": (
+        "Thank you for getting in touch. We have received your message. This inbox is not "
+        "monitored and you will not receive a reply."
+    ),
+    "considers it closed": (
+        "Your request has been received. We consider this matter closed and will not be "
+        "corresponding further."
+    ),
+    "does not answer such requests": (
+        "We have received your request. We do not respond to requests of this kind."
+    ),
+    "wants it sent again": (
+        "Thank you for your email, which has been received. Please resend your request from the "
+        "email address registered on your account."
+    ),
+    "has put it on hold": "We have received your request. It has been placed on hold.",
+    "needs something first": (
+        "We acknowledge receipt of your request. You will need to tell us which of our brands "
+        "you have used before we can begin."
+    ),
+}
+AUTOMATIC = "Automatic reply: Erasure request"
+AUTOMATIC_BUT_NOT_NOTHING = {
+    "the mailbox is no longer read": (
+        "This mailbox is no longer monitored. Please send data protection requests to "
+        "privacy@acme.example."
+    ),
+    "no requests by email": (
+        "Thank you for your email. Please note we do not process privacy requests by email. "
+        "Visit https://acme.example/privacy-request to submit your request."
+    ),
+    "they have left": (
+        "I have left the company. Please contact legal@acme.example for all privacy matters."
+    ),
+    "away, and write elsewhere": (
+        "I am out of the office until 5 January. For data protection requests please email "
+        "dpo@acme.example instead; this mailbox is not monitored in my absence."
+    ),
+    "rejected": "Your request has been rejected because it was not sent from a verified address.",
+    "not delivered": (
+        "This is an automated response. Your message was not delivered: this address does not "
+        "accept incoming email."
+    ),
+}
+STILL_NOTHING_TO_DO = [
+    "We acknowledge receipt of your request. We will respond within one month.",
+    "Thank you for your request, which we received today. Our team will reply as soon as possible.",
+    "Thank you for contacting us. Your request has been logged under reference 48213 and will "
+    "be reviewed by our privacy team. If you have any questions in the meantime, please contact "
+    "us at privacy@acme.example.",
+    "This is an automated response to confirm we have received your email. Please do not reply "
+    "to this message, as this mailbox is not monitored. We aim to respond within 30 days.",
+    "We have received your request and it is being processed. You do not need to do anything "
+    "further.",
+    "We acknowledge receipt of your email. Please quote reference 48213 in any future "
+    "correspondence.",
+    "Your request has been received. Please allow up to one month for a full response. Should "
+    "you need any further help, do not hesitate to get in touch.",
+    "Thank you for your email. We have received your request and no further action is required "
+    "from you at this time.",
+    "We acknowledge receipt of your request dated 1 December. We will respond within one "
+    "calendar month of receipt. Kind regards, The Privacy Team",
+    "Thank you for contacting Acme. This is an automated acknowledgement. A member of our team "
+    "will be in touch shortly. Please do not reply to this email.",
+    "Your request has been registered with reference number DSR-12345. We will get back to you "
+    "within one month. You can read our privacy notice at https://acme.example/privacy.",
+    "We have received your email and will reply within 5 working days. If your enquiry is "
+    "urgent, please call us on 0800 000 000.",
+    "Thank you for your email. We have received your request and passed it to our Data "
+    "Protection Officer, who will respond within one month.",
+    "We have received your request. There is nothing further you need to do; we will write to "
+    "you within one month.",
+    "We acknowledge receipt of your request. Our offices will be closed from 24 December to 2 "
+    "January, and we will respond as soon as possible after that.",
+    "Thank you for your email. We have received your request. If you did not make this request, "
+    "please reply to this email to let us know.",
+    "We have received your email. If you need to update your request, please reply to this "
+    "email quoting your reference number.",
+    "We acknowledge receipt of your request. This email and any attachments are confidential. "
+    "If you have received this email in error, please contact the sender and delete it.",
+    "We acknowledge receipt of your request. We do not accept any liability for the contents "
+    "of this email.",
+    "Your request has been logged. We do not need anything further from you at this stage.",
+    "We have received your request. Please note this mailbox is only monitored during office "
+    "hours.",
+    "We acknowledge receipt of your request. If you do not receive a response within one month, "
+    "please let us know.",
+    "We have received your request. We will only process your personal data for the purpose of "
+    "responding to it.",
+    "We acknowledge receipt of your request. Your details will not be processed for any other "
+    "purpose.",
+    "We have received your request. You need take no further action.",
+    "We have received your request. Here is what you need to know: we reply within one month.",
+    "We acknowledge receipt of your request. There is no fee payable for a request like yours.",
+    "We have received your email. We are dealing with a high number of requests, so please bear "
+    "with us until we can respond.",
+    "We acknowledge receipt of your request. Acme Ltd does not accept liability for the "
+    "contents of this email.",
+]
+STILL_ONLY_AUTOMATIC = [
+    "I am out of the office until 5 January and will reply on my return.",
+    "I am out of the office until 5 January. For urgent matters please contact my colleague at "
+    "jane@acme.example.",
+    "Thank you for your email. We have received your request and will reply within one month.",
+    "I am on annual leave with limited access to email. I will respond when I am back.",
+]
+
+
+@pytest.mark.parametrize(
+    "text", MORE_THAN_AN_ACKNOWLEDGEMENT.values(), ids=MORE_THAN_AN_ACKNOWLEDGEMENT.keys()
+)
+def test_an_acknowledgement_that_asks_refuses_or_redirects_is_not_filed_away(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert not reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize(
+    "text", AUTOMATIC_BUT_NOT_NOTHING.values(), ids=AUTOMATIC_BUT_NOT_NOTHING.keys()
+)
+def test_an_automatic_reply_with_something_in_it_is_not_filed_away(text):
+    reading = c.classify(AUTOMATIC, text)
+    assert not reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize("text", STILL_NOTHING_TO_DO)
+def test_a_plain_acknowledgement_still_needs_nothing(text):
+    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
+
+
+@pytest.mark.parametrize("text", STILL_ONLY_AUTOMATIC)
+def test_a_plain_automatic_reply_still_needs_nothing(text):
+    reading = c.classify(AUTOMATIC, text)
+    assert reading.needs_nothing, reading

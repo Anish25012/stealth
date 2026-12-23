@@ -105,6 +105,45 @@ def answer(world, text):
     return world.cycle()
 
 
+# An acknowledgement with more in it: shown, never filed away ---------------------------------
+
+PORTAL_ONLY = (
+    "We acknowledge receipt of your request. Please note that we only accept such requests "
+    "through our online portal; requests sent by email will not be actioned."
+)
+
+
+def test_an_acknowledgement_that_wont_act_on_email_is_shown_not_complained_about(world):
+    """Filed as "just confirming they got it", it was never shown, and a month later Autopilot
+    complained that the company hadn't answered. It had, with what the person needed to know."""
+    report = answer(world, PORTAL_ONLY)
+    assert world.case().status is Status.REPLIED  # a reply to read
+    assert report.followups == []
+
+    go_to(START + timedelta(days=45))
+    report = world.cycle()
+    assert report.complaints == []
+    assert world.case().status is Status.NEEDS_YOU
+    assert len(world.bodies_to(COMPANY)) == 1  # the first letter, and nothing since
+
+
+def test_a_plain_acknowledgement_still_leaves_the_clock_running(world):
+    answer(world, "We acknowledge receipt of your request. We will respond within one month.")
+    assert world.case().status is Status.SENT
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == ["acme Ltd"]
+
+
+def test_an_unsure_acknowledgement_is_not_called_nothing_to_do(world):
+    from stealth_app import views
+
+    answer(world, PORTAL_ONLY)
+    suggestion = views.suggestion(world.profile, world.case(), {"acme.example"})
+    assert suggestion.kind == classifier.ACKNOWLEDGED and not suggestion.confident
+    assert "Nothing to do" not in suggestion.advice
+    assert "Read it" in suggestion.advice
+
+
 # Device IDs: held nothing, never a complaint -------------------------------------------------
 
 

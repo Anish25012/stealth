@@ -569,6 +569,64 @@ RULES = [
     ),
 ]
 
+# More than "we've got it" ------------------------------------------------------------------
+# An acknowledgement or an automatic reply is filed away without a word to the person, so it must
+# hold nothing they need: nothing asked of them, no "we won't deal with it here", no "closed", no
+# "write to someone else". Any of these makes the reading unsure, and a person looks.
+ASKS = re.compile(
+    r"\b(please|kindly)\s+(\w+\s+)?(reply|respond|confirm|complete|fill|call|phone|ring|write|"
+    r"send|re-?send|provide|supply|submit|return|forward|contact|e-?mail|log\s?in|sign\s?in)\b|"
+    r"\byou\s+(must|(will\s+)?need\s+to(?!\s+know\b)|have\s+to|"
+    r"(are|will\s+be)\s+required\s+to)\b|"
+    r"\bwe\s+(will\s+|shall\s+|do\s+|still\s+)?(need|require)\s+(you|your|a|an|the|some|"
+    r"further|more|additional|proof|confirmation)\b|"
+    r"\bbefore\s+we\s+(can|could|are\s+able|will|start|begin|proceed|process)\b|"
+    r"(?<!no )(?<!free of )\b(fee|charge)\b[^.]{0,40}\b(payable|required|applies|due)\b"
+)
+# ...unless the sentence is only a courtesy: "if you have any questions, please contact us".
+COURTESY = re.compile(
+    r"\bif\s+you\s+(have|need|require|would\s+like|want)\s+(any|anything|further|more|other|"
+    r"additional|help|assistance|support|to\s+(discuss|speak|talk|know\s+more))\b|"
+    r"\bif\s+you\s+(need|want|wish|would\s+like)\s+to\s+(update|change|amend|add|withdraw|cancel|"
+    r"check|track|view|follow\s+up|get\s+in\s+touch|contact)\b|"
+    r"\bshould\s+you\s+(have|need|require|wish)\b|"
+    r"\b(if|should|where|in\s+case)\s+we\s+(need|require)\b|"
+    r"\b(may|might)\s+(need|require|ask|contact)\b|\bif\s+you\s+did\s+not\b|"
+    r"\bhesitate\b|\bfeel\s+free\b|\burgent(ly)?\b|\bfor\s+your\s+records\b|"
+    r"\bin\s+error\b|\bintended\s+recipient\b|"
+    r"\b(nothing|no\s+(further\s+)?action)\b[^.]{0,30}\b(need|needed|required|necessary)\b"
+)
+# "Requests", "such requests", "privacy requests by email": what a company won't deal with here,
+# as opposed to "we do not process your data for marketing".
+_REQUESTS = r"(\w+\s+){0,3}(requests?|enquir\w+|inquir\w+|e-?mails?|messages?|correspondence)\b"
+WONT_DEAL = re.compile(
+    rf"\b(only|solely)\s+(accept|process|handle|action|deal\s+with|respond\s+to|consider)\s+"
+    rf"{_REQUESTS}|"
+    r"\b(we|our\s+\w+|this\s+(team|mailbox|address|inbox|office|department|company|account))\s+"
+    r"(will|shall|can|do|does|did)\s*(not|n't)\s+(be\s+)?"
+    r"((respond|reply|correspond|deal|answer)\w*|"
+    r"accept(?!\s+(any\s+)?(liability|responsibility))\w*|"
+    rf"(process|handle|consider|action|read)\w*\s+{_REQUESTS})|"
+    r"\b(requests?|e-?mails?|messages?|correspondence|enquir\w+|inquir\w+)\s+(\w+\s+){0,4}"
+    r"will\s+not\s+be\s+(actioned|processed|read|answered|considered|responded|dealt|accepted|"
+    r"reviewed)\b|"
+    r"\bwe\s+(\w+\s+){0,2}(take|taking|took|taken)\s+no\s+(further\s+)?action\b|"
+    r"\bno\s+(further\s+)?action\s+will\s+be\s+taken\b|"
+    r"\bwill\s+not\s+receive\s+a\s+(reply|response)\b|"
+    r"\b(has|have|had)\s+(now\s+)?been\s+(closed|rejected|declined|cancelled|canceled)\b|"
+    r"\b(is|are|been|placed|put)\s+(currently\s+)?on\s+hold\b|"
+    r"\b(consider|regard|treat)\w*\s+(this|the|your)\s+(matter|request|case|ticket|enquiry|"
+    r"inquiry)\s+(as\s+)?(now\s+)?(closed|resolved|complete|completed)\b|"
+    r"\bwill\s+(now\s+)?close\s+(this|the|your)\s+(request|ticket|case|matter|file|enquiry|"
+    r"inquiry)\b|"
+    r"\b(request|ticket|case|matter|file|enquiry|inquiry)\s+will\s+(now\s+)?be\s+closed\b|"
+    r"\b(not|n't)\s+(been\s+)?delivered\b|\bundeliverable\b|"
+    r"\bdoes\s+not\s+accept(?!\s+(any\s+)?(liability|responsibility))\b|"
+    r"\b(have|has)\s+left\s+(the\s+)?(company|organisation|organization|business|firm|team)\b|"
+    r"\bno\s+longer\s+(works?|employed|with\s+(the|us)|monitored|in\s+use|used|active|valid|"
+    r"available)\b"
+)
+
 # Where quoted text starts. Everything from here down is ignored.
 QUOTE_STARTS = [
     re.compile(r"^\s*on\s.{0,120}\bwrote:\s*$", re.IGNORECASE),
@@ -692,6 +750,14 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n{2,}|\n(?=[-*•]\s)", text) if s.strip()]
 
 
+def _more_than_received(sentence: str) -> bool:
+    """The sentence asks the person for something, or says the request won't be dealt with, is
+    closed, or belongs somewhere else."""
+    if WONT_DEAL.search(sentence):
+        return True
+    return bool(ASKS.search(sentence)) and not COURTESY.search(sentence)
+
+
 def _list_only(sentence: str) -> bool:
     """ "We have removed you from our mailing list": removal from a list, with no word of data
     being deleted in the same sentence ("but have not deleted your data" is no such word)."""
@@ -805,6 +871,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         confident = False  # off a mailing list, and nothing else: that isn't erasure
     if kind == VERIFY_LINK and not urls:
         confident = False  # "click the link below", and no link: a person looks
+    if kind in (ACKNOWLEDGED, AUTO_REPLY) and any(_more_than_received(s) for s in sentences):
+        confident = False  # never filed away as nothing to do: a person reads it
     if kind == REMOVED and best.get(REMOVED, (0.0, ""))[0] < STRONG:
         confident = False  # only "unsubscribed" or "no more marketing": not an erasure
     quote = best.get(kind, (0.0, ""))[1]
