@@ -129,6 +129,17 @@ def demo_server() -> Iterator[object]:
                     os.environ[key] = value
 
 
+def _unseen_form_window(server: object) -> None:
+    """Have the demo fill its form in a browser window nobody sees.
+
+    The window is a real one, for the person to watch. A machine with no screen (the Linux
+    checks) can't open one, and the picture of the filled form never came."""
+    from stealth.scan.assisted import SearchWindow
+
+    unseen = SearchWindow(headless=True)
+    server.dashboard.demo.search_window = lambda: unseen  # type: ignore[attr-defined]
+
+
 def _browser(playwright: object) -> object:
     errors = []
     for channel in CHANNELS:
@@ -275,6 +286,7 @@ def _shoot_theme(
             _advance_setup(page, server, target, setup_done, ports)
         if name == "form-review":
             page.request.post(f"{base}/settings/forms", form={"csrf": csrf, "forms": "show"})
+            _unseen_form_window(server)
         problems.clear()
         page.goto(base + path)
         if name == "form-review":
