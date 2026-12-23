@@ -1368,6 +1368,21 @@ DELETED_WITH_A_DOUBT = [
     "We have deleted your data. However, some information may remain in backups for up to 30 days.",
     "We have erased your personal data. If you write to us again, we will respond within 5 "
     "working days.",
+    # The deletion is not the first thing said, is said at the end of a long sentence, or is
+    # said in other words: the reader sees all of the reply, where one kept sentence did not.
+    "We have removed you from our mailing list. We have deleted your personal data. We will "
+    "retain your invoices for six years.",
+    "You have been removed from our marketing list and your account has been closed. Your "
+    "personal data has been deleted. We will retain your email address on our suppression list.",
+    "Further to your recent correspondence with our privacy team regarding the personal "
+    "information which our company and its subsidiaries may process in connection with the "
+    "products and services that we offer to customers in the United Kingdom and elsewhere, we "
+    "have deleted your data. We will retain your invoices for six years.",
+    "We have already initiated the necessary procedures to remove your personal data from our "
+    "database. This process will be completed within the next few business days. All relevant "
+    "data will be permanently deleted from our systems. We will retain your invoices for six "
+    "years.",
+    "We have deleted your data, but will keep your invoices.",
 ]
 
 
@@ -1432,3 +1447,21 @@ def test_a_repeat_that_cannot_be_compared_is_not_filed(world):
     world.reply("acme", RELATIONSHIP, day=day)
     world.cycle()
     assert world.case().status is Status.REPLIED
+
+
+def test_a_reply_read_before_stealth_kept_what_kind_of_removal_it_was_is_not_chased(world):
+    """A reply stored by an earlier version says "removed, not surely" and no more. Whether
+    that was a mailing list or a doubted deletion can't be told from it, so it is the person's."""
+    world.profile.save_settings(autopilot=False)
+    answer(world, "You have been unsubscribed from our marketing emails.")
+    row = world.profile.conn.execute(
+        "SELECT id, classification FROM message WHERE direction = 'in' AND kind = 'reply'"
+    ).fetchone()
+    stored = json.loads(row["classification"])
+    assert stored.pop("marketing_only") is True
+    world.profile.conn.execute(
+        "UPDATE message SET classification = ? WHERE id = ?", (json.dumps(stored), row["id"])
+    )
+    world.profile.conn.commit()
+    world.profile.save_settings(autopilot=True)
+    assert world.cycle().followups == []
