@@ -22,7 +22,14 @@ from dataclasses import dataclass, field
 from stealth.cases.engine import OUTCOMES, apply_outcome
 from stealth.cases.state import Case, Status, all_cases, transition
 from stealth.inbox import classifier
-from stealth.inbox.processor import ACTS_ON, _body_text, _can_apply, _stored, outcome_of
+from stealth.inbox.processor import (
+    ACTS_ON,
+    _body_text,
+    _can_apply,
+    _sent_on,
+    _stored,
+    outcome_of,
+)
 from stealth.profiles.store import Profile
 
 WAITING = (Status.REPLIED, Status.REFUSED, Status.ID_REQUESTED)
@@ -92,7 +99,7 @@ def reread(profile: Profile, *, live: bool = False) -> Report:
             and reading.confident
             and reading.kind in ACTS_ON
             and not reading.needs_nothing
-            and _can_apply(case, reading)
+            and _can_apply(case, reading, _sent_on(profile, case, message))
         )
         if acts:
             outcome = outcome_of(reading.kind)

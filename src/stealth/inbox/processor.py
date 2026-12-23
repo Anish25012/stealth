@@ -253,7 +253,7 @@ def handle(
         profile, case, reading, proven, message, matcher.domains[case.id], get, report
     ):
         return
-    _act_on(profile, case, reading, proven, report, message_id, path)
+    _act_on(profile, case, reading, proven, report, message_id, path, message)
 
 
 def _verified(
@@ -298,6 +298,7 @@ def _act_on(
     report: InboxReport,
     message_id: str,
     path: str,
+    message: EmailMessage,
 ) -> None:
     if proven and followups.file_repeat(profile, case, reading):
         report.acknowledged.append(case.broker_name)
@@ -305,7 +306,12 @@ def _act_on(
     if reading.needs_nothing and case.status in AWAITING_REPLY:
         report.acknowledged.append(case.broker_name)  # filed on the case; the clock keeps running
         return
-    if proven and reading.confident and reading.kind in ACTS_ON and _can_apply(case, reading):
+    if (
+        proven
+        and reading.confident
+        and reading.kind in ACTS_ON
+        and _can_apply(case, reading, _sent_on(profile, case, message))
+    ):
         apply_outcome(
             profile,
             case,
@@ -331,9 +337,29 @@ def _act_on(
     report.replies.append(case.broker_name)
 
 
-def _can_apply(case: Case, reading: Classification) -> bool:
+def _sent_on(profile: Profile, case: Case, message: EmailMessage) -> date:
+    """The day the company sent this reply: its own date, when that's believable (not in the
+    future, not before the letter it answers), otherwise the day Stealth read it."""
+    tz = jurisdiction_of(profile).tz
+    today = clock.local_date(tz)
+    try:
+        stamp = email.utils.parsedate_to_datetime(str(message.get("Date", "")))
+    except (TypeError, ValueError):
+        return today
+    if stamp.tzinfo is None:
+        return today
+    day = clock.to_local_date(stamp, tz)
+    earliest = case.last_request_on or today
+    return day if earliest <= day <= today else today
+
+
+def _can_apply(case: Case, reading: Classification, sent_on: date) -> bool:
     target = OUTCOMES[outcome_of(reading.kind)]
     if target is Status.EXTENDED and case.relevant_time is None:
+        return False
+    if target is Status.EXTENDED and case.deadline_on is not None and sent_on > case.deadline_on:
+        # A company has to say it needs longer within the first month. Said after the deadline
+        # has passed, it isn't taken on trust: the person reads it and decides.
         return False
     if target is Status.REFUSED and case.complaint_on:
         return False  # refused after a complaint means the ICO: a person takes that step

@@ -210,6 +210,30 @@ def test_an_extension_moves_the_deadline(world):
     assert case.deadline_on == date(2026, 4, 15)
 
 
+def test_an_extension_claimed_after_the_deadline_is_not_taken_on_trust(world):
+    """A company must say it needs longer within the first month. Saying so after the deadline
+    has passed doesn't quietly buy it two more: the person sees the reply and decides."""
+    world.cycle()
+    go_to(date(2026, 2, 20))  # five days late
+    text = "Due to the complexity of your request we need a further two months."
+    world.reply(text=text, day=date(2026, 2, 20))
+    report = process_inbox(world.profile, world.mailbox, world.brokers)
+    case = world.case()
+    assert case.status is Status.REPLIED and report.replies == ["acme Ltd"]
+    assert case.deadline_on == date(2026, 2, 15)  # not moved
+
+
+def test_an_extension_sent_in_time_counts_even_if_stealth_reads_it_late(world):
+    world.cycle()
+    text = "Due to the complexity of your request we need a further two months."
+    world.reply(text=text, day=date(2026, 2, 10))  # sent inside the month
+    go_to(date(2026, 2, 20))  # the computer was off until after the deadline
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    case = world.case()
+    assert case.status is Status.EXTENDED
+    assert case.deadline_on == date(2026, 4, 15)
+
+
 def test_a_request_for_id_stops_the_clock(world):
     world.cycle()
     world.reply(text="Please send a copy of your passport so we can verify your identity.")
