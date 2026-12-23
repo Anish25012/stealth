@@ -597,3 +597,43 @@ def test_a_form_date_must_be_real_and_go_with_done(ready):
     assert "in the future" in run("forms", "--done", "192-com", "--on", "2026-12-07").output
     assert "goes with --done" in run("forms", "--on", "2026-11-24").output
     assert "isn't a date" in run("forms", "--done", "192-com", "--on", "24 Nov").output
+
+
+def test_recovery_rotate_always_says_when_old_backups_are_left(ready, monkeypatch):
+    """The new code is on the screen and "your old code will stop working, here and for your
+    backups" has been said. If the backups then can't be replaced, for whatever reason, the
+    person has to be told the old ones still open with the old code."""
+    from stealth import backup
+
+    monkeypatch.setattr(backup, "can_back_up", lambda profile: True)
+
+    def offline(profile, where):
+        raise ConnectionResetError("the network went")  # not one of Stealth's own errors
+
+    monkeypatch.setattr(backup, "replace_all", offline)
+    monkeypatch.setattr("stealth.mail.factory.open_drive", lambda profile: object())
+    result = run("recovery", "rotate", "--yes")
+    assert "Your new recovery code: " in result.output
+    assert "Old backups still open with the old code" in result.output
+    assert result.exit_code == 2  # and the unexpected error is still reported as one
+
+
+def test_recovery_rotate_says_so_when_the_profile_will_not_open_afterwards(ready, monkeypatch):
+    from stealth.core.errors import StealthError
+    from stealth.profiles.store import ProfileStore
+
+    real = ProfileStore.rotate_recovery
+
+    def rotate_then_break(self, profile_id):
+        code = real(self, profile_id)
+
+        def refuse(*args, **kwargs):
+            raise StealthError("Stealth couldn't reach your computer's password store.")
+
+        monkeypatch.setattr(ProfileStore, "open", refuse)
+        return code
+
+    monkeypatch.setattr(ProfileStore, "rotate_recovery", rotate_then_break)
+    result = run("recovery", "rotate", "--yes")
+    assert "Your new recovery code: " in result.output
+    assert "Old backups still open with the old code" in result.output
