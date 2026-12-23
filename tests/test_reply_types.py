@@ -340,9 +340,9 @@ ONLY_THE_NUMBER = (
 
 
 def test_a_phone_answer_for_a_company_still_open_does_not_wait(profile):
-    """Here the company hasn't settled anything: once its deadline passes, the reply goes to
-    the person and the number is no longer sent by itself. So this phone answer is as urgent
-    as its deadline, and goes before one with days to spare."""
+    """Here the company's reply is waiting to be dealt with: soon after its deadline it goes
+    to the person, and the number is no longer sent by itself. So this phone answer is as
+    urgent as its deadline, and goes before one with a day to spare."""
     go_to(START)
     with LocalSmtp() as smtp, LocalImap("pw") as imap:
         w = two_written_a_day_apart(profile, smtp, imap)  # zeta's deadline is a day before acme's
@@ -356,6 +356,74 @@ def test_a_phone_answer_for_a_company_still_open_does_not_wait(profile):
         assert w.cycle().followups == ["acme Ltd"]
         assert len(w.bodies_to("privacy@acme.example")) == 2
         assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
+ACKNOWLEDGED_AND_THE_NUMBER = (
+    "This is to acknowledge receipt of your request. We will respond within one month. Please "
+    "reply with your phone number in international format."
+)
+DELETED_AND_THE_NUMBER = (
+    "We have deleted your personal data. We could not process the phone number because it does "
+    "not include a country code. Please reply with the number in international format."
+)
+
+
+def test_a_phone_answer_to_an_acknowledgement_waits_behind_one_whose_time_is_nearly_up(profile):
+    """An acknowledgement that asks for the number leaves the case waiting, and the number is
+    still sent after the deadline. So it can wait a day. Sorted by its deadline (here already
+    past) it took the day's one place, and the other company's answer was never sent."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = two_written_a_day_apart(profile, smtp, imap)  # zeta's deadline is a day before acme's
+        last_day = w.case("acme").deadline_on
+        go_to(last_day)
+        w.reply("zeta", ACKNOWLEDGED_AND_THE_NUMBER, day=last_day)
+        w.reply("acme", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["acme Ltd"]
+        assert w.case("zeta").status is Status.SENT
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert len(w.bodies_to("privacy@acme.example")) == 2
+        assert len(w.bodies_to("privacy@zeta.example")) == 2
+
+
+def test_a_phone_answer_after_a_deletion_waits_behind_one_whose_time_is_nearly_up(profile):
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = AutoWorld(profile, smtp, imap, registry(email_broker("acme"), email_broker("zeta")))
+        profile.save_settings(autopilot=True, auto_complaints=False)
+        w.cycle()
+        last_day = w.case("zeta").deadline_on
+        profile.save_settings(daily_send_limit=1)
+        go_to(last_day)
+        w.reply("acme", DELETED_AND_THE_NUMBER, day=last_day)
+        w.reply("zeta", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("acme").status is Status.REMOVED
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["acme Ltd"]
+
+
+def test_an_answer_to_an_id_request_waits_behind_one_whose_time_is_nearly_up(profile):
+    """A case waiting on an ID request has no deadline, so its answer can go any day."""
+    go_to(START)
+    with LocalSmtp() as smtp, LocalImap("pw") as imap:
+        w = AutoWorld(profile, smtp, imap, registry(email_broker("acme"), email_broker("zeta")))
+        profile.save_settings(autopilot=True, auto_complaints=False)
+        w.cycle()
+        last_day = w.case("zeta").deadline_on
+        profile.save_settings(daily_send_limit=1)
+        go_to(last_day)
+        w.reply(
+            "acme",
+            "Before we can action your request we need to verify your identity.",
+            day=last_day,
+        )
+        w.reply("zeta", RELATIONSHIP, day=last_day)
+        assert w.cycle().followups == ["zeta Ltd"]
+        assert w.case("acme").status is Status.ID_REQUESTED
+        go_to(last_day + timedelta(days=1))
+        assert w.cycle().followups == ["acme Ltd"]
 
 
 # Phone numbers -----------------------------------------------------------------------------------
