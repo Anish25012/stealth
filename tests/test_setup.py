@@ -468,6 +468,7 @@ def test_a_database_that_is_busy_or_out_of_room_is_not_called_damaged(
     page = html.unescape(client.get("/").text)
     assert "damaged" not in page
     assert "Your data is safe" not in page  # Stealth doesn't know that either
+    assert "Nothing was sent" not in page  # nor that
     assert "couldn't read or save this person's information just now" in page
     assert "free space" in page and "Close anything else that's using Stealth" in page
 
@@ -487,6 +488,22 @@ def test_people_does_not_offer_the_recovery_code_when_its_file_has_gone(client, 
     page = " ".join(html.unescape(client.get("/people").text).split())
     assert "still on this computer" in page
     assert "don't delete them if you want to keep it" in page
+
+
+def test_the_recovery_code_is_not_offered_for_an_empty_database(client, store):
+    """With the key lost and the database emptied, there is nothing for the code to unlock:
+    People and the error page say the same."""
+    lost, _ = store.create()
+    with store.open(lost) as profile:
+        profile.save_person(Person(display_name="A Person", names=["A Person"], emails=[]))
+    store.secrets.delete(keys.key_name(lost))
+    for name in ("stealth.db-wal", "stealth.db-shm"):
+        (store.root / lost / name).unlink(missing_ok=True)
+    (store.root / lost / "stealth.db").write_bytes(b"")
+    for path in ("/people", "/"):
+        page = " ".join(html.unescape(client.get(path).text).split())
+        assert "the recovery code from setup can unlock it" not in page, path
+        assert "Close anything else that's using Stealth" in page, path
 
 
 def test_people_opens_when_the_password_store_fails_in_a_way_of_its_own(client, store, monkeypatch):
@@ -557,6 +574,7 @@ def test_a_damaged_database_is_never_called_safe(client, store, monkeypatch):
     assert page.status_code == 500
     assert "Your data is safe" not in page.text
     assert "may be damaged" in page.text
+    assert "Nothing was sent" not in page.text  # more than the page can know
     assert 'href="/people"' in page.text
 
 

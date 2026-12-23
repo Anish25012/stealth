@@ -49,7 +49,7 @@ from stealth_app.dashboard import (
     redirect,
     render,
 )
-from stealth_app.workspace import CANT_UNLOCK_HERE, CLOSE_AND_RETRY
+from stealth_app.workspace import hint_for
 
 log = logging.getLogger("stealth.app")
 
@@ -872,8 +872,7 @@ def _why_not(half_deleted: bool, exc: Exception, left: str, folder: Path) -> str
     # Delete is the only button beside this, and it is not the way out.
     said += " Their information is still on this computer."
     if isinstance(exc, DatabaseKeyError):
-        try_this = CANT_UNLOCK_HERE if (folder / "key.wrapped").exists() else CLOSE_AND_RETRY
-        return f"{said} {try_this[:-1]}, and don't delete them if you want to keep it."
+        return f"{said} {hint_for(folder)[:-1]}, and don't delete them if you want to keep it."
     return f"{said} Don't delete them if you want to keep it."
 
 
