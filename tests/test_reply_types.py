@@ -1507,6 +1507,15 @@ WHAT_THEY_HAVE = [
     "We have no other information.",
     "We have not found you elsewhere.",
     "We deleted the account that was connected to you.",
+    "Your order history is still here if you need it.",
+    "Your membership is still active for another year.",
+    "The only thing we can find is your email address.",
+    "The only thing we can see is your order from 2021.",
+    "You are not registered elsewhere.",
+    "You are not subscribed elsewhere.",
+    "We only have a small number of orders from you.",
+    "We only have a limited order history for you.",
+    "There are orders connected with you.",
     "We don't hold any other details.",
 ]
 # The same words where they say nothing about what is held. These replies are still chased.
