@@ -56,6 +56,9 @@ class Reading:
     proven: bool = False  # it provably answers our letter
     phone_format: bool = False  # they asked for the phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words
+    # Those given where the reply says who controls the data. Empty for a reply read before
+    # this was kept: `stealth reread` fills it in.
+    controllers: tuple[str, ...] = ()
 
     expects_link: bool = False
 
@@ -87,6 +90,7 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         expects_link=bool(data.get("expects_link", False)),
         phone_format=bool(data.get("phone_format", False)),
         addresses=tuple(str(a) for a in data.get("addresses", ())),
+        controllers=tuple(str(a) for a in data.get("controllers", ())),
     )
 
 

@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from email.message import Message
 from html.parser import HTMLParser
 
+from stealth.custom.email_extract import registrable
+
 REMOVED = "removed"
 NO_DATA = "no_data"
 ID_REQUESTED = "id_requested"
@@ -109,6 +111,89 @@ COMMITTED = re.compile(
 EXPECTED = re.compile(
     r"\byou (should|will) receive an? e-?mail\b[^.!?]{0,100}\.\s+"
     r"please click (on )?the links? in that e-?mail\b"
+)
+# A reading that settles a case ("deleted", "held nothing", "can't identify you") is recorded by
+# itself when the reply is proven, so wording that puts it in doubt makes it unsure and a person
+# checks. Each line is a way a reply used the words of an answer without giving one.
+DOUBT = re.compile(
+    r"\b("
+    # still being looked at, or not known yet
+    r"(reviewing|under review|awaiting|await|pending|in progress|being (processed|reviewed|"
+    r"considered))\b|will (respond|reply|be in touch|update you|let you know)\b|"
+    r"will confirm (once|when|after|whether|if)\b|not yet\b|depends? on\b|"
+    r"(establish\w*|determin\w*|check\w*|investigat\w*|know|sure|clear|confirm\w*) whether\b|"
+    # not done yet: "will have deleted", "will be deleted"
+    r"will (have|be) (deleted|erased|removed|purged)\b|"
+    # a different person, account or address; or perhaps held somewhere else
+    r"(previous|another|other|different) (tenant|customer|person|user|individual|account)\b|"
+    r"(another|other|different) (e-?mail )?address(es)?\b|may (hold|have|still)\b|"
+    r"(but|however|although)\b[^.!?]{0,60}\bmay\b|"
+    # a ticket or message was deleted, not the data
+    r"(ticket|case|message|e-?mail|enquiry|inquiry|query|thread) (has|have|was|were) "
+    r"(been )?(deleted|removed)\b|"
+    r"(deleted|removed) (your|the|this) (ticket|case|message|e-?mail|enquiry|inquiry|query|"
+    r"thread)\b|"
+    # a refusal, or a denial of having answered
+    r"(decline|refuse|reject)s?\b|never said\b"
+    r")"
+)
+# Something is kept. "Will not be retained" and "no copies are kept" say the opposite.
+KEPT = re.compile(
+    r"\b(still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains)|"
+    r"(is|are|been|be) (retained|kept)|"
+    r"(will|shall|must|to) (keep|retain)(?! you\b)|we (retain|keep)(?! you\b)|"
+    r"remains? (active|open))\b"
+)
+NOT_KEPT = re.compile(r"\b(no|not|never|nothing|none|neither|nor)\b")
+# Our own request, said back to us: "you asked us to delete...".
+ECHO = re.compile(
+    r"(?<!\bas )\byou(?: have| had|'ve)? (asked|requested|want(ed)?) (us|that|for|to)\b"
+)
+# A confident "refused" has Autopilot send a formal complaint, and a confident "wants ID" has
+# it push back. These make either reading unsure: the reply says the opposite, or only what
+# would happen.
+# "n't" has no word boundary before it ("haven't", "aren't", "don't"), so it stands apart.
+_NOT = r"(?:\b(?:not|never)|n't)"
+NOT_REFUSED = re.compile(
+    rf"({_NOT}\s+(yet\s+)?(been\s+)?(refus|declin|reject)\w*|\bnot\s+manifestly|"
+    r"\bif we (are |were )?(unable|not able|refuse|decline|reject|cannot|can't)|"
+    r"\b(still|currently)\s+(working|processing|reviewing|looking|dealing)|"
+    r"\bwe (hold|have|store) (none|nothing))\b"
+)
+NO_ID_WANTED = re.compile(
+    rf"(\b(if|should|where|in case) we (need|require)|(?:\bno|{_NOT})\s+(need|require)\w*|"
+    r"\b(may|might|could)\s+(also\s+|still\s+|later\s+)?"
+    r"(need|require|ask|request|have to|contact|be\s+(asked|required|requested))|"
+    r"\bif\s+(necessary|needed|required)|"
+    r"\b(verification|check)\s+(is\s+|was\s+|has been\s+)?(now\s+)?"
+    r"(complete|completed|successful|passed|done)|"
+    r"\bidentity\s+(has been|was|is)\s+(now\s+)?(verified|confirmed)|"
+    r"\b(have|has)\s+(now\s+)?(successfully\s+)?verified your identity)\b"
+)
+# What the law allows, or what might happen, isn't the company taking its extension.
+POSSIBLE_EXTENSION = re.compile(
+    r"\b((may|might|can|could)\s+(need\s+to\s+|have\s+to\s+)?(be\s+)?extend\w*|"
+    r"(may|might|can|could)\s+(\w+\s+){0,4}?be\s+extended|"
+    r"(may|might|could)\s+(need|take|require)|"
+    r"(allows?|permits?|entitle[sd]?)\s+(us|them|companies|organisations|organizations)\s+to\s+"
+    r"extend|(allows?|permits?|provides?\s+for)\s+(an?\s+)?extension|reserves?\s+the\s+right|"
+    r"in\s+some\s+cases|where\s+(requests|necessary|a request)|"
+    r"if\s+(we|your\s+request|the\s+request|it))\b"
+)
+WITHIN_THE_MONTH = re.compile(
+    r"\bwill\s+(respond|reply)\s+within\s+(one|a|1)\s+(calendar\s+)?month\b"
+)
+NOT_PROCESSOR = re.compile(rf"{_NOT}\s+(\w+\s+){{0,2}}?an?\s+(data\s+)?processor\b")
+SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
+MARKETING_LIST = re.compile(
+    r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
+    r"\b(lists?|e-?mails|marketing|newsletters?|campaigns?|promotions?)\b"
+)
+ERASED = re.compile(
+    r"\b(deleted|erased|purged|anonymi[sz]ed)\b(?!\s+(your|the|this)\s+(subscription|ticket|"
+    r"message|e-?mail|enquiry|query))|"
+    r"\bremoved\s+(all\s+)?(of\s+)?(your|the)\s+(personal\s+)?"
+    r"(data|information|details|records?|profile|account)\b"
 )
 CONDITIONAL = re.compile(r"\b(if|once|unless|until|provided that|subject to|after you)\b")
 
@@ -493,6 +578,217 @@ RULES = [
     ),
 ]
 
+# More than "we've got it" ------------------------------------------------------------------
+# An acknowledgement or an automatic reply is filed away without a word to the person, so it must
+# hold nothing they need: nothing asked of them, no "we won't deal with it here", no "closed", no
+# "write to someone else". Any of these makes the reading unsure, and a person looks.
+_ASKED = r"\b(?:please|kindly),?\s+(?:\w+\s+)?"
+_YOU_MUST = (
+    # "You must not copy or disclose this message" is a footer; any other "must not" isn't.
+    r"\byou\s+(?:must(?!\s+not\s+(?:copy|disclose|distribute|disseminate|print|forward|share|"
+    r"rely|use\s+(?:or|(?:this|the)\s+(?:message|e-?mail|information))\b))|"
+    r"(?:will\s+)?need\s+to(?!\s+know\b)|(?:will\s+)?have\s+to|"
+    r"(?:are|will\s+be)\s+required\s+to)\b"
+)
+_CONTACT = r"(?:reply|respond|call|phone|ring|write|contact|e-?mail|get\s+in\s+touch)\b"
+_SIGN_IN = r"(?:log\s?in|sign\s?in)\b"
+# "Please quote your reference in any reply" is a footer; "please quote your account number" isn't.
+_GIVE = (
+    r"(?:(?:confirm|complete|fill|send|re-?send|provide|supply|submit|return|forward|direct|address|"
+    r"clarify|specify|verify|validate|upload|attach|sign(?!\s?in\b))\b|"
+    r"(?:give|share)\s+(?:with\s+)?(?:us\s+)?(?:your|the|details|more|further|proof)\b|"
+    r"(?:include|quote)\s+(?!(?:(?:the|this|your|our)\s+)?(?:\w+\s+)?"
+    r"(?:ref|reference|case|ticket|request)\b))"
+)
+_LINK = r"(?:the|this|our|your)\s+(?:\w+\s+){0,3}(?:link|button|form|web\s?form|portal)\b"
+_READ_ONLY = (
+    r"(?!.{0,120}\b(?:unsubscribe|for\s+(?:more|further)|to\s+(?:learn|find|read|see|view))\b)"
+)
+# "Please send us an email" is getting in touch; "please send us your ID" is not.
+_SEND_A_MESSAGE = r"send\s+(?:us\s+)?(?:an?\s+)?(?:e-?mail|message)\b(?!\s+(?:with|containing)\b)"
+_LET_US_KNOW = r"(?:tell\s+us|let\s+us\s+know|advise)\b"
+
+# Asks no courtesy excuses, wherever it stands: something has to be given, or done.
+ASKS = re.compile(
+    rf"{_ASKED}(?!{_SEND_A_MESSAGE}){_GIVE}|"
+    rf"{_ASKED}(?:ensure|make\s+sure|be\s+sure|remember)\s+(?:that\s+)?(?:you|to)\s+(?:\w+\s+)?{_GIVE}|"
+    rf"{_ASKED}(?:click|follow|tap|use)\s+(?:on\s+)?{_LINK}{_READ_ONLY}|"
+    # "To exercise your rights, please visit...": where the request has to go.
+    r"\bto\s+(exercise|delete|erase|request|submit|make(?!\s+a\s+complaint))\b[^.]{0,80}?\b"
+    r"(please|kindly)\s+(\w+\s+)?(visit|use|go\s+to|e-?mail|contact|write|click|log\s?in)\b|"
+    rf"{_ASKED}{_CONTACT}[^.]{{0,40}}?\bwith\s+(your|a|an|the|proof|details)\b|"
+    # "Please visit our website for more information" is a footer; "...to submit your request"
+    # is where the request has to go.
+    rf"{_ASKED}(?:{_SIGN_IN}|(?:visit|use|go\s+to)\b).{{0,60}}?\band\s+{_GIVE}|"
+    rf"{_ASKED}(?:{_SIGN_IN}|(?:contact|call|write|e-?mail|visit|use|go\s+to)\b).{{0,120}}?\bto\s+"
+    r"(submit|make|complete|send|raise|lodge|file|exercise|request|delete|erase|remove)\b|"
+    r"\b(could|can|would)\s+you\s+(please\s+|kindly\s+)?(confirm|provide|send|tell|let|supply|"
+    r"clarify|specify|complete|fill|reply|respond|e-?mail|contact|give|share|upload|sign|include|"
+    r"verify)\b|"
+    rf"{_YOU_MUST}(?!\s+(?:{_CONTACT}|{_SIGN_IN}|visit\b))|"
+    r"\byou\s+should\s+(send|submit|make|write|e-?mail|contact|complete|use)\b|"
+    r"\byou\s+can\s+only\s+(send|submit|make)\b|"
+    r"\bunless\s+you\s+(confirm|reply|respond|provide|send|contact|complete)\b|"
+    # "If we need more information, we'll be in touch" asks for nothing yet.
+    # "This is where we need..." and "in this case we need..." do ask.
+    # So do "will need" and "still need", whatever comes before it.
+    r"(?:(?<!\bif )(?<!\bshould )(?<!\bin case )(?:(?<!\bwhere )|(?<=\bis where ))|"
+    r"(?=we\s+(?:will|shall|do|still)\b))"
+    r"\bwe\s+((will|shall|would|do|still|also|just|now|first|therefore)\s+){0,3}(need|require)\s+"
+    r"(you|your|a|an|the|some|further|more|additional|proof|confirmation)\b|"
+    r"(?<!\bno )(?<!\bif )(?<!\bif any )"
+    r"(?<!\bwhere )(?<!\bin case )\b(further|more|additional)\s+"
+    r"(information|details?|proof)\s+(is|are)\s+(required|needed)\b|"
+    r"\bbefore\s+we\s+(can|could|are\s+able|will|start|begin|proceed|process)\b|"
+    r"(?<!no )(?<!free of )\b(fee|charge)\b[^.]{0,40}\b(payable|required|applies|due)\b"
+)
+# Two wordings that only look like "you need to", taken out before ASKS is tried: the reason in
+# a courtesy ("if you need to update your request, please contact us"), and "there is nothing
+# you need to do" where it ends its sentence or goes straight on to what they will do.
+_NO_MORE = (
+    r"(?:\s+(?:anything\s+)?(?:further|more|else|now|right\s+now|for\s+now|yet|at\s+present|"
+    r"at\s+this\s+(?:time|stage|point)|in\s+the\s+meantime))*"
+)
+NOT_YOU_NEED_TO = re.compile(
+    r"\bif\s+you\s+need\s+to\s+(update|change|amend|add|withdraw|cancel|check|track|view|"
+    r"follow\s+up|get\s+in\s+touch|contact)\b|"
+    rf"\bnothing\s+((further|more|else)\s+)?(that\s+)?you\s+need\s+to\s+do{_NO_MORE}"
+    r"(?=\s*[.!]?\s*$|[;,:]?\s+(and\s+)?we\s+(will|shall)\b)"
+)
+# Getting in touch: an everyday footer when a courtesy is anywhere in the sentence ("please
+# contact us if you have any questions").
+ASKS_CONTACT = re.compile(rf"{_ASKED}{_CONTACT}")
+# Signing in, telling them something, or having to get in touch: excused only by a courtesy that
+# comes first ("if you want to track it, please log in").
+ASKS_AFTER_COURTESY = re.compile(
+    rf"{_ASKED}(?:{_SIGN_IN}|{_LET_US_KNOW}|{_SEND_A_MESSAGE})|"
+    rf"{_ASKED}(?:visit|go\s+to)\s+(?:https?://|www\.){_READ_ONLY}|"
+    rf"{_YOU_MUST}\s+(?:{_CONTACT}|{_SIGN_IN}|visit\b)"
+)
+# The sentence is only a courtesy: "if you have any questions, please contact us".
+COURTESY = re.compile(
+    r"\bif\s+you\s+(have|need|require|would\s+like|want)\s+(any|anything|further|more|other|"
+    r"additional|help|assistance|support|questions?|queries|concerns?|"
+    r"to\s+(discuss|speak|talk|know\s+more))\b|"
+    r"\bif\s+you\s+(need|want|wish|would\s+like)\s+to\s+(update|change|amend|add|withdraw|cancel|"
+    r"check|track|view|follow\s+up|get\s+in\s+touch|contact)\b|"
+    r"\bshould\s+you\s+(have|need|require|wish)\b|"
+    r"\b(if|should|where|in\s+case)\s+we\s+(need|require)\b|"
+    r"\b(may|might)\s+(need|require|ask|contact)\b|\bif\s+you\s+did\s+not\b|"
+    r"\bhesitate\b|\bfeel\s+free\b|\burgent(ly)?\b|\bfor\s+your\s+records\b|"
+    # The message reached the wrong reader; not "you wrote to us by mistake, contact...".
+    r"\bif\s+(you|this)\b[^.]{0,60}\b(received|reached|sent\s+to)\b[^.]{0,40}"
+    r"\b(in\s+error|by\s+mistake)\b|\bintended\s+recipient\b|"
+    r"\b(nothing|no\s+(further\s+)?action)\b[^.]{0,30}\b(need|needed|required|necessary)\b"
+)
+# "Requests", "such requests", "privacy requests by email": what a company won't deal with here,
+# as opposed to "we do not process your data for marketing".
+_REQUESTS = r"(\w+\s+){0,3}(requests?|enquir\w+|inquir\w+|e-?mails?|messages?|correspondence)\b"
+_MATTER = (
+    r"(requests?|tickets?|cases?|matters?|files?|enquir(?:y|ies)|inquir(?:y|ies)|applications?)"
+)
+# "Your request 48213", "ticket #48213", "your request (ref: 48213)".
+_NUMBERED = (
+    r"(?:[\s(\[#]{1,3}(?:ref(?:erence)?|number|no|id|[\w-]{0,20}\d[\w-]{0,20})[.:)\]]{0,2}){0,3}"
+)
+_LATELY = (
+    r"(?:(?:now|since|already|also|automatically|therefore|subsequently|then|shortly)\s+){0,2}"
+)
+_CLOSED = (
+    r"(closed|rejected|declined|cancelled|canceled|denied|dismissed|refused|withdrawn|archived|"
+    r"resolved|solved)"
+)
+_IT = rf"(it|them|((this|these|the|your)\s+)?(\w+\s+){{0,2}}{_MATTER})\b"
+# What they won't do to the request, or to the data. This only keeps a reply from being filed:
+# whether it's a refusal, which has Autopilot complain, is for RULES to say.
+_ACT_ON_IT = (
+    r"(delet|eras|remov|comply|fulfil|act(ing)?\s+(up)?on|proceed|progress|complet|grant|agree|"
+    r"honou?r)\w*"
+)
+_WONT = (
+    r"(?:(?:will|shall|can|could|do|does|did)\s*(?:not|n't)(?:\s+be\s+able\s+to)?|won't|can't|shan't|"
+    r"(?:are|is|am)\s+(?:not\s+able|unable)\s+to|(?:are|is)n't\s+able\s+to|"
+    r"(?:have|has)\s+(?:not\s+been\s+able|been\s+unable)\s+to)"
+)
+_DEALT_WITH = (
+    r"(actioned|processed|read|answered|considered|responded|dealt|accepted|reviewed|completed|"
+    r"fulfilled|granted|handled|verified)"
+)
+_PRIVACY = r"(data\s+protection|privacy|gdpr|erasure|deletion|subject\s+access)"
+WONT_DEAL = re.compile(
+    rf"\b(only|solely)\s+(accept|process|handle|action|deal\s+with|respond\s+to|consider)\s+"
+    rf"{_REQUESTS}|"
+    r"\b(we|our\s+\w+|this\s+(team|mailbox|address|inbox|office|department|company|account))\s+"
+    rf"(therefore\s+|also\s+|now\s+)?{_WONT}\s+(be\s+)?"
+    rf"({_ACT_ON_IT}|"
+    r"(respond|reply|correspond|deal|answer|help|assist)\w*|"
+    r"accept(?!\s+(any\s+)?(liability|responsibility))\w*|"
+    rf"action\s+(this|it|your)\b|"
+    rf"(process|handle|consider|action|read)\w*\s+{_REQUESTS})|"
+    r"\b(requests?|e-?mails?|messages?|correspondence|enquir\w+|inquir\w+)\s+(\w+\s+){0,4}"
+    r"(will\s+not|won't|cannot|can\s+not|can't|could\s+not|are\s+not|aren't)\s+(be\s+)?"
+    rf"{_DEALT_WITH}\b|"
+    rf"\b{_MATTER}{_NUMBERED}\s+(has|have|was|were|is|could|can|will)\s*not\s+(been?\s+)?"
+    rf"{_DEALT_WITH}\b|"
+    rf"\b{_MATTER}{_NUMBERED}\s+(is|was)\s+incomplete\b|"
+    rf"\bwe\s+no\s+longer\s+(accept|(process|handle|take|answer)\s+{_REQUESTS})\b|"
+    # Sent somewhere else: "privacy requests should be sent to...", "for data protection
+    # requests please email...". A courtesy in the same sentence doesn't excuse these.
+    r"\b(requests?|enquir\w+|inquir\w+)\s+(\w+\s+){0,3}(should|must|need\s+to|have\s+to)\s+be\s+"
+    r"(sent|made|submitted|directed|addressed|raised)\b|"
+    r"\b(requests|enquiries|inquiries)\s+(\w+\s+){0,2}go\s+to\b|"
+    rf"\b{_PRIVACY}\s+(requests|matters|enquiries|inquiries|queries)\s+(are|can|may)\s+(\w+\s+)?"
+    r"(handled|made|dealt\s+with|sent|submitted|managed)\s+(at|via|through|on|using|to|by\b.{0,60}@)|"
+    rf"\b{_PRIVACY}\s+(\w+\s+)?(requests?|matters?|enquir\w+|inquir\w+|quer\w+|issues?)\b"
+    r"[^.]{0,60}\b(please|kindly)\s+(\w+\s+)?(e-?mail|contact|write|send|use|visit|direct)\b|"
+    r"\bwe\s+(\w+\s+){0,2}(take|taking|took|taken)\s+no\s+(further\s+)?action\b|"
+    r"\bwe\s+(?:\w+\s+){0,2}?(?:not|\w+n't)\s+(?:be\s+)?(?:take|taking)\s+(?:any\s+)?"
+    r"(?:further\s+)?action\b|"
+    r"\bno\s+(further\s+)?action\s+will\s+be\s+taken\b|"
+    r"\bwill\s+not\s+receive\s+a\s+(reply|response)\b|"
+    # Whatever the subject ("your request 48213", "both of your requests", "our offices").
+    rf"\b(has|have|had)\s+{_LATELY}been\s+{_LATELY}((marked|set|recorded|treated)\s+((as|to)\s+)?)?"
+    rf"{_LATELY}{_CLOSED}\b|"
+    rf"\b(it|{_MATTER}{_NUMBERED})\s+(is|was|are|were)\s+(being\s+)?{_LATELY}{_CLOSED}\b|"
+    rf"\b(we|have|has|had)\s+{_LATELY}{_CLOSED}\s+{_IT}|"
+    rf"\b(are|am|is|be)\s+{_LATELY}(clos|reject|declin|cancell?|refus|dismiss|archiv)ing\s+{_IT}|"
+    rf"\b(will|shall|(decided|going|have)\s+to)\s+{_LATELY}(close|reject|decline|cancel|refuse|"
+    rf"dismiss|archive)\s+{_IT}|"
+    rf"\bmarked\s+{_IT}{_NUMBERED}\s+(as\s+)?{_LATELY}{_CLOSED}\b|"
+    r"\b(is|are|been|placed|put)\s+(currently\s+)?on\s+hold\b|"
+    rf"\b(consider|regard|treat)\w*\s+(this|the|your)\s+{_MATTER}\s+(as\s+)?(now\s+)?"
+    r"(closed|resolved|complete|completed)\b|"
+    rf"\b{_MATTER}{_NUMBERED}\s+will\s+{_LATELY}be\s+{_LATELY}(?!resolved|solved){_CLOSED}\b|"
+    rf"{_NOT}\s+(been\s+)?delivered\b|\bundeliverable\b|"
+    r"\bdoes\s+not\s+accept(?!\s+(any\s+)?(liability|responsibility))\b|"
+    r"\b(have|has)\s+left\s+(the\s+)?(company|organisation|organization|business|firm|team)\b|"
+    r"\bno\s+longer\s+(works?|employed|with\s+(the|us)|monitored|in\s+use|used|active|valid|"
+    r"available)\b"
+)
+# Nobody reads that mailbox. Next to "please do not reply" it's an everyday footer; on its own
+# it may mean nobody will read the request.
+NOT_READ = re.compile(
+    r"\b(mailbox|inbox|address|account)\s+is\s+not\s+(being\s+)?(monitored|read|checked)\b"
+)
+DO_NOT_REPLY = re.compile(r"\b(not|no\s+need\s+to)\s+(\w+\s+)?reply\b")
+# A line that starts a new sentence, though the one before it had no full stop: a footer line
+# can't excuse the line after it. A wrapped line ("...any questions,\nplease contact us") doesn't
+# start with a capital.
+NEW_LINE = re.compile(
+    r"\n\s*(?=(?:Please|Kindly|You|We|Your|Our|If|For|To|Should|Could|Can|Would|Before)\b)"
+)
+CONTRACTIONS = (
+    (re.compile(r"\bwon't\b"), "will not"),
+    (re.compile(r"\bcan't\b"), "cannot"),
+    (re.compile(r"\bshan't\b"), "shall not"),
+    (re.compile(r"n't\b"), " not"),
+    (re.compile(r"'ll\b"), " will"),
+    (re.compile(r"'re\b"), " are"),
+    (re.compile(r"'ve\b"), " have"),
+    (re.compile(r"'d\b"), " would"),
+    (re.compile(r"\b(it|that|this|which)'s\b"), r"\1 is"),
+)
+
 # Where quoted text starts. Everything from here down is ignored.
 QUOTE_STARTS = [
     re.compile(r"^\s*on\s.{0,120}\bwrote:\s*$", re.IGNORECASE),
@@ -539,6 +835,80 @@ def _sentence_up_to(text: str, start: int, end: int) -> str:
     return text[begins + 1 : end]
 
 
+# The one way a reply names the controller for Stealth to write to: on one line, "the controller
+# is NAME, ADDRESS" or "contact our client NAME at ADDRESS". The word alone is not enough: help
+# desks, footers and regulators are all mentioned next to "customer" or "controller". Read in the
+# company's own capitals, since every word of a name starts with one.
+_WHOSE = r"\b(?i:the|our)\s+(?:(?i:relevant)\s+)?(?:(?i:data)\s+)?"
+_OF_YOUR_DATA = r"(?:\s+(?:of|for)\s+(?:your|this|the)\s+(?:personal\s+)?(?:data|information))?"
+# Not "and": that would be two companies.
+_NAME = r"[A-Z0-9][\w&'-]*(?:\s+(?:[A-Z0-9][\w&'-]*|&|of|the|ltd|plc)){0,6}"
+_ITS_ADDRESS = (
+    r"[\s,:(<\[-]{0,4}(?:(?i:at|via|by\s+e-?mail(?:\s+at)?|e-?mail(?:\s+address)?)\b[\s:(<]{0,3})?"
+    # Whole, from its first character: a capital must not let the name before it take "S" and
+    # leave "upport@", which no longer reads as a help desk's mailbox.
+    r"(?<![A-Za-z0-9._%+-])(?P<address>[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,255}\.[A-Za-z]{2,})"
+)
+NAMES_CONTROLLER = (
+    re.compile(
+        rf"{_WHOSE}(?i:controller|client|customer){_OF_YOUR_DATA}\s+is\s+"
+        rf"(?P<name>{_NAME})?{_ITS_ADDRESS}"
+    ),
+    re.compile(
+        r"\b(?i:contact|e-?mail|write\s+to|reach\s+out\s+to|"
+        rf"(?:direct|send|submit)\s+your\s+request\s+to)\s+{_WHOSE}"
+        # "our client Retail Ltd", but not "our Customer Hub": that's one name.
+        rf"(?:(?i:controller|client|customer),|(?:[Cc]ontroller|client|customer)\b{_OF_YOUR_DATA})"
+        rf"\s*(?P<name>{_NAME})?{_ITS_ADDRESS}"
+    ),
+)
+# Not a name: a desk, a role, or somebody who only answers or acts for the company.
+HELP_DESK = re.compile(
+    r"\b(services?|support|care|success|help\w*|team|relations|experience|portal|cent(re|er)|desk|"
+    r"queries|enquiries|inquiries|contact|happiness|feedback|complaints?|tickets?|accounts?|"
+    r"manager|hotline|line|operations|representatives?|rep|officer|dpo|ico|commissioner|"
+    r"solicitors?|lawyers?|attorneys?|law|legal|advocates?|liaison|onboarding|office|affairs|"
+    r"department|dept|agents?|partners?|admin\w*|hub|privacy|data|you|your)\b",
+    re.IGNORECASE,
+)
+# The same for a mailbox: "support@", "customer.care@".
+HELP_DESK_MAILBOX = re.compile(
+    r"(^|[._+-])(support|help\w*|tickets?|casework|services?|care|info|hello|contact|enquiries|"
+    r"inquiries|sales|team|customers?|clients?|complaints?|accounts?|office|admin)($|[._+-])"
+)
+# Their addresses belong to whichever company rents the desk. An address under a company's own
+# part of one (privacy@retail.zendesk.com) is dropped by the no-subdomain rule already.
+HELP_DESK_HOST = re.compile(
+    r"^(zendesk|fresh(desk|service|works)|helpscout|intercom|kayako|gorgias|happyfox|zohodesk|"
+    r"servicenow|service-now|salesforce)\."
+)
+# "Please do not contact our client...", "to complain to the regulator, contact...".
+NOT_ABOUT_THE_CONTROLLER = re.compile(
+    rf"({_NOT}|\bcannot|\bno\s+need)\s+(\w+\s+){{0,3}}"
+    r"(controller|contact|e-?mail|write|reach|direct|send|submit)\b|"
+    r"\bsub-?\s?processors?\b|\bregulator|\bcomplain|"
+    r"\bsupervisory\b|\bombudsman\b|\bcommissioner\b|\bdear\b"
+)
+# More than one controller, anywhere in the reply: which to write to is the person's choice.
+SEVERAL_CONTROLLERS = re.compile(
+    r"\bjoint(ly)?\b[^.]{0,20}\bcontroll|\bco-?controller|"
+    r"\b(another|other|second)\s+(data\s+)?controllers?\b|"
+    r"\balso\s+(a|the|our)\s+(data\s+)?(controller|client|customer)\b"
+)
+ANOTHER_NAMED = re.compile(r"^[\s)>\],]*(and|or|&)\s+(?!who\b|they\b|it\b)")
+NO_REPLY = re.compile(
+    r"(^|[._-])(no|do[-._]?not|never)[-._]?reply|"
+    r"^(notifications?|mailer|bounces?|automated|auto|postmaster|system)\b"
+)
+# Anyone can have an address here, so its domain says nothing about the company.
+PUBLIC_MAIL = re.compile(
+    r"(.+\.)?((gmail|googlemail|outlook|icloud|me|mac|mail|zoho|fastmail|tutanota|btinternet|sky|"
+    r"virginmedia|hey|duck)\.com|tuta\.io|web\.de|qq\.com|mail\.ru|talktalk\.net|"
+    r"(yahoo|ymail|hotmail|live|gmx|proton|protonmail|pm|aol|msn|yandex)\.[a-z]{2,3}(\.[a-z]{2})?)"
+)
+WEB_NAME = re.compile(r"(?<![\w/.@-])www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.IGNORECASE)
+
+
 @dataclass(frozen=True)
 class Classification:
     kind: str
@@ -548,7 +918,12 @@ class Classification:
     urls: tuple[str, ...] = ()
     documents: bool = False  # it asks for ID documents (passport, licence, bill...)
     phone_format: bool = False  # it asks for your phone number with its country code
-    addresses: tuple[str, ...] = ()  # email addresses in their own words (not the quoted letter)
+    # Email addresses, and bare web names ("www.shop.example"), in their own words (not the
+    # quoted letter): every company the reply mentions, with `urls`.
+    addresses: tuple[str, ...] = ()
+    # Of those, the ones given as the controller's own (NAMES_CONTROLLER). An address anywhere
+    # else (a help-desk service's small print, a complaints line) isn't the controller's.
+    controllers: tuple[str, ...] = ()
 
     expects_link: bool = False
 
@@ -619,6 +994,92 @@ def _sentences(text: str) -> list[str]:
     return [s.strip() for s in re.split(r"(?<=[.!?])\s+|\n{2,}|\n(?=[-*•]\s)", text) if s.strip()]
 
 
+def _spelled_out(text: str) -> str:
+    """ "we'll" as "we will", "isn't" as "is not". Used only beside the original wording, and
+    only where a match makes a reading less sure: it must never make one surer."""
+    for pattern, words in CONTRACTIONS:
+        text = pattern.sub(words, text)
+    return text
+
+
+def _more_than_received(words: str) -> bool:
+    """The reply asks the person for something, or says the request won't be dealt with, is
+    closed, or belongs somewhere else."""
+    pieces = [_flat(piece) for s in _sentences(words) for piece in (s, *NEW_LINE.split(s))]
+    said = dict.fromkeys(version for p in pieces for version in (p, _spelled_out(p)))
+    if any(_hides_something(sentence) for sentence in said):
+        return True
+    whole = _spelled_out(_flat(words))
+    return bool(NOT_READ.search(whole)) and not DO_NOT_REPLY.search(whole)
+
+
+def _flat(text: str) -> str:
+    return " ".join(_normalise(text).split())
+
+
+def _hides_something(sentence: str) -> bool:
+    """Whether a sentence asks, refuses, closes or sends the person elsewhere.
+
+    The only excuse is a plain courtesy in the same sentence ("if you have any questions,
+    please contact us"). Narrower excuses were tried and taken out again: a reason to get in
+    touch ("for more information...", "if you do not hear from us...", "to view your
+    request..."), what they will do themselves ("before we process your request we will check
+    our records"), "nothing you have to do", and offices shut for a holiday. Five reviews each
+    found a real ask or refusal that one of them let through, so those replies are shown."""
+    if WONT_DEAL.search(sentence) or ASKS.search(NOT_YOU_NEED_TO.sub("", sentence)):
+        return True
+    courtesy = COURTESY.search(sentence)
+    asked = ASKS_AFTER_COURTESY.search(sentence)
+    if asked and not (courtesy and courtesy.start() < asked.start()):
+        return True
+    return bool(ASKS_CONTACT.search(sentence)) and not courtesy
+
+
+def _controllers(words: str) -> tuple[str, ...]:
+    """The addresses given as the controller's own, by the narrow rule at NAMES_CONTROLLER."""
+    if SEVERAL_CONTROLLERS.search(_flat(words)):
+        return ()
+    found: list[str] = []
+    for sentence in _sentences(words.replace("\u2019", "'").replace("\u00a0", " ")):
+        if NOT_ABOUT_THE_CONTROLLER.search(sentence.lower()):
+            continue
+        for line in sentence.splitlines():
+            for match in (m for rule in NAMES_CONTROLLER for m in rule.finditer(line)):
+                address = match["address"].lower()
+                local, domain = address.rsplit("@", 1)
+                if not (
+                    HELP_DESK.search(match["name"] or "")
+                    or ANOTHER_NAMED.search(line[match.end() :])
+                    or NO_REPLY.search(local)
+                    or PUBLIC_MAIL.fullmatch(domain)
+                    or HELP_DESK_MAILBOX.search(local)
+                    or HELP_DESK_HOST.search(domain)
+                    or registrable(domain) != domain
+                ):
+                    found.append(address)
+    return tuple(dict.fromkeys(found))
+
+
+def _list_only(sentence: str) -> bool:
+    """ "We have removed you from our mailing list": removal from a list, with no word of data
+    being deleted in the same sentence ("but have not deleted your data" is no such word)."""
+    if not MARKETING_LIST.search(sentence):
+        return False
+    return not any(not _negated(sentence, m.start()) for m in ERASED.finditer(sentence))
+
+
+def _kept(sentence: str) -> bool:
+    """The sentence says something is kept, and doesn't say that nothing is."""
+    return any(
+        not NOT_KEPT.search(sentence[max(0, m.start() - 40) : m.start()])
+        for m in KEPT.finditer(sentence)
+    )
+
+
+def _settles(kind: str, sentence: str) -> bool:
+    return any(r.kind == kind and r.weight >= STRONG and _matches(r, sentence) for r in RULES)
+
+
 def _negated(sentence: str, start: int) -> bool:
     return bool(NEGATION.search(sentence[max(0, start - 30) : start]))
 
@@ -641,6 +1102,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
     scores: dict[str, float] = {}
     best: dict[str, tuple[float, str]] = {}
     sentences = _sentences(text)
+    erasures: list[str] = []  # the sentences that say something was deleted or removed
+    extensions: list[str] = []  # the sentences that speak of an extension
     # Only set aside device instructions if another sentence gives a definite search result.
     separate_result = any(
         not DEVICE.search(s)
@@ -675,6 +1138,10 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
             if rule.kind in (REMOVED, NO_DATA) and conditional:
                 continue
             if _matches(rule, sentence):
+                if rule.kind == REMOVED and rule.weight >= STRONG:
+                    erasures.append(sentence)
+                if rule.kind == EXTENDED:
+                    extensions.append(sentence)
                 scores[rule.kind] = scores.get(rule.kind, 0.0) + rule.weight
                 if rule.weight > best.get(rule.kind, (0.0, ""))[0]:
                     best[rule.kind] = (rule.weight, sentence)
@@ -685,8 +1152,31 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         text,
     ):
         confident = False
+    if kind in SETTLES and (DOUBT.search(text) or any(_kept(s) for s in sentences)):
+        confident = False
+    if kind in SETTLES and any(ECHO.search(s) for s in sentences):
+        # Our request said back to us isn't an answer; one in a sentence of its own still is.
+        said = [s for s in sentences if _settles(kind, s)]
+        if all(ECHO.search(s) for s in said):
+            confident = False
+    # Both ways of writing it: these only ever make a reading less sure.
+    either = f"{text}\n\n{_spelled_out(text)}"
+    if kind == EXTENDED and (
+        WITHIN_THE_MONTH.search(either) or all(POSSIBLE_EXTENSION.search(s) for s in extensions)
+    ):
+        confident = False  # only said to be possible, or they still mean to answer in the month
+    if kind == PROCESSOR and NOT_PROCESSOR.search(text):
+        confident = False  # "we are not acting as a processor here"
+    if kind == REFUSED and NOT_REFUSED.search(either):
+        confident = False
+    if kind == ID_REQUESTED and NO_ID_WANTED.search(either):
+        confident = False
+    if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
+        confident = False  # off a mailing list, and nothing else: that isn't erasure
     if kind == VERIFY_LINK and not urls:
         confident = False  # "click the link below", and no link: a person looks
+    if kind in (ACKNOWLEDGED, AUTO_REPLY) and _more_than_received(words):
+        confident = False  # never filed away as nothing to do: a person reads it
     if kind == REMOVED and best.get(REMOVED, (0.0, ""))[0] < STRONG:
         confident = False  # only "unsubscribed" or "no more marketing": not an erasure
     quote = best.get(kind, (0.0, ""))[1]
@@ -696,7 +1186,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         not PHONE_GIVEN.search(_sentence_up_to(text, found.start(), found.end()))
         for found in PHONE_FORMAT.finditer(text)
     )
-    addresses = tuple(dict.fromkeys(a.lower() for a in EMAIL_RE.findall(words)))
+    mentioned = EMAIL_RE.findall(words) + WEB_NAME.findall(words)
+    addresses = tuple(dict.fromkeys(a.lower() for a in mentioned))
     return Classification(
         kind,
         confident,
@@ -706,6 +1197,7 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         documents,
         phone_format,
         addresses,
+        _controllers(words),
         expects_link=kind == ACKNOWLEDGED and bool(EXPECTED.search(flat)),
     )
 

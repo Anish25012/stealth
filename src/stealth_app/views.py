@@ -381,6 +381,11 @@ ADVICE = {
     "them, and asks them to search everything using your first letter's details.",
     classifier.AUTO_REPLY: "Nothing to do: it's an automatic message.",
 }
+# For those two "nothing to do" readings when Stealth isn't sure that's all the reply says.
+MAY_NEED_YOU = (
+    "It may also ask you for something, send you somewhere else or say they won't deal with "
+    "it by email. Read it before you choose."
+)
 
 
 @dataclass(frozen=True)
@@ -420,7 +425,10 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         quote=reading.quote,
         confident=reading.confident,
         outcome=outcome if outcome in choices else None,
-        advice=ADVICE.get(reading.kind, ""),
+        advice=MAY_NEED_YOU
+        if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
+        and not reading.confident
+        else ADVICE.get(reading.kind, ""),
         link=link if reading.kind == classifier.FORM_REQUIRED else None,
     )
 
