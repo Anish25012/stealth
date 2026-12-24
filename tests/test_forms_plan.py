@@ -182,6 +182,7 @@ def test_changed(person, changes):
     assert p.blockers and not p.send and not p.values
 
 
+@pytest.mark.usefixtures("held_back_features_on")  # the offer itself; it is held back for now
 def test_offer():
     s = Settings(**DEFAULT_SETTINGS)
     assert not can_offer_auto(s)

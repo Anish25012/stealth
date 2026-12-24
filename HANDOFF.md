@@ -1,11 +1,81 @@
 # Handoff
 
-**Goal now:** one release candidate that combines every open draft pull request, with the
-fixes the maintainer asked for on 23 December, reviewed by Codex from 27 December and then
-released as 0.5.0 if the maintainer says yes. **Nothing may be merged, tagged, released or sent** without
-the maintainer saying so. This file, on the `release-candidate` branch, is the handoff of record.
+**Goal now:** release 0.5.0 from the release candidate (#44). On 23 December, late, the
+maintainer said to merge #44 and publish 0.5.0 without waiting for Codex, once the steps in
+the section below have passed, and to stop and say so if any fails. That yes covers #44 and
+0.5.0 only: nothing else may be merged, tagged, released or sent without the maintainer.
+This file is the handoff of record.
 
-## Where things stand: 23 December 2026, late (newest; read this first)
+## Releasing 0.5.0: 23 December 2026, night (newest; read this first)
+
+**The maintainer's instruction, in order.** (1) Keep two things off for everyone until Codex
+and the second safety review have passed them: submitting web forms, and following
+confirmation links that go through another site; say so honestly in the release notes. (2) A
+last fresh review of the reply-rule fix and of the update from 0.4.1. (3) Close #37 to #43 as
+included in #44. (4) Merge when Windows and Linux are green (Mac optional), tag, let GitHub
+build the draft, check the installer, checksums and signature. (5) Test the real installer
+updating a made-up 0.4.1 profile, Autopilot on, fake mail server, and read what it would send
+on its first day. (6) If all that passes, publish; check the public download and that 0.4.1
+sees 0.5.0. If anything fails, stop and tell the maintainer. On 27 December Codex still
+reviews everything that went out, with the second safety review; fixes and the two held-back
+features go in 0.5.1. Still no push to `sync/wip`.
+
+**Held back in code, for everyone** (`tests/test_held_back.py` proves what ships):
+
+| What | Switch | Before this | Now |
+|------|--------|-------------|-----|
+| Filling in and sending web forms | `forms.flow.AVAILABLE = False` | Off by default, but Settings could switch "show me first" on | Reads as off whatever is stored; Settings refuses anything but Off and says why; no form window is ever opened; each form company is a by-hand task under Needs you |
+| Links through another site (HubSpot and the like) | `inbox.verify.RELAYS_ALLOWED = False` | On for everyone with Autopilot | Stopped before anything is looked up or fetched |
+| Pressing a confirm button on a page | `inbox.verify.PRESS_ALLOWED = False` | On for everyone with Autopilot | The page is read, nothing is sent to it |
+
+The features' own tests still run, with the `held_back_features_on` fixture. A plain link on
+the company's own site is still opened by Autopilot, as in 0.4.1.
+
+**No link from an email is on a button (`stealth_app.tasks.LINK_BUTTON = False`).** Needs
+you had an "Open the link" quick click for a confirmation link Autopilot left. A fresh
+reviewer showed it could carry a forged email's link: in the release candidate as it stood,
+when the forged email arrived while a company's real reply was waiting to be read. Two
+attempts to limit the button to links that had passed every check each failed review (the
+second on two unusual routes: a forged email dated in the future followed by a rebuild, and
+Stealth stopping at one exact moment), so the button is switched off for everyone, as a
+fourth held-back thing. A held-back link now shows as the company's reply to read
+("... they want you to click a link to confirm ... Read it and say what happened"), and
+the person decides. `verify.Result.held` still records, on the case's history, that a link
+passed every check and was left only because of the hold-back; nothing shown depends on it.
+The button's own tests switch it on with the `link_button_on` fixture in
+`tests/test_tasks.py`.
+
+**A disguised link on a company's page, found by the last review and fixed.** The "Their
+form:" link on a company's page (`views.suggestion`) took any HTTPS address whose host
+Python read as the company's. `https://elsewhere.test\@company.example/` reads that way and
+a browser opens elsewhere.test, so a forged email could put a live link to another site on
+the page. The same in 0.4.1. It now uses the inbox's own test, `verify.safe_url`: plain
+HTTPS, the company's own name, no sign-in part, odd port or backslash.
+
+**Found by the fresh review of the update, and fixed:** `reach.due` did not check the tier,
+so an optional (extended) web-form company left waiting by 0.4.1 would have been emailed by
+0.5.0's first check. Now core only.
+
+**The update check with real installers** is `packaging/upgrade_check/` and the `upgrade` job
+in `.github/workflows/ci.yml`; the `release` job waits for it. It installs the published
+0.4.1 on GitHub's Windows machine, makes two made-up people with 0.4.1's own code (three
+months and one month of history, Autopilot on), spends the same first day once with 0.4.1 and
+once with the new installer over a copy, with mail servers on the machine itself, and
+`compare.py` fails the build on harm. The report and every email are in the run's
+`upgrade-check` artifact. **When a version is released, move `FROM_VERSION` and `FROM_SHA256`
+in that job on to it.** To try the scripts without installers: `tick.py`, with
+`STEALTH_HOME` and `UPGRADE_CHECK_SECRETS` pointing at throwaway places.
+
+**Reviews (fresh Claude reviewers; Codex is out until 27 December):** reply rule (a4e401d):
+ready. Update from 0.4.1: not ready for the tier fault above, now fixed. Hold-back: the lock
+is sound (broken twelve ways in a copy, nothing leaked); the link button failed two reviews
+and was switched off, as above. Last review of the hold-back: the four locks hold, not ready
+for the disguised link on a company's page, now fixed; the review of that fix: ready.
+
+**For 0.5.1 (after Codex's review and the second safety review):** switch the four flags on
+only if the reviews pass them; queue items 20 to 27 below.
+
+## Where things stood: 23 December 2026, late (before the release decision)
 
 **Stopped, waiting for 27 December or for the maintainer.** Nothing is merged, tagged or
 released. Do not merge, tag, release or send anything without the maintainer saying so. Do not
@@ -155,6 +225,36 @@ half-removed install found on the desktop came from several copies of Stealth ru
     later than the complaint with no word of why (`engine._was_refused`; older than this work).
     `_was_refused` and the draft's "asked for ID" also look at every round, so a refusal in
     an earlier round can colour a later round's draft.
+20. A confirmation link for a company still at "web form to fill in" is kept on the company's
+    page but not mentioned under Needs you: the form task stays as it is (`tasks._for_row`).
+    The release notes say so.
+21. Reply rule, from its last review: some marketing-only replies now stop and ask ("There are
+    no more emails coming your way", "We have nothing more to send you"; "Hi all" followed by
+    "We have removed you" reads as "all we have"), and some statements of what a company
+    holds are still chased ("We have your name and address").
+22. Stealth killed between sending a complaint or repeat and recording it sends it again at
+    the next check (same in 0.4.1; a tiny window). Two programs checking at once can double
+    first letters and repeats (not complaints).
+23. Two programs opening a profile for the first time after an update, at the same moment:
+    one fails with "table email_check already exists" and opens fine afterwards. No data lost.
+24. The "Open the link" button (`tasks.LINK_BUTTON`): before it is switched on, tie the link
+    shown to the exact email whose link passed every check (record that email's message id
+    on the `verify_skipped` event and require it to be the latest reading), cover a forged
+    email dated in the future followed by a rebuild, and Stealth stopping between storing a
+    reply and recording it. `_link_left` also works the link out with the company's main
+    domain only, where the inbox used every domain of the company.
+25. "Their form:" on a company's page (`views.suggestion`): a link written with `&amp;` in
+    the reply's text is offered with the `&amp;` kept, so its query is damaged (right site,
+    same in 0.4.1). Unescape, then check and show the unescaped address.
+26. The same link, for a company you added yourself whose contact address is on a shared
+    mail provider: a page on that provider's own subdomain would count as the company's
+    site (`verify._SHARED` lists web hosts, not mail providers). No company on the built-in
+    list is affected. Same in 0.4.1.
+27. `tests/test_backup.py::test_a_backup_is_encrypted_and_restores_everything` failed once in
+    a whole-suite run on the desktop (24 December) and passed three times alone. It asserts
+    that `PK` is nowhere in bytes 60 to 200 of the backup, which are part of the header and
+    its random values, so it can fail by chance. Not touched by this work. Make the check
+    exact (look at the encrypted part only) without weakening what it proves.
 
 ### For the maintainer
 

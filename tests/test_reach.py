@@ -136,3 +136,32 @@ def test_limit_keeps_letter_queued(profile, waiting):
     assert report.held_back == 1
     transport.send.assert_not_called()
     assert get_case(profile.conn, waiting.id).status is Status.QUEUED
+
+
+def test_an_optional_company_is_left_for_the_person(profile):
+    """Letters to optional (extended) companies stay the person's: Autopilot neither looks up
+    an address for one nor writes to it, in a preview or in a real check."""
+    from stealth.registry.loader import Selection
+
+    profile.save_settings(autopilot=True)
+    case = engine._create_for(profile, Selection(FORM, "extended"), hold=True)
+    assert (case.tier, case.status) == ("extended", Status.AWAITING_FORM)
+    site = Site({PAGE: EMAIL})
+    assert cycle.preview_cycle(profile, BROKERS).would_look_up == []
+    transport = Mock(wants_bcc=False)
+    mailbox = Mock()
+    mailbox.fetch_since.return_value = []
+    report = cycle.run_cycle(
+        profile,
+        BROKERS,
+        transport,
+        mailbox,
+        hold_for_approval=True,
+        lookups=addresses.Lookups(site, FixedBlocklist()),
+    )
+    assert not site.asked
+    assert report.reach.switched == [] and report.send.sent == []
+    transport.send.assert_not_called()
+    after = get_case(profile.conn, case.id)
+    assert (after.status, after.method, after.contact) == (Status.AWAITING_FORM, "form", None)
+    assert not any(e["type"] == reach.EVENT for e in events.for_case(profile.conn, case.id))

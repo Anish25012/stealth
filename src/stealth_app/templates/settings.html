@@ -117,7 +117,8 @@
   <h2 id="forms-h">Web forms</h2>
   <form class="stack" method="post" action="/settings/forms">
     {{ csrf_field(csrf) }}
-    {% set locked = not offer and settings.forms != "auto" %}
+    {% set held = not forms_available() %}
+    {% set locked = not offer and forms_mode(settings) != "auto" %}
     <fieldset class="stack">
       <legend>How should Stealth handle web forms?</legend>
       {% for mode, label, note in [
@@ -127,12 +128,12 @@
       ] %}
       <div class="choice">
         <input type="radio" name="forms" id="forms-{{ mode }}" value="{{ mode }}"
-          {% if settings.forms == mode %}checked{% endif %}
-          {% if mode == "auto" and locked %}disabled aria-describedby="forms-limit"{% endif %}>
+          {% if forms_mode(settings) == mode %}checked{% endif %}
+          {% if held and mode != "off" %}disabled aria-describedby="forms-held"{% elif mode == "auto" and locked %}disabled aria-describedby="forms-limit"{% endif %}>
         <label for="forms-{{ mode }}"><strong>{{ label }}:</strong> {{ note }}</label>
       </div>
       {% endfor %}
-      {% if locked and not auto_ready %}<p class="muted" id="forms-limit">Not available yet. Sending a form without you looking first is switched off in this version while it has a further safety check.</p>{% elif locked %}<p class="muted" id="forms-limit">Available once you've approved 3 forms. You've approved {{ settings.forms_approved }}.</p>{% endif %}
+      {% if held %}<p class="muted" id="forms-held">Not in this version. Filling in web forms for you is held back, for everyone, while it has a further safety check. Until then each web form is listed under Needs you with the steps, and you fill it in yourself.</p>{% elif locked and not auto_ready %}<p class="muted" id="forms-limit">Not available yet. Sending a form without you looking first is switched off in this version while it has a further safety check.</p>{% elif locked %}<p class="muted" id="forms-limit">Available once you've approved 3 forms. You've approved {{ settings.forms_approved }}.</p>{% endif %}
     </fieldset>
     <p>Stealth never sends ID, photos or a signature, never pays, never creates an account, never agrees to marketing and never gets round a robot check.</p>
     <div class="button-row"><button class="button secondary" type="submit" aria-label="Save web forms settings">Save</button>{{ saved_note("forms") }}</div>

@@ -1151,6 +1151,23 @@ def test_a_form_link_anywhere_else_is_not(world):
     assert suggestion.kind == "form_required" and suggestion.link is None
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # A browser reads "\\" as "/", so these two open evil-login.test, not the company.
+        "https://evil-login.test\\@acme.example/erase",
+        "https://evil-login.test\\.acme.example/erase",
+        "https://acme.example@evil-login.test/erase",
+        "https://user:pw@acme.example/erase",
+        "https://acme.example:8443/erase",
+        "http://acme.example/erase",
+    ],
+)
+def test_a_link_dressed_up_as_the_companys_own_site_is_not_offered(world, url):
+    suggestion = _form_reply(world, url)
+    assert suggestion.kind == "form_required" and suggestion.link is None
+
+
 # Complaints that wait for the person's OK (the default) ---------------------------------------
 
 

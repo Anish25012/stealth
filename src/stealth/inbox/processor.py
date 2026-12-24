@@ -281,6 +281,7 @@ def _verified(
             reason=result.why,
             hops=result.hops,
             pressed=result.pressed,
+            held=result.held,
         )
         return False  # the person gets it, with the reason on the case
     autopilot.record(profile, case, "verify", result.why, hops=result.hops, pressed=result.pressed)

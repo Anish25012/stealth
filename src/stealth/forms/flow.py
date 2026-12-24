@@ -61,13 +61,29 @@ class Report:
     blocked: list[str] = field(default_factory=list)
 
 
+# Filling in and sending a company's web form is held back in this version, for everyone,
+# until the form window's second safety review has passed it. Nothing in the app can switch
+# it on: whatever a profile's setting says, it counts as off, and a form to fill in goes to
+# the person with the steps, as it did in 0.4.1.
+AVAILABLE = False
+HELD_BACK = (
+    "Filling in web forms for you isn't in this version of Stealth. It is held back while "
+    "it has a further safety check."
+)
+
+
+def mode(settings: Settings) -> str:
+    """How web forms are handled: the person's setting, or "off" while this is held back."""
+    return settings.forms if AVAILABLE else "off"
+
+
 def can_offer_auto(settings: Settings) -> bool:
-    return AUTO_ALLOWED and settings.forms == "show" and settings.forms_approved >= 3
+    return AUTO_ALLOWED and mode(settings) == "show" and settings.forms_approved >= 3
 
 
 def _eligible(settings: Settings, c: Case) -> bool:
     return (
-        settings.forms in ("auto", "show")
+        mode(settings) in ("auto", "show")
         and c.status is Status.AWAITING_FORM
         and c.broker_id not in settings.forms_off
     )
@@ -112,6 +128,8 @@ def _tried(profile: Profile, case: Case) -> bool:
 
 def prepare(profile: Profile, case: Case, window: FormWindow, brokers: Brokers) -> Prepared:
     case = get_case(profile.conn, case.id)
+    if not AVAILABLE:
+        raise StealthError(HELD_BACK)
     if not _eligible(profile.settings(), case):
         raise StealthError("Form filling is off or this case is no longer waiting.")
     broker = brokers.get(case.broker_id)
@@ -150,6 +168,8 @@ AUTO_ALLOWED = False
 def _finish(
     profile: Profile, item: Prepared, window: FormWindow, actor: str, manual: bool
 ) -> Outcome:
+    if not AVAILABLE:
+        raise StealthError(HELD_BACK)
     c = item.case
     s = profile.settings()
     if (
@@ -224,7 +244,7 @@ def run(
             if reasons:
                 events.append(profile.conn, "form_blocked", case_id=c.id, reason=" ".join(reasons))
                 report.blocked.append(c.broker_id)
-            elif profile.settings().forms == "auto" and AUTO_ALLOWED:
+            elif mode(profile.settings()) == "auto" and AUTO_ALLOWED:
                 result = send(profile, item, window, actor="stealth")
                 (report.sent if result.sent else report.blocked).append(c.broker_id)
             else:

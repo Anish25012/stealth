@@ -189,6 +189,45 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The update, with both real installers. The last released Stealth is installed on this
+  # throwaway machine and given two made-up people with months of history. Then this build's
+  # installer updates it, the installed app runs its first daily check with Autopilot on, and
+  # every email it sends goes to mail servers on the machine itself, which pass nothing on.
+  # The same day is spent with the released version too, on a copy, to show what changed.
+  # A release waits for this. The report and every email are kept as the `upgrade-check`
+  # artifact. When a version is released, move FROM_VERSION and FROM_SHA256 on to it.
+  upgrade:
+    needs: package
+    runs-on: windows-latest
+    timeout-minutes: 120
+    env:
+      FROM_VERSION: "0.4.1"
+      # Stealth-0.4.1-windows-setup.exe, from that release's signed SHA256SUMS.
+      FROM_SHA256: 3a87f568f6d34c46309b10ee3084f7358327d9e32913eacce984e6994ac75fa4
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: v${{ env.FROM_VERSION }}
+          path: released
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -e ".[app]"
+      - uses: actions/download-artifact@v4
+        with:
+          name: stealth-Windows
+          path: new-installer
+      - name: Update a made-up profile from the last release and watch its first day
+        shell: pwsh
+        run: packaging/upgrade_check/run.ps1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upgrade-check
+          path: upgrade-out
+          retention-days: 30
+
   # The macOS build is optional too (see test-macos). It only runs once the macOS tests have
   # passed, and a release goes out without a Mac build if this job didn't finish.
   package-macos:
@@ -256,8 +295,8 @@ jobs:
   # It waits for the macOS build to finish or give up, but only needs the required jobs: with no
   # Mac build, the release is drafted without one.
   release:
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.package.result == 'success' }}
-    needs: [test, package, package-macos]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.test.result == 'success' && needs.package.result == 'success' && needs.upgrade.result == 'success' }}
+    needs: [test, package, upgrade, package-macos]
     runs-on: ubuntu-latest
     # The update key is this environment's secret. Only `v*` tags and `main` can use it.
     environment: release-signing

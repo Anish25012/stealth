@@ -20,7 +20,7 @@ from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from stealth import __version__, autopilot, score
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
@@ -29,7 +29,7 @@ from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
 from stealth.db import events
-from stealth.inbox import classifier
+from stealth.inbox import classifier, verify
 from stealth.inbox.responses import latest_reading, what_they_asked
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
@@ -412,13 +412,6 @@ class Suggestion:
     link: str | None  # a web-form link, only when it's on the company's own website
 
 
-def _own_site(url: str, domains: set[str]) -> bool:
-    host = (urlsplit(url).hostname or "").lower()
-    return urlsplit(url).scheme == "https" and any(
-        host == d or host.endswith(f".{d}") for d in domains
-    )
-
-
 def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | None:
     """What Stealth thinks the latest reply means, for a case waiting on the person."""
     if case.status not in (*READS_REPLIES, Status.ID_REQUESTED):
@@ -431,7 +424,10 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
     domains = {d.lower() for d in domains} | {case.broker_domain.lower()}
     if case.contact:
         domains.add(case.contact.rsplit("@", 1)[-1].lower())
-    link = next((u for u in reading.urls if _own_site(u, domains)), None)
+    # The same test the inbox makes before it opens a link itself: plain HTTPS on the
+    # company's own name, with no sign-in part, odd port or backslash. A browser reads
+    # "https://elsewhere.test\\@company.example/" as elsewhere.test.
+    link = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
     return Suggestion(
         kind=reading.kind,
         label=reading.label,

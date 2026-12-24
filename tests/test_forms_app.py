@@ -18,6 +18,9 @@ from stealth_app import tasks
 from tests.test_dashboard import app, client, demo, post, real, wait_for_job  # noqa: F401
 from tests.test_forms_flow import check_evidence
 
+# These prove the feature itself, which this version holds back: see held_back_features_on.
+pytestmark = pytest.mark.usefixtures("held_back_features_on")
+
 ID = "orbit-data"
 FORM = "/forms/" + ID
 CASE = "/cases/" + ID

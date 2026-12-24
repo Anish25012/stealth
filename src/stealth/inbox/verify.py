@@ -47,6 +47,15 @@ CONFIRM_URL = re.compile(
     re.IGNORECASE,
 )
 NOT_CONFIRM_URL = re.compile(r"unsubscribe|privacy-policy|privacy_policy|/terms|/help", re.I)
+# Held back in this version, for everyone, until this file's second safety review has passed
+# them: a link that starts on another site's tracking address (HubSpot and the like), and
+# pressing a confirmation button on the page. Nothing in the app can switch either on. With
+# both off, the only site ever visited is the company's own, as in 0.4.1. A link that passed
+# every check up to the held-back step is recorded as `held`, apart from those refused for
+# a reason of their own. Either way the reply goes to the person to read.
+RELAYS_ALLOWED = False
+PRESS_ALLOWED = False
+
 # Service-operated tracking zones only. Branded tracking hosts and services without
 # a known dedicated click zone need an explicit per-company entry.
 RELAYS: frozenset[str] = frozenset(
@@ -160,6 +169,9 @@ class Result:
 
     hops: tuple[str, ...] = ()
     pressed: bool = False
+    # Not done, and for one reason only: this version holds the next step back (see
+    # RELAYS_ALLOWED). Every check that comes before that step had passed.
+    held: bool = False
 
 
 Get = Callable[[str, set[str]], Page]
@@ -397,6 +409,10 @@ def _candidates(urls: Iterable[str], domains: set[str], confident: bool) -> list
 
 class _Stop(Exception):
     pass
+
+
+class _Held(_Stop):
+    """Nothing was found wrong: this version leaves the next step to the person."""
 
 
 _BAD_URL = re.compile(r"[\s\x00-\x1f\x7f-\x9f\\]")
@@ -734,6 +750,7 @@ def _visit(
     submitting = False
     pressed = False
     redirects = 0
+    held = False
     end = time.monotonic() + 30
     url = link
     method = "GET"
@@ -751,6 +768,11 @@ def _visit(
                     raise _Stop(f"the link goes through {host}, which Stealth doesn't know")
                 if not proven:
                     raise _Stop("Stealth couldn't match this email to our letter")
+                if not RELAYS_ALLOWED:  # before anything is looked up or fetched
+                    raise _Held(
+                        f"the link goes through another website ({host}), and this version "
+                        "of Stealth leaves those for you to open"
+                    )
             parts = urlsplit(url)
             key = (host, parts.path or "/", parts.query)
             if key in seen:
@@ -783,6 +805,11 @@ def _visit(
             if submission is not None:
                 if not proven:
                     raise _Stop(_CLICK)
+                if not PRESS_ALLOWED:
+                    raise _Held(
+                        "the page has a button to press to confirm, and this version of "
+                        "Stealth leaves that for you"
+                    )
                 url, method, body = submission
                 submitting = True
                 continue
@@ -791,10 +818,11 @@ def _visit(
             )
     except _Stop as exc:
         why = str(exc)
+        held = isinstance(exc, _Held)
     except TimeoutError:
         why = "the website took too long to respond"
         if pressed:
             why += " and the confirmation may or may not have gone"
     except (OSError, HTTPException, ValueError, LookupError):
         why = "Stealth couldn't safely open the page"
-    return Result(False, link, why, tuple(hops), pressed)
+    return Result(False, link, why, tuple(hops), pressed, held)

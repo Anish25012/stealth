@@ -235,7 +235,7 @@
 {# Two balanced columns: the browser fills the first, then the second, so neither is left half empty. #}
 <div class="balanced">
   {{ actions }}
-    {% if settings.forms != "off" and case.method == "form" %}
+    {% if forms_mode(settings) != "off" and case.method == "form" %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/forms">
       {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button secondary" type="submit">{% if case.broker_id in settings.forms_off %}Fill in this company's form for me{% else %}Don't fill in this company's form for me{% endif %}</button>

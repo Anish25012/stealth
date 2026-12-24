@@ -62,6 +62,9 @@ def _static_version() -> str:
 
 STATIC_VERSION = _static_version()
 TEMPLATES.globals["static_v"] = STATIC_VERSION
+# Read when a page is drawn: web forms are held back in this version (forms.flow.AVAILABLE).
+TEMPLATES.globals["forms_mode"] = flow.mode
+TEMPLATES.globals["forms_available"] = lambda: flow.AVAILABLE
 
 
 def _mail_date(raw: str) -> str:

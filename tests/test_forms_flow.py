@@ -12,6 +12,9 @@ from stealth.forms.window import FormWindow
 from stealth.registry.loader import Broker, Selection
 from stealth.scan.assisted import NoBrowser
 
+# These prove the feature itself, which this version holds back: see held_back_features_on.
+pytestmark = pytest.mark.usefixtures("held_back_features_on")
+
 
 @pytest.fixture(autouse=True)
 def _auto_unlocked(monkeypatch):

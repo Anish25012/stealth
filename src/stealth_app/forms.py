@@ -62,6 +62,8 @@ def install(app: FastAPI, state: State) -> None:
             s = profile.settings()
             if mode not in ("off", "show", "auto"):
                 raise StealthError("Choose how to handle web forms.")
+            if mode != "off" and not flow.AVAILABLE:
+                raise StealthError(flow.HELD_BACK)
             if mode == "auto" and s.forms != "auto" and not flow.can_offer_auto(s):
                 raise StealthError("Approve 3 forms before switching on automatic sending.")
             if mode != s.forms:
@@ -75,7 +77,7 @@ def install(app: FastAPI, state: State) -> None:
         with changing(state) as profile:
             case = _case(profile, broker_id)
             s = profile.settings()
-            if s.forms == "off" or case.method != "form":
+            if flow.mode(s) == "off" or case.method != "form":
                 raise StealthError("Form filling isn't available for this company.")
             if current(state.workspace, profile, broker_id):
                 forget(state.workspace)

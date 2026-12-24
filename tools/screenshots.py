@@ -82,12 +82,16 @@ MAIL_PASSWORD = "local-only"  # noqa: S105 - the throwaway local test servers' p
 
 
 def pages() -> list[tuple[str, str]]:
-    """PAGES, less the setup screens and People when the setup wizard isn't part of the app."""
+    """PAGES, less the setup screens and People when the setup wizard isn't part of the app,
+    and less the web form's review page while filling in forms is held back."""
     from importlib.util import find_spec
 
-    if find_spec("stealth_app.setup_wizard") is not None:
-        return list(PAGES)
-    return [p for p in PAGES if p[0] not in {*SETUP, "setup-icloud", "settings-mailbox", "people"}]
+    from stealth.forms import flow
+
+    left_out = set() if flow.AVAILABLE else {"form-review"}
+    if find_spec("stealth_app.setup_wizard") is None:
+        left_out |= {*SETUP, "setup-icloud", "settings-mailbox", "people"}
+    return [p for p in PAGES if p[0] not in left_out]
 
 
 CHANNELS = ("msedge", "chrome", None)  # None: Playwright's own Chromium, if it's installed

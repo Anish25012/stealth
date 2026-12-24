@@ -283,7 +283,7 @@ def run_cycle(
             autopilot.record(profile, sent, what, f"sent to {sent.contact}")
             report.autopilot_sent.append(sent.broker_name)
     settings = profile.settings()
-    if settings.forms == "auto" and make_window is not None:
+    if flow.mode(settings) == "auto" and make_window is not None:
         report.forms = flow.run(
             profile,
             brokers,

@@ -73,11 +73,19 @@ def _case_url(case: Case) -> str:
     return f"/cases/{quote(case.broker_id)}"
 
 
+# Held back in this version, for everyone: a button that opens a link from an email. As
+# written it could offer the link from a forged email (one that arrives while a real reply
+# is waiting to be read, for one), so it waits for the safety review with the other
+# held-back features. Nothing in the app sets this. With it off, no link from an email is
+# ever on a button: the person reads the reply and decides.
+LINK_BUTTON = False
+
+
 def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) -> str | None:
     """The confirmation link Autopilot left for the person, if that's the latest word on the
     case. It comes from the reply itself (the audit trail keeps no link, since links carry
     tokens), and only when there is exactly one candidate, over HTTPS."""
-    if reading is None:
+    if not LINK_BUTTON or reading is None:
         return None
     for event in reversed(events.for_case(profile.conn, case.id)):
         if event["type"] == "verify_skipped":
@@ -393,7 +401,7 @@ def build(
         )
     waiting = (
         {c.id for c in flow.waiting(profile, brokers if brokers is not None else load_registry())}
-        if profile.settings().forms != "off"
+        if flow.mode(profile.settings()) != "off"
         else set()
     )
     handled = set()

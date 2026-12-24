@@ -173,6 +173,14 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   code (`flow.AUTO_ALLOWED`) until a second safety review: see HANDOFF.md. A robot check
   is never touched: the person ticks it and sends. Never automatic: ID, photos, a signature,
   paying, creating an account, agreeing to marketing, ICO complaints.
+- **Held back in 0.5.0, for everyone, until a second safety review** (planned for 0.5.1):
+  filling in web forms at all (`flow.AVAILABLE`), links that go through another site
+  (`verify.RELAYS_ALLOWED`) and pressing a confirm button (`verify.PRESS_ALLOWED`). All three
+  are `False` in code and nothing in the app sets them; each case goes to Needs you instead.
+  Their own tests switch them on with the `held_back_features_on` fixture;
+  `tests/test_held_back.py` proves what ships. Don't switch one on without the review.
+  With them: the "Open the link" button under Needs you (`tasks.LINK_BUTTON`), which could
+  offer a forged email's link. No link from an email goes on a button until that is redone.
 - US-only people-search forms with no scan hit are "Unlikely to have you" (`relevance.py`):
   Optional, with "Do it anyway".
 - Reports on a real profile (`tools/needs_report.py`, `tools/needs_dry_run.py`) blank the

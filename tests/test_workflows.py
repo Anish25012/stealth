@@ -202,10 +202,11 @@ def test_a_mac_build_is_only_made_and_released_after_every_macos_check_passed():
 
 def test_a_release_needs_windows_and_linux_but_not_a_mac_build():
     release = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]["release"]
-    assert release["needs"] == ["test", "package", "package-macos"]
+    assert release["needs"] == ["test", "package", "upgrade", "package-macos"]
     assert release["if"] == (
         "${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') "
-        "&& needs.test.result == 'success' && needs.package.result == 'success' }}"
+        "&& needs.test.result == 'success' && needs.package.result == 'success' "
+        "&& needs.upgrade.result == 'success' }}"
     )
     assert release["environment"] == "release-signing"
     names = [step.get("name") or step.get("uses", "").split("@")[0] for step in release["steps"]]
@@ -280,3 +281,24 @@ def test_a_release_takes_the_mac_build_when_there_is_one(tmp_path):
 def test_a_release_stops_on_a_missing_or_unexpected_file(tmp_path, files):
     done, _ = collect(tmp_path, files)
     assert done.returncode != 0
+
+
+def test_a_release_waits_for_the_update_from_the_last_release_with_real_installers():
+    jobs = yaml.safe_load(WORKFLOWS["ci.yml"])["jobs"]
+    upgrade = jobs["upgrade"]
+    assert upgrade["needs"] == "package" and upgrade["runs-on"] == "windows-latest"
+    assert "if" not in upgrade  # every push and pull request, not only a release
+    # The released installer is fetched by version and checked against a hash kept here.
+    assert re.fullmatch(r"\d+\.\d+\.\d+", upgrade["env"]["FROM_VERSION"])
+    assert re.fullmatch(r"[0-9a-f]{64}", upgrade["env"]["FROM_SHA256"])
+    script = (ROOT / "packaging/upgrade_check/run.ps1").read_text(encoding="utf-8")
+    assert "$env:FROM_SHA256" in script and "Get-FileHash" in script
+    steps = upgrade["steps"]
+    assert any(s.get("run") == "packaging/upgrade_check/run.ps1" for s in steps)
+    assert any(
+        s.get("uses", "").startswith("actions/download-artifact")
+        and s["with"]["name"] == "stealth-Windows"
+        for s in steps
+    )
+    kept = next(s for s in steps if s.get("uses", "").startswith("actions/upload-artifact"))
+    assert kept["if"] == "always()" and kept["with"]["path"] == "upgrade-out"

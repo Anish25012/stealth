@@ -21,7 +21,10 @@ class Report:
 
 
 def due(profile: Profile) -> list[Case]:
-    """Cases a live check would look up. A preview never reads a website."""
+    """Cases a live check would look up. A preview never reads a website.
+
+    Only companies in the main list: a letter to an optional (extended) one is the person's
+    to send, as with a draft (`autopilot.handles_draft`)."""
     today = clock.local_date(engine.jurisdiction_of(profile).tz)
     if not autopilot.sends_letters(profile.settings(), today):
         return []
@@ -29,6 +32,7 @@ def due(profile: Profile) -> list[Case]:
         case
         for case in all_cases(profile.conn)
         if case.status is Status.AWAITING_FORM
+        and case.tier == "core"
         and case.method == "form"
         and case.category != "people-search"
         and not any(e["type"] == EVENT for e in events.for_case(profile.conn, case.id))

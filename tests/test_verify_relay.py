@@ -15,6 +15,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from stealth.inbox import verify as v
 from stealth.inbox.verify import Response
 
+# These prove the feature itself, which this version holds back: see held_back_features_on.
+pytestmark = pytest.mark.usefixtures("held_back_features_on")
+
 FETCH = v._fetch
 TRACK = "https://click.test/t?secret=abc"
 OWN = "https://company.test/verify?secret=abc"

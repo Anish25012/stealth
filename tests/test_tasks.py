@@ -2,6 +2,8 @@
 
 import json
 
+import pytest
+
 from stealth.cases.state import Status, all_cases, transition
 from stealth.db import events
 from stealth_app import tasks
@@ -80,7 +82,14 @@ def _reply_with(profile, case, urls):
     events.append(profile.conn, "verify_skipped", case_id=case.id, reason="x", hops=[])
 
 
-def test_a_link_left_for_the_person_is_a_quick_click(client, demo):  # noqa: F811
+@pytest.fixture
+def link_button_on(monkeypatch):
+    """The "Open the link" button is held back in this version (`tasks.LINK_BUTTON`). These
+    tests of the button itself switch it on; what ships is the test after them."""
+    monkeypatch.setattr(tasks, "LINK_BUTTON", True)
+
+
+def test_a_link_left_for_the_person_is_a_quick_click(client, demo, link_button_on):  # noqa: F811
     with opened(demo) as profile:
         case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
         case = transition(profile.conn, case, Status.REPLIED, reason="test")
@@ -96,7 +105,7 @@ def test_a_link_left_for_the_person_is_a_quick_click(client, demo):  # noqa: F81
     )
 
 
-def test_a_doubtful_link_is_never_a_button(client, demo):  # noqa: F811
+def test_a_doubtful_link_is_never_a_button(client, demo, link_button_on):  # noqa: F811
     with opened(demo) as profile:
         case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
         case = transition(profile.conn, case, Status.REPLIED, reason="test")
@@ -108,6 +117,24 @@ def test_a_doubtful_link_is_never_a_button(client, demo):  # noqa: F811
         ):
             _reply_with(profile, case, urls)
             assert not any(t.key.startswith("link-") for t in tasks.for_profile(profile)), urls
+
+
+def test_as_it_ships_no_link_from_an_email_is_on_a_button(client, demo):  # noqa: F811
+    assert tasks.LINK_BUTTON is False
+    with opened(demo) as profile:
+        case = next(c for c in all_cases(profile.conn) if c.status is Status.SENT)
+        case = transition(profile.conn, case, Status.REPLIED, reason="test")
+        _reply_with(profile, case, ["https://links.mailer.example.com/c/abc?token=1"])
+        for extra in ({}, {"held": True}):
+            events.append(
+                profile.conn, "verify_skipped", case_id=case.id, reason="x", hops=[], **extra
+            )
+            found = tasks.for_profile(profile)
+            assert not any(t.external or t.key.startswith("link-") for t in found)
+            assert all(t.href.startswith("/") for t in found)
+            mine = next(t for t in found if t.company == case.broker_name)
+            assert (mine.button, mine.href) == ("Read the reply", f"/cases/{case.broker_id}")
+    assert "links.mailer.example.com" not in client.get("/needs").text
 
 
 def test_one_by_one_walks_the_list_and_ends(client, demo):  # noqa: F811
