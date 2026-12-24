@@ -1,12 +1,71 @@
 # Handoff
 
-**Goal now:** 0.5.0 is released (24 December 2026). **Start no new work** until Codex is
-back on 27 December or the maintainer sends feedback. Then: Codex reviews everything that
-went out in 0.5.0, with the second safety review of the held-back features; fixes and the
-held-back features go in 0.5.1, as a draft pull request. **Nothing may be merged, tagged,
-released or sent** without the maintainer saying so. This file is the handoff of record.
+**Goal now (24 December 2026, the maintainer's instruction):** release **0.5.1** without
+waiting for Codex: web forms and confirmation links switched on after a second safety
+review, no more "Stealth is busy" error page, and the quick queued items. Then the speed
+work, in 0.5.1 if it doesn't hold it up, otherwise **0.5.2** straight after. The maintainer
+has said yes to merging and publishing both **if every check passes**; a part that can't be
+made safe stays off and the rest is released. This file is the handoff of record.
 
-## 0.5.0 is live: 24 December 2026 (newest; read this first)
+**Standing rule (the maintainer, 24 December 2026): never wait for Codex.** If it's
+available, use it. If not, use fresh Claude reviewers that didn't work on the change and
+carry on. Codex can look at it afterwards. This replaces every "wait until 27 December"
+below.
+
+## 0.5.1 in progress: 24 December 2026 (newest; read this first)
+
+**Where the work is (the laptop).** Worktrees under `C:\Users\anish\projects\`; the one
+virtual environment is `stealth-in-app-updates\.venv` (run with `PYTHONPATH=src`).
+
+| Worktree | Branch | For |
+|----------|--------|-----|
+| `stealth-051` | `release-0.5.1` (from `main` 54e9523) | Where everything is merged; the pull request comes from here |
+| `stealth-051-busy` | `busy-051` | Part 2: no "Stealth is busy" page |
+| `stealth-051-rev-attacker`, `-rev-safety` | detached at 54e9523 | The two reviewers' probe tests (not for merging) |
+| `stealth-051-survey` | detached at 54e9523 | Opening real form pages only (`tools/forms_survey.py`) |
+
+**The maintainer's brief, in short.**
+
+1. Forms and links: a second safety review by at least two separate fresh reviewers, one
+   as an attacker; fix every serious finding and review again. Then "Fill them in and show
+   me first" on; "Fill them in and send" after 3 approved forms that went through, with a
+   per-company off. Links: proven sender, HTTPS at every step, ends on the company's own
+   site, only a clear confirm button; relays such as HubSpot covered; anything doubtful
+   goes to Needs you with no clickable link. Never automatic: robot checks, ID, photos,
+   signatures, payments, accounts, marketing. Check the form reader against real form
+   pages by opening them only; test filling and sending on local copies; report how many
+   listed companies it can handle.
+2. "Stealth is busy": a setting saves during a check (at once if safe, else as soon as it
+   can, and says so); anything that must wait stays on the same page, says what Stealth is
+   doing and roughly how long, keeps what was typed; a small "Checking for replies" /
+   "Sending letters" note on every page; a stuck check lets go by itself; Autopilot off
+   always works at once and stops before the next letter. Tests for all of it.
+3. Release: the backup test fix (queue 27) and other quick queue items; whole suite; the
+   0.5.0 to 0.5.1 update check with real installers (move `FROM_VERSION` to 0.5.0, sha256
+   `4dba7c7a388dc97ec44b95622265f6f43d6bae05855e72590e0acaf48f2e4eff`); read what it
+   would send on its first day; then merge, tag, publish, and tell the maintainer what to
+   click.
+4. Speed (0.5.1 or 0.5.2): a made-up profile of 150 companies with months of history for
+   every speed test; click-to-page times in the real window on Windows, idle and during a
+   check; fewer queries (Dashboard about 710 a page, Requests 680, Data brokers 960 and
+   316 ms); app-like page changes with the strict headers kept and nothing personal in the
+   disk cache; nothing that delays a page; target under 100 ms typical, 200 ms worst; a
+   test that fails if queries grow with the number of companies; then a normal user, a
+   designer and a speed reviewer as fresh agents, dark and light, two rounds at most.
+
+Limits: made-up data only, no real sending, no paid credits, never the real profile.
+
+**Done so far.** Local `main` brought up to 0.5.0. Reviewers and the survey started.
+
+**Next steps, in order.** (1) Act on the two reviews; (2) build Part 2 on `busy-051`;
+(3) merge both into `release-0.5.1`, fresh review of each; (4) queue 27 and quick items;
+(5) version 0.5.1, release notes, `ci.yml` upgrade job on to 0.5.0; (6) push, draft pull
+request, wait for Windows, Linux and the `upgrade` job; read the `upgrade-check` artifact;
+(7) merge, tag `v0.5.1`, check the draft release's installer, checksums and signature,
+publish; (8) speed work as above.
+
+
+## 0.5.0 is live: 24 December 2026
 
 **What happened.** #44 was merged into `main` (merge commit e246cdb, the tree of fe18e0d),
 tagged `v0.5.0`, built by GitHub and published on 24 December 2026 at 02:14 UTC, on the
@@ -61,7 +120,7 @@ maintainer's instruction of that night. #37 to #42 are closed as included; #43 w
 `loop/recover-guard`. Their worktrees under `%USERPROFILE%\Desktop\Stealth-wt` are gone
 too. Left alone: `loop/recovery-rotate` (0.4.1, merged as #43) and the older branches.
 
-**Next steps, in this order.**
+**Next steps as they were on 24 December, before the maintainer's new instruction (see the top).**
 
 1. **Nothing until 27 December 2026 or the maintainer's feedback.**
 2. On 27 December, once `py -3 "%USERPROFILE%\.ai-team\ai_team.py" status` shows Codex as
