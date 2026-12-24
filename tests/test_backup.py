@@ -84,7 +84,14 @@ def test_a_backup_is_encrypted_and_restores_everything(google_profile, tmp_path)
     backup.back_up(profile, drive)
     ((name, data, _),) = drive.stored.values()
     assert name.startswith(f"stealth-backup-{profile.id}-")
-    assert b"Acme" not in data and b"hello" not in data and b"PK" not in data[60:200]
+    # Nothing readable anywhere in the file, and the part after the header is not a zip file:
+    # an unencrypted zip starts with this signature and holds each file's name as plain text.
+    # (Two letters such as "PK" turn up by chance in random bytes, so they prove nothing.)
+    _header, _header_bytes, sealed = backup._parse(data)
+    assert len(sealed) > 1000
+    assert not sealed.startswith(b"PK\x03\x04")
+    for readable in (b"Acme", b"hello", b"letter.eml", b"Test Person"):
+        assert readable not in data
 
     store = _new_computer(tmp_path)
     restored = backup.open_backup(store, data, code)
