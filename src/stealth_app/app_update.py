@@ -179,6 +179,11 @@ def _stream(
             raise kind(f"This release has no {name} on GitHub.") from exc
         raise UpdateError(f"GitHub answered {exc.code} for {name}.") from exc
     except (urllib.error.URLError, http.client.HTTPException, OSError) as exc:
+        if tls.refused(exc):  # the connection is fine; something in the middle answered for GitHub
+            host = urlsplit(url).hostname or "github.com"
+            direct = not urllib.request.getproxies().get("https")
+            message, hint = tls.blocked("GitHub", host, exc=exc, direct=direct)
+            raise UpdateError(message, hint=hint) from exc
         raise UpdateError(f"Couldn't download {name}: {getattr(exc, 'reason', exc)}.") from exc
     # A connection that drops early just looks like the end of the file.
     if total is not None and done != total:
@@ -363,10 +368,11 @@ def install(
             if isinstance(exc, UpdateError)
             else f"Couldn't save the download: {exc.strerror or exc}."
         )
+        why = f"{exc.hint} " if isinstance(exc, UpdateError) and exc.hint else ""
         raise UpdateError(
             message,
-            hint="The new version wasn't installed. You can try again from Settings, or download "
-            f"it yourself: {release_page(version)}",
+            hint=f"{why}The new version wasn't installed. You can try again from Settings, or "
+            f"download it yourself: {release_page(version)}",
         ) from exc
     except Exception as exc:  # such as a redirect to an address that makes no sense
         log.exception("the update stopped unexpectedly")

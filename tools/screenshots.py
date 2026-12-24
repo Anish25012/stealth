@@ -36,7 +36,7 @@ SETUP = [
     "setup-companies",
     "setup-finish",
 ]
-BEFORE_DEMO = {"welcome", *SETUP}
+BEFORE_DEMO = {"welcome", *SETUP, "setup-icloud", "settings-mailbox"}
 # The demo's history starts about a month back, so last month has a full report.
 _TODAY = datetime.now(ZoneInfo("Europe/London")).date()  # the demo seeds in UK time
 _LAST_MONTH = (_TODAY.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
@@ -45,9 +45,11 @@ PAGES = [
     ("setup", "/setup"),
     ("setup-details", "/setup/details"),
     ("setup-email", "/setup/email"),
+    ("setup-icloud", "/setup/email"),
     ("setup-recovery", "/setup/recovery"),
     ("setup-companies", "/setup/companies"),
     ("setup-finish", "/setup/finish"),
+    ("settings-mailbox", "/settings/mailbox"),
     ("overview", "/"),
     ("companies", "/cases"),
     ("brokers", "/brokers"),
@@ -60,6 +62,7 @@ PAGES = [
     ("reports", "/reports"),
     ("report-month", f"/reports/monthly/{_LAST_MONTH}"),
     ("settings", "/settings"),
+    ("form-review", "/needs"),
     ("people", "/people"),
     ("scan", "/scan"),
     ("protect", "/protect"),
@@ -68,6 +71,8 @@ PAGES = [
     ("old-accounts", "/old-accounts"),
     ("add-company", "/companies/add"),
     ("help", "/help"),
+    ("details-follow-up", "/details"),
+    ("details", "/details"),
     ("error", "/cases/no-such-company"),
     ("styleguide", "/styleguide"),
     ("job", "/"),
@@ -77,12 +82,16 @@ MAIL_PASSWORD = "local-only"  # noqa: S105 - the throwaway local test servers' p
 
 
 def pages() -> list[tuple[str, str]]:
-    """PAGES, less the setup screens and People when the setup wizard isn't part of the app."""
+    """PAGES, less the setup screens and People when the setup wizard isn't part of the app,
+    and less the web form's review page while filling in forms is held back."""
     from importlib.util import find_spec
 
-    if find_spec("stealth_app.setup_wizard") is not None:
-        return list(PAGES)
-    return [p for p in PAGES if p[0] not in {*SETUP, "people"}]
+    from stealth.forms import flow
+
+    left_out = set() if flow.AVAILABLE else {"form-review"}
+    if find_spec("stealth_app.setup_wizard") is None:
+        left_out |= {*SETUP, "setup-icloud", "settings-mailbox", "people"}
+    return [p for p in PAGES if p[0] not in left_out]
 
 
 CHANNELS = ("msedge", "chrome", None)  # None: Playwright's own Chromium, if it's installed
@@ -122,6 +131,17 @@ def demo_server() -> Iterator[object]:
                     os.environ.pop(key, None)
                 else:
                     os.environ[key] = value
+
+
+def _unseen_form_window(server: object) -> None:
+    """Have the demo fill its form in a browser window nobody sees.
+
+    The window is a real one, for the person to watch. A machine with no screen (the Linux
+    checks) can't open one, and the picture of the filled form never came."""
+    from stealth.scan.assisted import SearchWindow
+
+    unseen = SearchWindow(headless=True)
+    server.dashboard.demo.search_window = lambda: unseen  # type: ignore[attr-defined]
 
 
 def _browser(playwright: object) -> object:
@@ -263,15 +283,31 @@ def _shoot_theme(
         if name not in BEFORE_DEMO and not demo_started:
             page.request.post(f"{base}/demo/start", form={"csrf": csrf})
             demo_started = True
-        if name in SETUP:
-            _advance_setup(page, server, name, setup_done, ports)
+        target = {"setup-icloud": "setup-email", "settings-mailbox": "setup-recovery"}.get(
+            name, name
+        )
+        if target in SETUP:
+            _advance_setup(page, server, target, setup_done, ports)
+        if name == "form-review":
+            page.request.post(f"{base}/settings/forms", form={"csrf": csrf, "forms": "show"})
+            _unseen_form_window(server)
         problems.clear()
         page.goto(base + path)
+        if name == "form-review":
+            page.locator('form[action="/forms/orbit-data/fill"] button').click()
+            page.get_by_role("link", name="Continue").click(timeout=60000)
+            page.locator(".form-picture").wait_for()
         page.wait_for_load_state("networkidle")
+        if name == "setup-icloud":
+            page.locator("#f-address").fill("sam@icloud.com")
+            page.get_by_role("button", name="Continue").click()
+        if name == "details-follow-up":  # adding an address leads to the offer of a follow-up
+            page.locator("#add-email").fill("alex.old@example.test")
+            page.locator('form:has(#add-email) button[type="submit"]').click()
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
         elif name == "job":
-            page.get_by_role("button", name="Run cycle now").click()
+            page.get_by_role("button", name="Check now").click()
             # The job page refreshes itself until the cycle is done; shoot the result.
             page.get_by_role("link", name="Continue").wait_for(timeout=30_000)
         page.wait_for_load_state("networkidle")

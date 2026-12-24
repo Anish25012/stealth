@@ -8,10 +8,13 @@ from email.message import EmailMessage
 import pytest
 
 from stealth import autopilot, followups
+from stealth.cases import deadlines
 from stealth.cases.state import Status, find_case
 from stealth.core.jurisdictions import for_country
+from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp
-from stealth.inbox import classifier
+from stealth.inbox import classifier, responses
+from stealth.inbox.reread import reread
 from stealth.templates.render import render
 from stealth_app import views
 from tests.helpers import email_broker, registry
@@ -219,3 +222,116 @@ def test_the_chase_letter_reads_well_everywhere(country):
     text = flat(letter.body)
     assert "STL-1A2B3C4D" in letter.subject and "by 2 December 2026" in text
     assert ("{{" not in text and "Yours" in text) or "Sincerely" in text
+
+
+@pytest.mark.parametrize(
+    "question",
+    [WHICH_EMAIL, "Please use our form.", "Please confirm what relationship you have with us."],
+)
+def test_file_only_one_repeat(world, question):
+    world.reply(text=question)
+    assert world.cycle().followups
+    deadline = world.case().deadline_on
+    world.reply(text=question.upper())
+    assert not world.cycle().followups
+    assert world.case().status is Status.SENT
+    assert world.case().deadline_on == deadline
+    assert "already answered" in autopilot.sent_automatically(world.profile)[0].detail
+    world.reply(text=question)
+    assert not world.cycle().followups
+    assert world.case().status is Status.REPLIED
+
+
+@pytest.mark.parametrize(
+    "enabled,second",
+    [(False, WHICH_EMAIL), (True, "Please provide additional information about your account.")],
+)
+def test_other_questions_need_attention(world, enabled, second):
+    world.reply(text=WHICH_EMAIL)
+    world.cycle()
+    world.profile.save_settings(autopilot=enabled)
+    world.reply(text=second)
+    world.cycle()
+    assert world.case().status is Status.REPLIED
+
+
+def test_choices_chased_once(world):
+    text = "To review your opt-out choices, please visit our User Choice Portal."
+    deadline = world.case().deadline_on
+    world.reply(text=text)
+    assert world.cycle().followups
+    assert world.case().deadline_on == deadline
+    assert done(world)[0].what == "chase"
+    world.reply(text=text)
+    assert not world.cycle().followups
+    assert world.case().status is Status.REPLIED
+
+
+def test_link_expected(world):
+    world.reply(
+        text="We have submitted a deletion request for your email address. "
+        "All requests require verification. You should receive an email through Firnest "
+        "shortly. Please click on the links in that email within 30 days."
+    )
+    world.cycle()
+    assert world.case().status is Status.SENT
+    assert responses.latest_reading(world.profile, world.case()).expects_link
+
+
+@pytest.mark.parametrize(
+    "body,status",
+    [
+        (
+            "We did not locate the listed identifiers you provided in Firnest's system.",
+            Status.NO_DATA,
+        ),
+        (
+            "Your request to have your personal data under our control deleted from our systems "
+            "has been completed.",
+            Status.REMOVED,
+        ),
+    ],
+)
+def test_settlement_evidence_and_repeat(world, body, status):
+    world.reply(text=body)
+    world.cycle()
+    case = world.case()
+    assert case.status is status
+    assert case.next_action_on == deadlines.resend_on(
+        case.last_request_on, case.category, world.profile.settings()
+    )
+    row = world.profile.conn.execute(
+        "SELECT path,rfc_message_id FROM message WHERE direction='in'"
+    ).fetchone()
+    assert [
+        e["payload"]
+        for e in events.for_case(world.profile.conn, case.id)
+        if e["type"] == "auto_settled"
+    ] == [dict(row, quote=body, outcome=status.value, scores=classifier.classify("", body).scores)]
+
+
+def test_reread_preview(world, monkeypatch):
+    body = "We did not locate the listed identifiers you provided in Firnest's system."
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            classifier,
+            "classify",
+            lambda *args: classifier.Classification(classifier.UNKNOWN, False),
+        )
+        world.reply(text=body)
+        world.cycle()
+    assert reread(world.profile).changes[0].after is Status.NO_DATA
+    assert world.case().status is Status.REPLIED
+    reread(world.profile, live=True)
+    assert not reread(world.profile, live=True).changes
+    assert len(letters_to_company(world)) == 1
+
+
+def test_partial_search_stays_open(world):
+    world.reply(
+        text="We have not found any data associated with your sending address. "
+        "We have not processed your request for the other email addresses."
+    )
+    assert not world.cycle().followups
+    assert world.case().status is Status.REPLIED
+    assert responses.latest_reading(world.profile, world.case()).kind == classifier.SENDER_ONLY

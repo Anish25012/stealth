@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass, field
 from importlib import resources
@@ -80,12 +81,26 @@ def packaged_document() -> dict[str, Any]:
     return data
 
 
+_checked: set[str] = set()
+
+
+def _checked_packaged() -> dict[str, Any]:
+    """The list that came with the app, checked against the schema once for each distinct
+    content: it can't change while Stealth runs, and checking takes about a second, which every
+    page that asked would otherwise pay. Different bytes are always checked again."""
+    data = packaged_document()
+    mark = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+    if mark not in _checked:
+        validate(data, "the app")
+        _checked.add(mark)
+    return data
+
+
 def current_document(home: Path | None = None) -> dict[str, Any]:
     """The newest genuine list: a signed download if it's newer, else the one in the app."""
     from stealth.registry import updater
 
-    packaged = packaged_document()
-    validate(packaged, "the app")
+    packaged = _checked_packaged()
     downloaded = updater.cached_document(home)
     if downloaded is not None and downloaded["version"] > packaged["version"]:
         return downloaded

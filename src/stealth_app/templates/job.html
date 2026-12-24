@@ -1,11 +1,11 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
 {% block body_attrs %}{% if job.state == "running" %} class="refreshing"{% endif %}{% endblock %}
-{% block head %}{% if job.state == "running" %}<meta http-equiv="refresh" content="2">{% endif %}{% endblock %}
+{% block head %}{% if job.state == "running" %}<meta name="stealth-live" content="2"><noscript><meta http-equiv="refresh" content="2"></noscript>{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
-    <h1>{{ job.title }}</h1>
+    <h1>{% if job.state == "running" %}{{ job.title }}{% elif job.state == "done" %}Finished{% else %}That didn't finish{% endif %}</h1>
     <p>{% if job.state == "running" %}Working on it. This page updates by itself.{% elif job.state == "done" %}All done.{% else %}This didn't finish.{% endif %}</p>
   </div>
 </div>

@@ -21,7 +21,7 @@ from stealth.cases.state import Status, all_cases
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.profiles.store import Profile
-from stealth_app.views import STATUS, StatusInfo
+from stealth_app.views import STATUS, StatusInfo, status_info
 
 MONTH_NAMES = [
     "January",
@@ -270,6 +270,7 @@ def build(profile: Profile, month: Month) -> Monthly:
     until = clock.now() if so_far else end
     histories = _histories(profile)
     cases = {c.id: c for c in all_cases(profile.conn)}
+    settings = profile.settings()
 
     def during(moment: datetime) -> bool:
         return start <= moment < until
@@ -335,7 +336,10 @@ def build(profile: Profile, month: Month) -> Monthly:
         status = _status_at(found, until) if found else case.status
         if status is None:
             continue  # Stealth hadn't started on this company yet
-        info = STATUS[status]
+        # This month's report is about now, so it says what every other page says now: a
+        # missed deadline is "Deadline passed" and needs the person. A finished month keeps
+        # the plain status it ended on, so its report never changes.
+        info = status_info(case, today, settings) if so_far else STATUS[status]
         happenings = [
             Happening(clock.to_local_date(at, tz), text)
             for at, _order, text in sorted(news[case_id])

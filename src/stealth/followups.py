@@ -29,11 +29,13 @@ Nothing here ever sends an ID document, or any detail the person hasn't given St
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import date
 
 from stealth import autopilot
-from stealth.cases.engine import jurisdiction_of
+from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
@@ -70,6 +72,10 @@ def vague(reading: Reading) -> bool:
         and not reading.confident
         and bool(reading.scores)
         and set(reading.scores) <= VAGUE_ONLY
+        # "We have deleted your data", put in doubt by something else in the reply, is not
+        # this: it is for the person to read, never for a chase. The reader says which it is,
+        # from the whole reply; a reply read before it said so is the person's too.
+        and reading.marketing_only
     )
 
 
@@ -81,13 +87,111 @@ def _already(profile: Profile, case: Case, kind: str) -> bool:
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
         if (
-            event["type"] == autopilot.EVENT
-            and payload.get("what") in ("response", "chase")
-            and payload.get("round") == case.round
-            and (payload.get("asked") != "phone") == (kind != "phone")
+            event["type"] != autopilot.EVENT
+            or payload.get("what") not in ("response", "chase")
+            or payload.get("round") != case.round
         ):
+            continue
+        if (payload.get("asked") != "phone") == (kind != "phone"):
+            return True
+        if (
+            kind == "phone"
+            and payload.get("asked") == "info"
+            and _details_give_phone(profile, case)
+        ):
+            return True  # the details already sent this round gave the number
+    return False
+
+
+def file_repeat(profile: Profile, case: Case, reading: classifier.Classification) -> bool:
+    """Keep waiting only for the first identical question after our answer."""
+    asked = {
+        classifier.RELATIONSHIP: "relationship",
+        classifier.INFO_REQUESTED: "info",
+        classifier.FORM_REQUIRED: "form",
+    }.get(reading.kind)
+    if (
+        not asked
+        or not reading.confident
+        or not reading.quote
+        or reading.documents
+        or case.status not in (Status.SENT, Status.EXTENDED)
+        or not autopilot.is_on(profile.settings())
+        or not _already(profile, case, asked)
+    ):
+        return False
+
+    def normalise(text: str) -> str:
+        return " ".join(text.casefold().replace("\u2019", "'").split())
+
+    replies = 0
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        if event["type"] == "reply_received":
+            replies += 1  # includes the reply just filed
+        payload = event["payload"]
+        if (
+            event["type"] == autopilot.EVENT
+            and payload.get("what") == "response"
+            and payload.get("round") == case.round
+            and payload.get("asked") == asked
+        ):
+            if replies != 1:
+                return False
+            # The previous inbound reply was the one we answered, even for older events
+            # that only recorded the type of letter sent.
+            rows = profile.conn.execute(
+                "SELECT path, classification FROM message WHERE case_id = ? "
+                "AND direction = 'in' AND kind = 'reply' ORDER BY id DESC LIMIT 2",
+                (case.id,),
+            ).fetchall()
+            row = rows[1] if len(rows) == 2 else None
+            if not row or not row["classification"]:
+                return False
+            # The same question with something new beside it ("...we have closed your
+            # request") is a new reply: only one that says the same throughout is filed.
+            if not _say_the_same(profile, rows[0]["path"], row["path"]):
+                return False
+            previous = json.loads(row["classification"])
+            if previous.get("kind") != reading.kind or normalise(
+                previous.get("quote", "")
+            ) != normalise(reading.quote):
+                return False
+            events.append(
+                profile.conn,
+                autopilot.EVENT,
+                case_id=case.id,
+                actor=autopilot.ACTOR,
+                what="Filed a repeated question",
+                round=case.round,
+                reason="asked the same thing again; Stealth has already answered",
+            )
             return True
     return False
+
+
+def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
+    """Whether two stored replies say the same in their own words. Any doubt is a no."""
+    import email
+    import email.policy
+
+    from stealth.inbox.processor import _body_text  # it imports this module
+
+    said = []
+    for path in (one, other):
+        if not path:
+            return False
+        try:
+            raw = (profile.folder / path).read_bytes()
+        except OSError:
+            return False
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        said.append(" ".join(classifier.own_words(_body_text(message)).casefold().split()))
+    return bool(said[0]) and said[0] == said[1]
+
+
+def _details_give_phone(profile: Profile, case: Case) -> bool:
+    """Whether the "here are my details" answer to this company includes the phone number."""
+    return "phone" in details_for(profile, case) and bool(profile.person().phones)
 
 
 def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
@@ -99,7 +203,7 @@ def _kind(case: Case, reading: Reading, today_overdue: bool) -> str | None:
         return "info"
     if today_overdue:
         return None  # once the deadline has passed, a person reads it before any complaint
-    if vague(reading):
+    if vague(reading) or (reading.confident and reading.kind == classifier.OPT_OUT_ONLY):
         return "chase"
     if reading.kind == classifier.FORM_REQUIRED and case.category != PEOPLE_SEARCH:
         return "form"
@@ -114,6 +218,7 @@ def _phone(profile: Profile, case: Case, reading: Reading) -> bool:
         reading.phone_format
         and not reading.documents
         and case.status in (Status.REPLIED, Status.NO_DATA, Status.REMOVED, Status.SENT)
+        and responses.after_latest_request(profile, case, reading)  # not last round's question
         and responses.phone_allowed(profile, case)
     )
 
@@ -138,6 +243,7 @@ def due(profile: Profile) -> list[FollowUp]:
             found.append(FollowUp(case, kind, reading))
         if (
             _phone(profile, case, reading)
+            and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
             and responses.can_follow_up(profile, "phone")
             and not _already(profile, case, "phone")
         ):
@@ -145,13 +251,37 @@ def due(profile: Profile) -> list[FollowUp]:
     return found
 
 
+def _last_chance(item: FollowUp) -> date:
+    """The last day this answer can still go, for putting the nearest first.
+
+    Most answers go only while the company's reply is waiting to be dealt with ("replied"): at
+    the first check after the deadline, it goes to a person instead. Two kinds can wait. An
+    answer to an ID request: that case has no deadline while it waits. And a phone number for
+    a case in any other status: the number is still sent after the deadline."""
+    deadline = item.case.deadline_on
+    waits = item.kind == "phone" and item.case.status is not Status.REPLIED
+    if deadline is None or waits:
+        return date.max
+    return deadline
+
+
 def send_due(
     profile: Profile, transport: Transport, sleep: Callable[[float], None]
 ) -> tuple[list[str], list[str]]:
     """Send what's due. Returns (companies followed up, companies where sending failed)."""
-    sent, failed = [], []
-    delay = profile.settings().send_delay_seconds
-    for number, item in enumerate(due(profile)):
+    sent: list[str] = []
+    failed: list[str] = []
+    settings = profile.settings()
+    delay = settings.send_delay_seconds
+    # "Emails a day, at most" covers these too. What doesn't fit stays due and goes on a later
+    # day, unless its last chance passes first: so the nearest goes first, and the one held
+    # back is the one with time to spare. Sorting keeps a company's two answers in their order.
+    #
+    # Every try uses one of the day's places, whether or not it goes. A refusal can leave a
+    # copy in the person's own mailbox, a dropped line can mean the email went, and a server
+    # that is down fails them all alike: so a check never tries more than the day has room for.
+    room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
+    for number, item in enumerate(sorted(due(profile), key=_last_chance)[:room]):
         if number:
             sleep(delay)
         round_ = item.case.round
@@ -169,6 +299,9 @@ def send_due(
             failed.append(item.case.broker_name)
             continue
         what = "chase" if item.kind == "chase" else "response"
-        autopilot.record(profile, case, what, REASONS[item.kind], round=round_, asked=item.kind)
+        reason = REASONS[item.kind]
+        if item.reading.kind == classifier.OPT_OUT_ONLY and item.kind == "chase":
+            reason = "they only listed opt-out choices so Stealth asked them to confirm erasure"
+        autopilot.record(profile, case, what, reason, round=round_, asked=item.kind)
         sent.append(case.broker_name)
     return sent, failed

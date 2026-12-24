@@ -121,7 +121,7 @@ def test_a_check_sends_only_approved_letters_and_records_what_happened(setup):
         assert find_case(profile.conn, "other").status is Status.DRAFT  # never sent unapproved
         saved = profile.settings()
     assert saved.last_auto_run == MONDAY_10AM.isoformat()
-    assert "1 approved letter(s) sent" in saved.last_auto_result
+    assert "1 approved letter sent" in saved.last_auto_result
     assert "1 thing needs you" in saved.last_auto_result  # the letter still waiting for an OK
 
     assert scheduler.tick()[0].ran is False  # not again the same day

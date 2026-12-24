@@ -1,60 +1,635 @@
 # Handoff
 
-**Goal now:** release 0.4.0 (the redesign), then three features, each on its own branch with a
-**draft** pull request that the maintainer reviews: multiple emails and "Your details", fewer
-and clearer "Needs you" items, and a polish pass.
+**Goal now:** release 0.5.0 from the release candidate (#44). On 23 December, late, the
+maintainer said to merge #44 and publish 0.5.0 without waiting for Codex, once the steps in
+the section below have passed, and to stop and say so if any fails. That yes covers #44 and
+0.5.0 only: nothing else may be merged, tagged, released or sent without the maintainer.
+This file is the handoff of record.
+
+## Releasing 0.5.0: 23 December 2026, night (newest; read this first)
+
+**The maintainer's instruction, in order.** (1) Keep two things off for everyone until Codex
+and the second safety review have passed them: submitting web forms, and following
+confirmation links that go through another site; say so honestly in the release notes. (2) A
+last fresh review of the reply-rule fix and of the update from 0.4.1. (3) Close #37 to #43 as
+included in #44. (4) Merge when Windows and Linux are green (Mac optional), tag, let GitHub
+build the draft, check the installer, checksums and signature. (5) Test the real installer
+updating a made-up 0.4.1 profile, Autopilot on, fake mail server, and read what it would send
+on its first day. (6) If all that passes, publish; check the public download and that 0.4.1
+sees 0.5.0. If anything fails, stop and tell the maintainer. On 27 December Codex still
+reviews everything that went out, with the second safety review; fixes and the two held-back
+features go in 0.5.1. Still no push to `sync/wip`.
+
+**Held back in code, for everyone** (`tests/test_held_back.py` proves what ships):
+
+| What | Switch | Before this | Now |
+|------|--------|-------------|-----|
+| Filling in and sending web forms | `forms.flow.AVAILABLE = False` | Off by default, but Settings could switch "show me first" on | Reads as off whatever is stored; Settings refuses anything but Off and says why; no form window is ever opened; each form company is a by-hand task under Needs you |
+| Links through another site (HubSpot and the like) | `inbox.verify.RELAYS_ALLOWED = False` | On for everyone with Autopilot | Stopped before anything is looked up or fetched |
+| Pressing a confirm button on a page | `inbox.verify.PRESS_ALLOWED = False` | On for everyone with Autopilot | The page is read, nothing is sent to it |
+
+The features' own tests still run, with the `held_back_features_on` fixture. A plain link on
+the company's own site is still opened by Autopilot, as in 0.4.1.
+
+**No link from an email is on a button (`stealth_app.tasks.LINK_BUTTON = False`).** Needs
+you had an "Open the link" quick click for a confirmation link Autopilot left. A fresh
+reviewer showed it could carry a forged email's link: in the release candidate as it stood,
+when the forged email arrived while a company's real reply was waiting to be read. Two
+attempts to limit the button to links that had passed every check each failed review (the
+second on two unusual routes: a forged email dated in the future followed by a rebuild, and
+Stealth stopping at one exact moment), so the button is switched off for everyone, as a
+fourth held-back thing. A held-back link now shows as the company's reply to read
+("... they want you to click a link to confirm ... Read it and say what happened"), and
+the person decides. `verify.Result.held` still records, on the case's history, that a link
+passed every check and was left only because of the hold-back; nothing shown depends on it.
+The button's own tests switch it on with the `link_button_on` fixture in
+`tests/test_tasks.py`.
+
+**A disguised link on a company's page, found by the last review and fixed.** The "Their
+form:" link on a company's page (`views.suggestion`) took any HTTPS address whose host
+Python read as the company's. `https://elsewhere.test\@company.example/` reads that way and
+a browser opens elsewhere.test, so a forged email could put a live link to another site on
+the page. The same in 0.4.1. It now uses the inbox's own test, `verify.safe_url`: plain
+HTTPS, the company's own name, no sign-in part, odd port or backslash.
+
+**Found by the fresh review of the update, and fixed:** `reach.due` did not check the tier,
+so an optional (extended) web-form company left waiting by 0.4.1 would have been emailed by
+0.5.0's first check. Now core only.
+
+**The update check with real installers** is `packaging/upgrade_check/` and the `upgrade` job
+in `.github/workflows/ci.yml`; the `release` job waits for it. It installs the published
+0.4.1 on GitHub's Windows machine, makes two made-up people with 0.4.1's own code (three
+months and one month of history, Autopilot on), spends the same first day once with 0.4.1 and
+once with the new installer over a copy, with mail servers on the machine itself, and
+`compare.py` fails the build on harm. The report and every email are in the run's
+`upgrade-check` artifact. **When a version is released, move `FROM_VERSION` and `FROM_SHA256`
+in that job on to it.** To try the scripts without installers: `tick.py`, with
+`STEALTH_HOME` and `UPGRADE_CHECK_SECRETS` pointing at throwaway places.
+
+**Reviews (fresh Claude reviewers; Codex is out until 27 December):** reply rule (a4e401d):
+ready. Update from 0.4.1: not ready for the tier fault above, now fixed. Hold-back: the lock
+is sound (broken twelve ways in a copy, nothing leaked); the link button failed two reviews
+and was switched off, as above. Last review of the hold-back: the four locks hold, not ready
+for the disguised link on a company's page, now fixed; the review of that fix: ready.
+
+**For 0.5.1 (after Codex's review and the second safety review):** switch the four flags on
+only if the reviews pass them; queue items 20 to 27 below.
+
+## Where things stood: 23 December 2026, late (before the release decision)
+
+**Stopped, waiting for 27 December or for the maintainer.** Nothing is merged, tagged or
+released. Do not merge, tag, release or send anything without the maintainer saying so. Do not
+push to `sync/wip` (the maintainer said no on 23 December). Start no other new work: anything
+new goes in the queue below.
+
+**The 0.5.0 installer to try** is from GitHub's run 51449130712 on 26e3a9d (artifact
+`stealth-Windows`, a zip holding `Stealth-0.5.0-windows-setup.exe`):
+https://github.com/Anish25012/stealth/actions/runs/51449130712/artifacts/17711379537
+That run: Windows 2,651 passed, 1 skipped; Linux 2,645 passed, 7 skipped; none failed. The
+installer was scanned with Defender, refused the pretend run as administrator, installed,
+smoke-tested, uninstalled and installed again while locked. GitHub's Windows machine has
+elevation type 1. The run shows as failed only because the Mac job is cancelled (no Mac
+runner). On the desktop the whole suite at 354d52e had 3 failures, the antivirus-only
+`test_loopback_tls` cases. Artifacts expire after 90 days. This paragraph is in a commit
+that is not pushed, so that the installer above stays the one built from the branch's tip;
+it goes up with the next push.
+
+A wake-up was set in the Claude session of 23 December for 27 December 00:53, to start step
+1 below. It only fires if that session is still open; otherwise start step 1 by hand.
+
+**The in-app updater has had its first real test.** On the desktop the maintainer went from
+0.4.0 to 0.4.1 with "Install now", with the antivirus running, and Settings then said 0.4.1.
+If the message is missed, the update is still offered in Settings.
+
+**The maintainer's decisions on the release candidate (#44), 23 December**
+
+1. No 0.5.0 until Codex's review and the second safety review of links and forms are done
+   (from 27 December). The maintainer tests it on the desktop with the demo. The laptop stays
+   on released versions.
+2. Keep showing more replies when Stealth is unsure.
+3. Keep chasing "you only stopped marketing" answers, but not "we do not have anything else
+   about you": if it isn't clear, ask instead of chasing. **Done** (below).
+4. Never a second formal complaint in a round, as its own reviewed change. **Done.**
+5. Fix the lost spare key. **Done.**
+6. Clear antivirus messages on the update and website paths, naming BT as well as Norton.
+   **Done.**
+7. The installer run as administrator: stop it, and say how to install on the download page.
+   **Done.**
+
+**What was added to `release-candidate` for those decisions.** Each has a test that failed
+first and a review by a fresh Claude reviewer that took no part in it (Codex was out):
+
+| Change | What it does | Review |
+|--------|--------------|--------|
+| One copy of Stealth | A lock file (`agent.lock` in the data folder) held for as long as the tray program runs. Opening Stealth several times while the first is slow to appear no longer starts several copies, which an update or uninstall could not close. `--quit` waits for a copy that is still starting and asks again until it has gone. | Two rounds, ready |
+| Antivirus messages | Update check, update download and the website reader say "Your antivirus (Norton, or BT Cyber Threat Protect) is blocking Stealth's connection to ..." when the certificate is signed by an unknown signer and the antivirus's name is on it. A site's own bad certificate is not put down to the antivirus. Certificate checks are exactly as before. | Two rounds, ready |
+| Installer as administrator | `packaging/installer.iss` refuses to install when started with "Run as administrator" (elevation type 2), and says why. The build checks the refusal installs nothing. The download page, README, install guide and release notes say how to install. | One round, ready; wording fixed |
+| "Nothing else about you" | `classifier.WHAT_THEY_HAVE`: beside a marketing-only answer, a statement of what the company has ("we have nothing else", "that is all we had", "we still have your orders") stops the chase and the reply waits for the person. 50 such statements and 92 everyday replies are tested, one each way. | Five rounds. The first four said not ready; the last asked for nine statements to be read again and tried the fix itself. That fix is in as written (a4e401d) and was not reviewed again. A wrong stop only asks the person. |
+| One complaint a round | `engine.send_complaint` refuses when this round's complaint has gone (`Case.complained`); the round's complaint is taken before the email is sent, in one step only one sender can win; a case that is late again, or was left "refused", becomes "Ready for the ICO" once the complaint has had its time (`cycle._complaint_has_had_its_time`). The regulator draft can be written for a case with no deadline (ID asked for, then refused): two templates leave out "The response was due by" when there is no date, and are word for word as before when there is one. | Four rounds. The last asked for one wording ("ID or more details") and said that alone needs no further review; done in 1c32c00. |
+| Database away | `store._must_be_there`: opening a profile, changing its recovery code, `stealth recover` and putting a backup back all stop while `stealth.db` is missing or empty. Nothing is made or tidied. The People page says where to put the file back. | Two rounds, ready |
+
+**Not tried, and worth a look when there is a chance**
+- The installer's refusal with a really elevated run (only the pretend switch
+  `/PRETENDRUNASADMIN=1` was run, with a dummy installer under another id). Whether Windows
+  Sandbox counts as "Run as administrator". Which elevation type GitHub's Windows machine has:
+  the build's install step prints it ("Elevation type of this process").
+- A copy installed as administrator by an earlier version stays marked: installing over it or
+  updating does not clear the mark. It has to be uninstalled once (Windows asks for
+  permission) and installed again. The install guide says so.
+
+**The antivirus and real connections (this replaces what the older section said).** With the
+maintainer's yes, a connection check with no sign-in and nothing sent was made from the
+desktop, with Stealth's own certificate settings:
+- **Accepted** (certificate re-signed by "Norton Web/Mail Shield Root", which Windows trusts):
+  smtp.gmail.com:587, Google's sign-in hosts, smtp.mail.me.com:587, api.github.com, github.com
+  and the release download host. So sending on port 587, Sign in with Google, and the update
+  check and download work with this antivirus.
+- **Refused** (certificate from "Norton Web/Mail Shield Untrusted Root"): imap.gmail.com:993,
+  imap.mail.me.com:993, imap.mail.yahoo.com:993 and smtp.mail.yahoo.com:465. So **reading
+  replies with an app password is blocked** for Gmail, iCloud and Yahoo while the antivirus's
+  email scanning is on, and so is Yahoo sending on 465. Stealth stops safely and names the
+  antivirus. `docs/antivirus.md` gives the ways out: Sign in with Google for Gmail, or turn off
+  the antivirus's email scanning. An earlier report to the maintainer said people with this
+  antivirus should not be affected. That was wrong for reading mail, and has been corrected.
+
+**"Access is denied" from the installer on the desktop.** The antivirus's own log shows it
+held the installer's temporary copy the first time it ran (a new, unsigned program), and let
+it go a minute or two later. Nothing was changed in the antivirus. Waiting a minute and
+opening the installer again from Downloads works. Other people with this antivirus will see
+the same on the first run of each new version until the installer is code-signed. The
+half-removed install found on the desktop came from several copies of Stealth running at once
+(fixed above) and an install made as administrator (stopped above). 30 of the 35 leftover
+`%TEMP%\stealth-tests-*` folders could not be deleted (the antivirus holds them) and were left.
+
+### Next steps, in this order
+
+1. **On 27 December 2026, once `py -3 "%USERPROFILE%\.ai-team\ai_team.py" status` shows
+   Codex as eligible** (its limit resets at 00:38 UTC), without waiting for the maintainer:
+   a. From the `rc` worktree, with `AI_TEAM_WORKER=1` set, run `codex review` on the release
+      candidate against `main` (a complete brief: read-only, made-up data only, no real
+      profile, no sending, findings with file and line).
+   b. Have Codex do the second safety review of `src/stealth/inbox/verify.py` and
+      `src/stealth/forms/` that #38 asks for.
+   c. Check every finding against the code. Fix what is real, with a failing test first, and
+      have each fix reviewed. Rerun the whole suite, `ruff check .`, `ruff format --check .`
+      and `mypy`. Push `release-candidate` and let GitHub build the installer.
+   d. Tell the maintainer it is ready to release, with the installer link. **Do not merge or
+      release until the maintainer says yes.**
+2. If the maintainer sends feedback before then, act on it; everything goes into #44, each fix
+   with a test and a fresh review.
+3. If the maintainer says to release: merge the release candidate (or #37, #38, #40, then #42,
+   #39, #41), tag from `main`; the release job makes a DRAFT release.
+
+### Queue (not started; none may be started without the maintainer)
+
+1. A recovery-code box in the app for a profile whose key is lost (only the command line can
+   do it, and the installed app has no command line).
+2. Remember a send that failed or may have gone (#39's A4). This covers the one way a second
+   formal complaint could still go: the mail server accepts it just as the line drops, the
+   send is reported as failed, and it is sent again at the next check.
+3. File a reply only when every sentence is known to be harmless (a list of bad wordings can't
+   be complete). The same holds for "what they have" beside a marketing-only answer: rarer
+   wordings ("we have invoices from 2022", "everything else stays as it is") are still chased.
+4. Reading again never re-finds an ask after an earlier reread or an extension moved the case.
+5. The general error page says "Nothing was sent", which can be untrue after a form was sent.
+6. A read-only `recovery.lock` makes `stealth recover` fail with a raw error.
+7. Requests from another address (`cycle._extra_mail`) go before the automatic answers, so one
+   can take an answer's last place on its last day.
+8. A phone number added later still goes in the relationship, ID and "details" answers
+   (`senders.message_for`); only the "number with its country code" answer is limited.
+9. A case that `reread` settles gets no `auto_settled` event.
+10. `delete` neither takes nor checks `recovery.lock`: safe on Windows, not shown safe on
+    Linux or macOS.
+11. A repeated question is still filed when only the subject, an attachment or text below the
+    quoted letter is new.
+12. "We have removed your details from our mailing list" is recorded as deleted (`ERASED`
+    matches "removed your details"; older than #41).
+13. No test starts a file from inside the private `updates` folder. A real update covers it,
+    and the maintainer's own update on 23 December did.
+14. Antivirus messages still to do: the breach check and the safety lists say "check your
+    internet connection"; mail with STARTTLS gives the general message; the website reader
+    looks only at the first address of a host; after a redirect the update paths name the
+    first GitHub host.
+15. The daily check stops at the first person whose profile won't open, so people listed
+    after them get no check that day (`scheduler._check`; older than this work).
+16. People page, key lost as well as the database: an empty database file is still called
+    "information still on this computer", and with the file missing and no letters the Delete
+    sheet gives no warning that the recovery file goes too. Needs two faults at once.
+17. A complaint whose copy could not be kept is missing from the regulator draft's timeline;
+    Stealth killed between taking the round's complaint and sending it leaves a complaint
+    recorded that did not go. Both need Stealth to stop within the same second.
+18. `tests/test_forms_flow.py::test_robot_markers[cf-turnstile]` failed once in a whole-suite
+    run on the desktop while reviewers were running, and passes alone. Watch it.
+19. Regulator draft, refused, then complained to, then given more time, then late again:
+    "the organisation refused" wins over the more-time wording, so the "due by" date reads
+    later than the complaint with no word of why (`engine._was_refused`; older than this work).
+    `_was_refused` and the draft's "asked for ID" also look at every round, so a refusal in
+    an earlier round can colour a later round's draft.
+20. A confirmation link for a company still at "web form to fill in" is kept on the company's
+    page but not mentioned under Needs you: the form task stays as it is (`tasks._for_row`).
+    The release notes say so.
+21. Reply rule, from its last review: some marketing-only replies now stop and ask ("There are
+    no more emails coming your way", "We have nothing more to send you"; "Hi all" followed by
+    "We have removed you" reads as "all we have"), and some statements of what a company
+    holds are still chased ("We have your name and address").
+22. Stealth killed between sending a complaint or repeat and recording it sends it again at
+    the next check (same in 0.4.1; a tiny window). Two programs checking at once can double
+    first letters and repeats (not complaints).
+23. Two programs opening a profile for the first time after an update, at the same moment:
+    one fails with "table email_check already exists" and opens fine afterwards. No data lost.
+24. The "Open the link" button (`tasks.LINK_BUTTON`): before it is switched on, tie the link
+    shown to the exact email whose link passed every check (record that email's message id
+    on the `verify_skipped` event and require it to be the latest reading), cover a forged
+    email dated in the future followed by a rebuild, and Stealth stopping between storing a
+    reply and recording it. `_link_left` also works the link out with the company's main
+    domain only, where the inbox used every domain of the company.
+25. "Their form:" on a company's page (`views.suggestion`): a link written with `&amp;` in
+    the reply's text is offered with the `&amp;` kept, so its query is damaged (right site,
+    same in 0.4.1). Unescape, then check and show the unescaped address.
+26. The same link, for a company you added yourself whose contact address is on a shared
+    mail provider: a page on that provider's own subdomain would count as the company's
+    site (`verify._SHARED` lists web hosts, not mail providers). No company on the built-in
+    list is affected. Same in 0.4.1.
+27. `tests/test_backup.py::test_a_backup_is_encrypted_and_restores_everything` failed once in
+    a whole-suite run on the desktop (24 December) and passed three times alone. It asserts
+    that `PK` is nowhere in bytes 60 to 200 of the backup, which are part of the header and
+    its random values, so it can fail by chance. Not touched by this work. Make the check
+    exact (look at the encrypted part only) without weakening what it proves.
+
+### For the maintainer
+
+- **Try the new 0.5.0 installer** from the release candidate's GitHub run, on the desktop with
+  the demo. Double-click it; don't run it as administrator; if it says access is denied, wait
+  a minute and try again.
+- **A letter template changed, for you to look at.** The draft for the regulator
+  (`templates/uk/regulator.j2` and `templates/_shared/regulator_body.j2`) leaves out "The
+  response was due by ..." when the case has no deadline, and then says "The organisation
+  asked me for ID or more details, and then refused my request." With a deadline it is word
+  for word as before (checked for all six countries' drafts). Stealth never sends this
+  draft: the person does.
+- Later, each as its own change if wanted: queue items 1, 2 and 3.
+
+### Dropped; don't retry without the maintainer
+
+- Ticking no answer when Stealth is unsure; whole-guard mutation runs.
+- "A refused send doesn't use up the day's room" (#39): failed review twice.
+- Narrow excuses for everyday footers in reply reading (a reason to get in touch first, "before
+  we process ... we will check our records", offices shut for a holiday): failed review five
+  times, the last with a hang. Those replies are shown.
+- Single words as signs of "what they have" beside a marketing-only answer ("nothing",
+  "anything", "yours", "the rest", "gone", "only", "just"): failed review twice. They fill
+  everyday sign-offs, and those replies must still be chased.
+
+## Earlier on 23 December 2026: the release candidate as first handed over
+
+The section above is newer and wins wherever the two differ.
+
+**0.4.1 is released.** The maintainer gave permission for exactly that: #43 was merged
+(`main` is c0e21d1, tag `v0.4.1`), the installer, checksums and signature were checked, an
+upgrade of a 0.4.0 demo profile and three half-finished 0.4.0 profiles were tested with made-up
+data, and 0.4.0 sees 0.4.1 as an update. That permission is used up: everything else stays a
+draft.
+
+**The release candidate** is the branch `release-candidate`, draft pull request #44. It is
+`polish` (which holds #37, #38 and #40) with these merged in, in this order:
+`loop/status-consistency` (#42), `loop/recover-guard` (no pull request of its own),
+`loop/no-duplicate-complaint` (#39), `loop/reply-reading` (#41), `loop/installer-test` (tests only,
+no pull request of its own). Version 0.5.0 and its release notes are a suggestion for the
+maintainer to change.
+
+| PR | Branch (tip) | Base | State |
+|----|--------------|------|-------|
+| #37 | `multiple-emails` (74a5bcd) | `main` | Draft. Whole suite and GitHub's required jobs pass. |
+| #38 | `needs-you` (8eeac6a) | `multiple-emails` | Draft. Same. Its second safety review of `inbox/verify.py` and `forms/` is still owed. |
+| #40 | `polish` (d2ac2b9) | `needs-you` | Draft. Same. |
+| #42 | `loop/status-consistency` (f724ffe) | `needs-you` | Draft. Findings A1, A2, A5 to A9 fixed and reviewed. |
+| #39 | `loop/no-duplicate-complaint` (aca17c9) | `main` | Draft, NEEDS the maintainer. A3 and the test gap fixed; A4 queued. |
+| #41 | `loop/reply-reading` (72cea93) | `needs-you` | Draft, NEEDS the maintainer. Twelve review rounds in all; see its description. |
+| none | `loop/recover-guard` (e7b797b) | `main` | Pushed, no pull request of its own; reviewed (ready). In the release candidate. |
+| none | `loop/installer-test` (306d4b0) | `main` | Pushed, no pull request of its own; tests only, reviewed (ready). In the release candidate. |
+| #43 | (merged) | `main` | Released as 0.4.1. |
+
+All of them carry 0.4.1. #39 to #42 and the release candidate are labelled **Codex review
+pending**: Codex was out of usage until 27 December 2026, so a fresh Claude reviewer that took
+no part in each change reviewed it instead.
+
+**Overlaps settled in the release candidate**
+- `src/stealth/followups.py`: both `file_repeat` (#38) and `_details_give_phone` (#39) are kept.
+- `src/stealth_app/templates/error.html`: with `people` set the page offers "Open People" and
+  "Try the dashboard again" (#42); otherwise polish's "Go back and try again" button (#40).
+- `src/stealth/profiles/store.py`: #42's delete, 0.4.1's rotation and the recover fix merged
+  without conflict; delete removes the pending and previous keys.
+
+**Checks on the release candidate**
+- On this computer at 94d7817 (the code is unchanged since; later commits only touch this file):
+  whole suite 2,389 passed, 1 skipped (a Linux and Mac permissions test), 3 failed (the
+  antivirus-only `test_loopback_tls` cases, see below); `ruff check`, `ruff format --check` and
+  `mypy` pass.
+- A copy of a 0.4.0 demo profile (made-up data) opened with this code: schema 9 to 11, every
+  case, letter and reply still there, the database opens, the recovery code can be changed and
+  used, a person can be deleted. 31 checks, all good.
+- Screenshots of every page, light and dark, from the demo: 70, no console errors.
+- Reviews: each part by a fresh Claude reviewer that took no part in it. The combined result
+  had five more rounds; the last verdict was "ready once the suite is green".
+- GitHub's own run (tests on Linux and Windows, and the Windows installer build) is on the pull
+  request. **The installer has not been run on this computer** (the antivirus); try it on the
+  laptop.
+
+**Working on this computer.** Worktrees are under `C:\Users\anish\Desktop\Stealth-wt\<name>`;
+one virtual environment in the main clone (`C:\Users\anish\Desktop\Stealth\.venv`), run with
+`PYTHONPATH` set to the worktree's `src`.
+
+**The antivirus on this computer** (BT Cyber Threat Protect, Norton underneath). Never turn it
+off, change it or add exceptions.
+- `tests/test_verify_relay.py::test_loopback_tls` (3 cases) fails here on every branch that
+  holds #38 and passes on GitHub: the antivirus swaps the test server's certificate for its own
+  ("Norton Web/Mail Shield Self-signed Root"), and Stealth is right to refuse it. Don't count it.
+- `tests/test_app_update.py::test_a_locked_installer_still_runs` used to copy Windows'
+  `whoami.exe` under an installer's name; the antivirus reported `IDP.SideLoad.whoami1` and held
+  the copy, so the tests' temporary folder couldn't be deleted. Fixed on `loop/installer-test`
+  (in the release candidate). **On a branch without that fix, leave the test out locally**
+  (`--deselect tests/test_app_update.py::test_a_locked_installer_still_runs`); GitHub runs it.
+  What the fix no longer proves: that a file in the private `updates` folder can really be
+  started. A real update ("Install now") covers that.
+- Leftover folders `%TEMP%\stealth-tests-*` each hold one blocked copy. They are the
+  maintainer's to delete or leave.
+- **What it does to a connection, and what that means for people who use Stealth.** It sits in
+  the middle of every TLS connection, even one to 127.0.0.1: it connects to the server itself
+  and hands the program a certificate of its own. For a server it can vouch for, that
+  certificate chains to "Norton Web/Mail Shield Root", which it has put in Windows' trusted
+  roots; Stealth checks certificates with Windows (`core/tls.py`, `truststore`), so such a
+  connection is accepted, as in a browser. For a server it can't vouch for (the tests' own
+  certificate), it hands over one from "Norton Web/Mail Shield Self-signed Root", which nothing
+  trusts, and Stealth refuses it. Tried with local servers and made-up details: every path
+  refuses and sends nothing (mailbox, sending, update check, update download, breach check,
+  website reader, safety lists).
+  A real connection check was made later the same day: see the newer section above. Never
+  loosen or switch off certificate checks to get round this.
+
+The whole suite takes
+7 to 17 minutes: run one at a time. pytest's summary line is often hidden: go by the exit code.
+
+## History: the improvement loop's reviews (23 December 2026)
+
+Kept for the record. The section above is newer and wins wherever the two differ: every
+finding below marked open has since been fixed in its pull request, except A4 (queue 3) and
+the items listed under "Queue" and "For the maintainer" above.
+
+### Review findings and where each stands
+
+**Reviewer A, on #42 (profile delete) and #39 (daily limit). All still open.**
+- A1 (#42). A delete leaves files in `.deleting-<id>` ("couldn't be deleted yet"); the person
+  then restores that profile's backup under the same id without restarting. The id is listed
+  again, so start-up skips the old folder for ever, and every later delete fails renaming onto
+  it, saying "Nothing was deleted, because one of this profile's files is in use" (untrue).
+  Wanted: in `delete`, when both folders exist remove the stale one first; ideally
+  `backup.open_backup` too. Reproduced by the reviewer, not yet by me.
+- A2 (#42). A delete that stopped after the rename and before the index was written leaves a
+  listed profile whose folder is gone. The People page opens every listed profile without
+  catching errors, so the page fails and there is no Delete button to finish the job. Wanted:
+  finish such deletes at start-up, or have People cope with a profile that won't open.
+- A3 (#39). "What doesn't fit goes tomorrow" is false at the deadline: an answer held back by
+  the daily limit is overdue the next day, so it is never sent and the case goes to Needs you.
+  `followups.due()` is in alphabetical order, so the cut ignores urgency. Wanted: sort by
+  deadline before cutting, correct the comment.
+- A4 (#39). A follow-up that fails every day uses a slot each time and can starve the others
+  (`due(profile)[:room]`). Wanted: go through all of them and stop once `room` have been sent.
+- A5 (#42). `_extra_mailbox_secrets` gives an empty list on any database error (wrong key,
+  damaged or locked database): the extra mailboxes' passwords stay in the password store and
+  nobody is told.
+- A6 (#42). A malformed key in the password store raises `ValueError`, which
+  `_extra_mailbox_secrets` doesn't catch: the delete then fails every time.
+- A7 (#42). `_finish_deletes`: a missing index is treated as "no profiles" (a folder is removed
+  on a guess); valid JSON of the wrong shape raises from `ProfileStore.__init__`.
+- A8 (#42). "Nothing was deleted, because ... in use" is shown for every `OSError`.
+- A9 (tests). Nothing stops a delete later in the password-store steps or at the index write;
+  no test with `.deleting-<id>` beside `<id>`; `test_starting_stealth_leaves_every_listed_profile_alone`
+  has no `.deleting-*` folder; #39's test doesn't prove the cut (wanted: two due, room for one).
+
+**Reviewer B, on #41 and `loop/reread-filed`.**
+- B1, the most serious: a help-desk address could be written to as the controller. **Fixed in
+  db3d80c** (one other company in the whole reply, and its address given where the controller
+  is named; "customer service" and the like don't name a controller). Narrower than both the
+  rule before and the one it replaces.
+- B2: reading again compared row numbers, which is wrong after a rebuild from Gmail. **Fixed in
+  ad06415**, with B8 (it now also leaves alone a case the person has moved since) and B10 (the
+  case is moved before the stored reading is updated).
+- B3, open, needs the maintainer: `followups._phone` ignores how sure the reading is and acts
+  on "Reply to read" but not on "Extended" or "Complaint sent". So a reply that used to read as
+  a sure extension and also asks for the phone number's country code can now get the automatic
+  phone answer. Low harm (they asked for the number), but it is an email that didn't go before,
+  so "these changes never cause a new email" has this one exception.
+- B4, open, needs the maintainer: the company page has no answer meaning "it's only an
+  acknowledgement". A harmless acknowledgement that Stealth shows can't be put back to
+  waiting, so no complaint goes by itself at the deadline. It was so before; #41 sends more
+  replies that way.
+- B5, B6, B7: contractions, more "only possible" wordings, replies that still hid something,
+  everyday footers that were shown needlessly. **Addressed in 661b92b (unfinished, see step 2):**
+  41 examples, each failing first. Not yet covered: "Ltd." ending a sentence early, so a real
+  controller's address in the next sentence is missed (the safe direction: no letter).
+- B9, open, minor: after a filed reply is brought back, a second `reread --live` applies a sure
+  reading to it like any other reply waiting to be read.
+
+**Reviewer C, on #43.**
+- C1, critical, **and in the released 0.4.0 too**: SQLCipher answers "ok" to a change of key
+  even when it re-encrypted nothing (reproduced: no room for its rollback journal).
+  `stealth recovery rotate` then saved the new key and threw the old one away, leaving a
+  database nothing opens. **Fixed in 9fcdfc3** (the new key must open the database before any
+  key is thrown away, in the change and in the undo).
+- C2: a password store that stopped answering after the recovery file was swapped made the
+  command fail without showing the new code. **Fixed in 9fcdfc3.** Still possible and not
+  fixable without showing the code earlier: the process being killed between the swap and the
+  code being printed.
+- C3, a regression #43 had introduced: the app opening the profile during a change "undid" a
+  change that was still running. **Fixed in 9fcdfc3** (`recovery.lock`, an operating-system
+  file lock held for the whole change; tested with a real second process, killed).
+- C4, open, low: the half-way state an earlier version could leave (a "pending" key and no
+  "previous" key) still opens, but when that version stopped before saving the key, the old
+  code could have been kept working and isn't.
+- C5: fixed in 9fcdfc3 (a leftover `key.wrapped.new` is removed; spare keys deleted in a safe
+  order).
+
+### Tried and dropped (don't retry without the maintainer)
+- Not ticking an answer in advance when Stealth isn't sure of its reading: an existing test
+  pins the opposite on purpose (`test_the_case_page_shows_stealths_reading_and_a_drafted_answer`).
+- Whole-guard mutation runs over existing lines: too slow for what they prove. Mutation checks
+  only on changed lines, in reply handling, deadlines, sending or privacy code.
+
+### Waiting for the maintainer
+- Whether to merge each of #37 to #43, and in which order (#39 and #43 are on `main`; the rest
+  stack on `multiple-emails`). #39, #41 and #43 are marked NEEDS ANISH: they change sending,
+  closing or key handling.
+- Until #43 is merged, `stealth recovery rotate` in 0.4.0 can lose the key if the re-encryption
+  fails quietly (C1). It is rare (a full disk, or something holding Stealth's files), but best
+  not run on a nearly full disk, and a fresh backup first is wise.
+- B3 and B4 above; and whether an unsure reading should come with an answer already ticked.
+- Should a company ever get a second formal complaint in the same round, and should two
+  programs sending at the same moment be guarded against (a bigger change)?
+- From the polish rounds, reported and not changed: a web form done shows as "Letter sent";
+  totals that differ between Dashboard, Reports and the monthly report; "Answered 0 of 1" for
+  a company that never answered; no way to un-skip a company; a late web-form company is
+  never listed under Needs you.
+- Installer points from Codex's read-only review, setup pages that change state on a plain
+  GET, and the "here are my details" answer using the profile as it is now: all described in
+  the pull requests; none changed.
+- #38: the five form-safety points, the second safety review before automatic forms are
+  unlocked (`flow.AUTO_ALLOWED` stays `False`), and the README screenshots.
+- #40: polish round 4 was cut short and round 5 was not run.
 
 ## Done
-- The redesign is on `main` (PR #34, squash-merged). Notes on it are in CLAUDE.md and the
-  pull request.
-- CI: the macOS test and build jobs are optional (PR #35). Windows and Ubuntu are required. A
-  release is drafted without a Mac build if none finished. `tests/test_workflows.py` pins this.
+- 0.4.0 (the redesign) is published: PRs #34, #35 (macOS jobs optional in CI) and #36. The
+  installer, checksums, update-key signature and build record were checked before publishing,
+  and 0.3.5's own update check sees 0.4.0. The maintainer installs it themselves from the app.
 - This repo's git email is the maintainer's GitHub no-reply address (local git config).
-- With Autopilot on, no page says "nothing is sent without your OK" (test in
-  `tests/test_autopilot.py`).
 
-## In progress: 0.4.0
-Branch `release-0.4.0`: version 0.4.0 (`pyproject.toml`, `src/stealth/__init__.py`,
-`site/index.html`), `packaging/release-notes.md`, fresh `docs/screenshots`, `site/og.jpg` and
-`site/dashboard.png`, the website's colours.
+## In progress: multiple emails and the sending mailbox (branch `multiple-emails`)
+Draft pull request #37, waiting for the maintainer. **Don't merge or release it.**
 
-Steps, in order:
-1. Merge PR #35 when Windows and Ubuntu are green, then the 0.4.0 pull request the same way.
-2. `git tag v0.4.0` on the merge commit and push the tag. CI drafts the release.
-3. Check the draft: the Windows job's install, upgrade and locked-file steps passed; the
-   installer's SHA-256 matches `SHA256SUMS`; `SHA256SUMS.sig` verifies with the update key
-   (`stealth.updates` / `tools/sign_checksums.py`); `gh attestation verify`.
-4. If all pass, publish the release (the maintainer has said yes for 0.4.0). Check the release
-   page, the public download and the website.
-5. Confirm an installed 0.3.5 sees 0.4.0, without installing: the maintainer clicks
-   "Install now" themselves.
+What's in it:
+- `stealth/emails.py` with migration `0010_emails.sql`: checking an extra address with a
+  6-digit code (30 minutes, 5 tries, at most one a minute and 5 a day), and one short follow-up
+  (`extra_email.j2` in every country's letters) to companies already written to without a new
+  address. Follow-ups go only for the exact (company, address) pairs the person ticked, within
+  the daily limit (the rest at the next daily checks, `cycle.run_cycle`), with name, the new
+  address and the reference only. A send that fails or stops partway is left as "may have gone"
+  (`state = 'sending'`) and is never repeated unless the person presses "Send it again anyway".
+- `stealth/profiles/details.py`: `changed_person`, moved from the command line, used by both.
+- "Your details" (`stealth_app/details.py`, `/details`, linked from Settings): add, change and
+  remove emails, names, addresses and phones. Setup has one box per email and "Add another email".
+- The mailbox step (`stealth/mail/providers.py`, `_mailbox_form.html`): asks for the address
+  first and shows only what fits (Google, an app password with that provider's steps, or "can't
+  be connected" for Microsoft). me.com, mac.com and icloud.com are iCloud. `/settings/mailbox`
+  reconnects or changes the mailbox without touching history.
+- `docs/mail-sign-in-research.md`: Microsoft sign-in (not built) and Google's 100-user limit.
+
+Decisions made on the way (the maintainer may want to change them):
+- An address that isn't verified is still used in letters, so an old address that can't get
+  mail any more can be kept. Verifying is a check for the person, not a gate.
+- Turning down a follow-up doesn't keep the address out of later letters to that company:
+  letters always list the person's current details. The page says so.
+- Companies that have already answered (deleted or held nothing) aren't written to again; the
+  new address goes in the next repeat request.
+- Adding an address always asks before any follow-up goes, with Autopilot on or off.
+
+Known limits:
+- After a change to a different mailbox, replies to letters already sent still go to the old
+  address; Stealth sees them only if they reach the new mailbox. The page says so. Reading the
+  old mailbox as well would need a second stored account.
+- After such a change, the "more details" reply letters still say the email comes from the same
+  address as the original request (`response.j2`). Not changed here: it is letter wording.
+- `stealth details --email ...` can still drop the sending mailbox's address from the list;
+  the app refuses to.
+- The daily limit is checked per send, not reserved across two copies of Stealth running at once.
+
+## Built, waiting for the maintainer: Needs you (branch `needs-you`, on `multiple-emails`)
+Goal: far fewer things under Needs you, and what's left obvious. Ends as a **draft** pull request
+with a before-and-after dry run of the maintainer's own list. **Send nothing real; don't merge.**
+
+The maintainer's real list was read once, read-only (`tools/needs_report.py`, run from the clean
+worktree; every string goes through `stealth.core.redact.safe`). It had 32 items: 8 form-only
+companies, 18 replies waiting to be confirmed, 6 bounced addresses. To read a real reply as it
+is, use the coordinator's `--sensitive` route, never this session.
+
+The maintainer's rules for this job (22 December 2026):
+1. Reports on a real profile blank every field and fail closed (`tests/test_redact.py`).
+2. "We only searched the address you wrote from" (`classifier.SENDER_ONLY`) is never settled as
+   held nothing: send a separate request from each of the person's other addresses.
+3. Replies settle a case by themselves only on clear, specific wording; the exact reply that
+   triggered it is stored (`auto_settled` event); those companies stay in the 60/90-day re-check.
+4. Web forms: Stealth fills the form and shows it before submitting, until the maintainer has
+   approved a few and says it can go automatic.
+5. Bounced addresses: a replacement only from the company's own current privacy or contact
+   page, with the source link recorded. Never guess.
+
+Built (all merged into `needs-you`; whole suite, ruff, format and mypy pass):
+- New reply types and the `auto_settled` record (`inbox/classifier.py`, `processor.py`).
+- Confirmation links through a known email service (`inbox/verify.py`, list `RELAYS`).
+- Email first for form-only companies (`reach.py`), source links for found addresses
+  (`addresses.py`), "Unlikely to have you" (`relevance.py`).
+- Web forms (`stealth/forms/`, screens in `stealth_app/forms.py`): fill, show a picture, wait
+  for "Send it". Setting `forms` (off / show), `forms_off` per company.
+- Separate requests from the person's other addresses (`stealth/senders.py`, migration 0011,
+  "Send from this address too" on Your details; app-password mailboxes only).
+- The Needs you to-do list (`stealth_app/tasks.py`), "Check now" wording.
+- `tools/needs_dry_run.py`: before and after for a real profile, on a throwaway copy, blanked.
+
+An independent Codex safety review of links and forms found 26 points. Fixed: links (unknown
+first hops, sender proof, exact button labels, specific "done" wording, robot checks,
+timeouts); forms (page read from a separate script world, removal wording required, hidden
+sign-up fields and unseen boxes refused, nothing off the company's site once a detail is typed,
+form destination locked in the browser, pop-ups, dialogs, downloads, service workers and file
+pickers refused, robot check after sending is not a receipt, attempt recorded before sending).
+**Still open, so automatic form sending is locked off (`flow.AUTO_ALLOWED = False`):**
+1. The form window relies on the browser's own DNS: no address pinning or private-address
+   check as `verify.py` has (review finding 2).
+2. Redirect hops after a GET navigation are noticed, not prevented (finding 4); form posts
+   are covered by the browser-enforced `form-action` lock.
+3. Field values are typed into the live page before the person says yes (finding 1): the same
+   exposure as filling it in by hand, but worth a trusted preview later.
+4. Select and radio values are judged by their labels (finding 16); shared-hosting suffixes
+   are not excluded for forms as they are for links (finding 15).
+5. The link and form fixes have not had a second independent review (Codex hit its limit).
+Do not set `AUTO_ALLOWED` to True without that second review and the maintainer's say-so.
+
+Next steps, in order:
+1. Maintainer looks at the draft pull request, the screenshots and the dry-run table.
+2. Second Codex safety review of `inbox/verify.py` and `stealth/forms/*` (read-only brief in
+   this file's history: same rules as the first), then close the five points above.
+3. Only then, and only if the maintainer says so, real use: nothing real has been sent.
+4. Job 3 (Polish), below.
+Worktrees `../stealth-needs-*` and `../stealth-emails-*` are merged and can be removed.
+
+## In progress: Polish (branch `polish`, built on `needs-you`; draft PR #38 is its base)
+Process: `.claude/skills/polish/SKILL.md` (type `/polish`). Helper: `tools/polish_lab.py`.
+Limits: keep the design; most movement under 250 ms; respect reduced motion; don't touch
+sending rules, letters, encryption, signing or the updater; demo only; draft PR; no merge.
+
+Done:
+- Theme switch is one view transition of the whole window (200 ms), other transitions paused
+  (`.theme-changing`), fast clicks safe, saves sent in order (`static/app.js`).
+- Blocks rise and numbers count from nought only on the first page of a session
+  (`static/first.js` sets `html.arriving`); a changed number counts from its old value.
+  Page to page is a 70/110 ms cross-fade.
+- Dashboard, job and Google sign-in pages patch themselves in place (`meta name="stealth-live"`)
+  instead of reloading; `<noscript>` keeps the old refresh.
+- Tests: `tests/test_motion.py`. Checklist in CLAUDE.md. Before/after clips (GIFs and frames) in
+  `C:\Users\anish\projects\stealth-redesign-shots\polish`.
+
+Loop (up to 5 rounds; stop when a round finds nothing a normal user would notice). The one list,
+with proof and status for every problem, is `C:\Users\anish\projects\stealth-redesign-shots\polish\rounds.md`.
+- Round 1 (done, commit 997d04b): six testers found 47 problems; all fixed except those listed
+  under "Left" in the list. Tests: `tests/test_polish.py`, `tests/test_motion.py`.
+  One finding was deliberately not fixed: the form review page lists what was filled in without
+  the values (they are only in the picture), because `tests/test_forms_app.py::test_review`
+  guards that. A screen reader user can't check the values: the maintainer decides.
+  Reported, not changed (sending rules): a complaint sent after the deadline still shows the
+  old "Reply due" date; history says "clock stopped until ID is supplied" for a details request.
+- Round 2 (done): six fresh testers and Codex's read-only code review. 29 fixes; see the list.
+  **Reported, not fixed (sending rules):** `engine.send_complaint` sends the email before it
+  checks the case's status, so the same request twice sends two complaints. The interface now
+  drops a second press of any button (`static/app.js`, "One press is one action"), which closes
+  the double-click route only. Also reported: December's monthly report status for a late
+  company, "Next check" dates in the past, totals that differ between pages, a web form done
+  shown as "Letter sent", no way to un-skip a company.
+- Round 3 (done): six fresh testers, no blockers, 25 fixes (live updates rebuilt rows after a
+  new one; one-by-one lost its place; sheets shut on a double-click; code names in history;
+  skipping letters now asks first). Whole suite, ruff and mypy pass.
+- Round 4 (cut short, 23 Dec): the session restarted with one of six testers reported (small
+  screens: no blockers or majors). Codex reviewed round 3's code, read-only: its six real
+  findings are fixed (a second download was blocked by the one-press guard; the breach check
+  said "Saved" before it ran; focus after an error; one-by-one after the last thing; Recent
+  activity rows in a live update; a refused company with no address), and two tests tightened.
+  Not re-run: the other five round-4 testers. Round 5 was not run.
+- The branch is pushed and has a draft PR (base `needs-you`).
+- At the end: push `polish`, open a draft PR based on `needs-you` with what each round found and
+  fixed, the clips, decisions made, and anything left. Ask "push to sync/wip?" once.
 
 ## Next, in this order (maintainer's briefs, 22 December 2026)
 Stop only if something would send real letters, publish, cost money or can't be undone. Use
 made-up data and local test servers; never the real profile, except the read-only look below.
 Codex reviews each. Don't merge or release any of them.
 
-1. **Multiple emails and connecting a mailbox** (branch from `main` after 0.4.0).
-   - A "Your details" page reachable from Settings: add, edit and remove emails, names,
-     addresses and phones, reusing `stealth_cli.main.changed_person`. No limit of three. Setup
-     gets one row per email with "Add another email".
-   - Verify each extra email with a short code sent from the connected mailbox; unverified
-     addresses can be kept, marked "Not verified".
-   - On adding an email: list companies already written to without it and offer one short
-     follow-up each, under the Autopilot, approval, daily-limit and minimum-details rules, never
-     twice. On removing one: say past letters can't be unsent. Breach checks and previews use
-     the new list.
-   - The mailbox step: rename it so it doesn't read as an account login; say Stealth has no
-     account; ask only "What's your email address?", work out the provider and show the right
-     option (Google, or an app password with that provider's steps). Treat me.com, mac.com and
-     icloud.com as iCloud, tested with made-up addresses. Changing or reconnecting the mailbox
-     in Settings must keep history and replies to earlier letters. The sending mailbox and the
-     extra addresses are separate things.
-   - Microsoft sign-in is **not** being built. Put the research in `docs/` (free, but needs a
-     Microsoft directory, which for most people means an Azure free account that asks for a
-     card; an individual can't be a verified publisher; least permissions are Graph `Mail.Send`
-     and `Mail.Read`). Also say where Google's 100-user limit stands and the options; change
-     nothing there.
+1. **Multiple emails and connecting a mailbox**: built, see above.
 2. **Needs you** (may build on 1). First a read-only table of the maintainer's real Needs you
    items from the clean worktree in CLAUDE.md: company, why, could it be automated. Nothing
    sent or changed, nothing of theirs in commits or logs. Then: don't ask for forms on US-only

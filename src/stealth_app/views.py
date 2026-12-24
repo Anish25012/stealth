@@ -20,7 +20,7 @@ from email.message import EmailMessage
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlencode
 
 from stealth import __version__, autopilot, score
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
@@ -29,7 +29,7 @@ from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
 from stealth.db import events
-from stealth.inbox import classifier
+from stealth.inbox import classifier, verify
 from stealth.inbox.responses import latest_reading, what_they_asked
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
@@ -54,7 +54,7 @@ STATUS: dict[Status, StatusInfo] = {
     Status.AWAITING_FORM: StatusInfo("Web form to fill in", "you", "action"),
     Status.SENT: StatusInfo("Letter sent", "progress", "waiting"),
     Status.REPLIED: StatusInfo("Reply to read", "you", "action"),
-    Status.ID_REQUESTED: StatusInfo("They asked for ID", "you", "action"),
+    Status.ID_REQUESTED: StatusInfo("They asked for ID or details", "you", "action"),
     Status.EXTENDED: StatusInfo("They took extra time", "progress", "waiting"),
     Status.REMOVED: StatusInfo("Deleted", "done", "good"),
     Status.NO_DATA: StatusInfo("Held nothing", "done", "held"),
@@ -86,7 +86,7 @@ def _on(day: date | None) -> str:
 # What each status means, with {deadline} and {next} filled in from the case's dates.
 EXPLAIN: dict[Status, str] = {
     Status.DRAFT: "Stealth has written this letter. It won't be sent until you approve it.",
-    Status.QUEUED: "Approved. It goes out on the next cycle, within your daily sending limit.",
+    Status.QUEUED: "Approved. It goes out at the next daily check, within your daily limit.",
     Status.AWAITING_FORM: (
         "This company only accepts requests through its own web form. Fill it in, then tell "
         "Stealth."
@@ -95,7 +95,7 @@ EXPLAIN: dict[Status, str] = {
     Status.EXTENDED: "They took the extra time the law allows. They must reply by {deadline}.",
     Status.REPLIED: "They replied, and Stealth wasn't sure what it means. Read it and confirm.",
     Status.ID_REQUESTED: (
-        "They asked you to prove who you are. Their time limit is paused until you send what "
+        "They asked for ID or more details. Their time limit is paused until you send what "
         "they reasonably need."
     ),
     Status.REMOVED: (
@@ -118,9 +118,16 @@ EXPLAIN: dict[Status, str] = {
     Status.NEEDS_YOU: "Their time limit has passed and there's a reply nobody has read yet.",
     Status.SKIPPED: "You chose to skip this company.",
 }
-LATE = "Their reply was due by {deadline}. The next cycle sends them a formal complaint."
+LATE = "Their reply was due by {deadline}. The next daily check sends them a formal complaint."
 LATE_ASK = (
     "Their reply was due by {deadline}. A formal complaint is ready: Stealth sends it when you say."
+)
+# This round's formal complaint has gone, and the case isn't at "complaint sent": it is
+# waiting again and late again, or was refused. A company gets one complaint for each request.
+COMPLAINED = (
+    "A formal complaint went to them on {complaint}, and it hasn't been put right. They won't "
+    "get a second complaint: once the first has had its time, Stealth will say that you can "
+    "go to the ICO."
 )
 # A missed deadline, when complaints wait for the person's OK (the default).
 COMPLAINT_WAITING = StatusInfo("Deadline passed", "you", "action")
@@ -143,11 +150,11 @@ def overdue(case: Case, today: date) -> bool:
 def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
     """The badge and list for a case. A missed deadline needs the person, unless complaints
     go automatically; on Autopilot, core drafts and refusals don't need them either."""
-    if overdue(case, today) and case.contact and not autopilot.complaints_automatic(settings):
+    if can_complain(case, today) and not autopilot.complaints_automatic(settings):
         return COMPLAINT_WAITING
     if autopilot.handles_draft(settings, case):
         return AUTOPILOT_SENDS
-    if autopilot.is_on(settings) and case.status is Status.REFUSED and case.contact:
+    if autopilot.is_on(settings) and case.status is Status.REFUSED and can_complain(case, today):
         return AUTOPILOT_COMPLAINS
     return STATUS[case.status]
 
@@ -163,13 +170,20 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
             if start and start > today
             else AUTOPILOT_DRAFT
         )
+    elif case.complained and (overdue(case, today) or case.status is Status.REFUSED):
+        text = COMPLAINED
     elif settings is not None and autopilot.is_on(settings) and case.status is Status.REFUSED:
         text = AUTOPILOT_REFUSED if case.contact else text
     elif overdue(case, today):
-        text = LATE if automatic or not case.contact else LATE_ASK
+        # With no address there is nobody to email a complaint to.
+        text = FORM_LATE if not case.contact else LATE if automatic else LATE_ASK
     elif case.status is Status.NEEDS_YOU and (case.method == "form" or not case.contact):
         text = FORM_LATE
-    return text.format(deadline=_on(case.deadline_on), next=_on(case.next_action_on))
+    return text.format(
+        deadline=_on(case.deadline_on),
+        next=_on(case.next_action_on),
+        complaint=_on(case.complaint_on),
+    )
 
 
 # Overview ----------------------------------------------------------------------------------
@@ -353,6 +367,8 @@ SUGGESTED_OUTCOME = {
     classifier.CANT_IDENTIFY: "no_data",
 }
 ADVICE = {
+    classifier.OPT_OUT_ONLY: "They haven't confirmed erasure. You can ask them to confirm it.",
+    classifier.SENDER_ONLY: "They haven't checked the other addresses in your letter.",
     classifier.REMOVED: "If that's right, save it below. Stealth still asks again later, because "
     "companies re-list people.",
     classifier.NO_DATA: "If that's right, save it below. Stealth checks again later.",
@@ -378,6 +394,11 @@ ADVICE = {
     "them, and asks them to search everything using your first letter's details.",
     classifier.AUTO_REPLY: "Nothing to do: it's an automatic message.",
 }
+# For those two "nothing to do" readings when Stealth isn't sure that's all the reply says.
+MAY_NEED_YOU = (
+    "It may also ask you for something, send you somewhere else or say they won't deal with "
+    "it by email. Read it before you choose."
+)
 
 
 @dataclass(frozen=True)
@@ -389,13 +410,6 @@ class Suggestion:
     outcome: str | None  # the answer to preselect, if it's one of the choices
     advice: str
     link: str | None  # a web-form link, only when it's on the company's own website
-
-
-def _own_site(url: str, domains: set[str]) -> bool:
-    host = (urlsplit(url).hostname or "").lower()
-    return urlsplit(url).scheme == "https" and any(
-        host == d or host.endswith(f".{d}") for d in domains
-    )
 
 
 def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | None:
@@ -410,14 +424,20 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
     domains = {d.lower() for d in domains} | {case.broker_domain.lower()}
     if case.contact:
         domains.add(case.contact.rsplit("@", 1)[-1].lower())
-    link = next((u for u in reading.urls if _own_site(u, domains)), None)
+    # The same test the inbox makes before it opens a link itself: plain HTTPS on the
+    # company's own name, with no sign-in part, odd port or backslash. A browser reads
+    # "https://elsewhere.test\\@company.example/" as elsewhere.test.
+    link = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
     return Suggestion(
         kind=reading.kind,
         label=reading.label,
         quote=reading.quote,
         confident=reading.confident,
         outcome=outcome if outcome in choices else None,
-        advice=ADVICE.get(reading.kind, ""),
+        advice=MAY_NEED_YOU
+        if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
+        and not reading.confident
+        else ADVICE.get(reading.kind, ""),
         link=link if reading.kind == classifier.FORM_REQUIRED else None,
     )
 
@@ -432,8 +452,18 @@ def can_skip(case: Case) -> bool:
 
 
 def can_complain(case: Case, today: date) -> bool:
-    """A formal complaint can go after a refusal, or once the deadline has passed."""
-    return bool(case.contact) and (case.status is Status.REFUSED or overdue(case, today))
+    """A formal complaint can go after a refusal, or once the deadline has passed: one in a
+    round, so not to a company that has already had this round's."""
+    return (
+        bool(case.contact)
+        and not case.complained
+        and (case.status is Status.REFUSED or overdue(case, today))
+    )
+
+
+def plural(count: int, one: str, many: str | None = None) -> str:
+    """ "1 letter", "2 letters": never "letter(s)"."""
+    return f"{count} {one if count == 1 else many or one + 's'}"
 
 
 # Timeline and evidence -----------------------------------------------------------------------
@@ -442,6 +472,23 @@ def can_complain(case: Case, today: date) -> bool:
 EVENT_TEXT = {
     "case_created": "Stealth added this company",
     "reply_received": "Stealth found their reply",
+    "auto_settled": "Stealth read their reply and recorded the answer",
+    "email_first": "Stealth found an email address, so no web form is needed",
+    "form_filled": "Stealth filled in their web form",
+    "form_attempt": "Stealth pressed send on their web form",
+    "form_ready": "Their web form is filled in and waiting for you",
+    "form_blocked": "Their web form needs you",
+    "form_sent": "Their web form was sent",
+    "email_followup_queued": "A note about your other email address is waiting to go",
+    "email_followup_sent": "Stealth told them about your other email address",
+    "email_followup_skipped": "You chose not to tell them about your other email address",
+    "address_search": "Stealth looked on their website for a new address",
+    "controller_named": "They named another company as the one holding your data",
+    "case_rebuilt": "Stealth rebuilt this company's history from your sent mail",
+    "listing_found": "You found a page about you on their site",
+    "sender_request_queued": "A request from your other address is waiting to go",
+    "sender_request_sent": "Stealth wrote again from your other address",
+    "sender_request_skipped": "You chose not to write from your other address",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",
@@ -452,6 +499,7 @@ MESSAGE_TEXT = {
     ("out", "request"): "Removal request sent",
     ("out", "complaint"): "Formal complaint sent",
     ("out", "response"): "Your answer to their request sent",
+    ("out", "extra_email"): "Told them about your other email address",
     ("in", "reply"): "Reply received",
     ("in", "bounce"): "Email bounced",
 }
@@ -835,7 +883,10 @@ def story(profile: Profile, case: Case) -> list[Step]:
                 at=entry.at,
                 day=format_date(local.date()),
                 time=f"{local:%H:%M}",
-                text=entry.text.removeprefix("Now: ") if change else entry.text,
+                # A change on its own is said as its new status ("Needs you" alone is a label).
+                text=(entry.text.removeprefix("Now: ").replace("Needs you", "This now needs you"))
+                if change
+                else entry.text,
                 detail=plain_reason(entry.detail)
                 if not entry.message_id or entry.detail.startswith("Stealth's reading")
                 else "",
@@ -909,8 +960,8 @@ KINDS: dict[str, tuple[str, str]] = {
 FILTERS = {
     "progress": ("In progress", "Letters are waiting to go out or awaiting a reply."),
     "needs": (
-        "Needs you",
-        "Everything on the Needs you page: letters to approve, replies to read, refusals, "
+        "Waiting on you",
+        "Every company on the Needs you page: letters to approve, replies to read, refusals, "
         "missed deadlines and letters that didn't arrive.",
     ),
     "deleted": ("Deleted", "The company says it deleted your data."),

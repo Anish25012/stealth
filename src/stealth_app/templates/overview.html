@@ -2,7 +2,7 @@
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
 {% from "_dash.html" import progress_chart, chart_legend, needs_rows, all_clear, activity_list, totals_strip, autopilot_intro with context %}
 {% block body_attrs %}{% if running %} class="refreshing"{% endif %}{% endblock %}
-{% block head %}{% if running %}<meta http-equiv="refresh" content="3">{% endif %}{% endblock %}
+{% block head %}{% if running %}<meta name="stealth-live" content="3"><noscript><meta http-equiv="refresh" content="3"></noscript>{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
@@ -13,7 +13,7 @@
     <a class="button quiet" href="/recovery">{{ icon("triangle-alert") }} Something's gone wrong</a>
     <form method="post" action="/cycle">
       {{ csrf_field(csrf) }}
-      <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Run cycle now</button>
+      <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Check now</button>
     </form>
   </div>
 </div>
@@ -47,10 +47,12 @@
   <section class="card" aria-labelledby="needs-h">
     <div class="card-head">
       <h2 id="needs-h">Needs you</h2>
-      {% if summary.needs + summary.problems %}<span class="count">{{ summary.needs + summary.problems }}</span>{% endif %}
+      {% if nav_counts and nav_counts.get("/needs") %}<span class="count">{{ nav_counts["/needs"] }}</span>{% endif %}
       {% if summary.needs + summary.problems > 5 %}<a class="more" href="/needs">See all</a>{% endif %}
     </div>
-    {% if summary.needs or summary.problems %}{{ needs_rows(groups) }}{% else %}{{ all_clear() }}{% endif %}
+    {% if summary.needs or summary.problems %}{{ needs_rows(groups) }}
+    {% elif nav_counts and nav_counts.get("/needs") %}<p><a class="button secondary" href="/needs">See what needs you {{ icon("arrow-right") }}</a></p>
+    {% else %}{{ all_clear() }}{% endif %}
   </section>
 
   <section class="card" aria-labelledby="activity-h">
@@ -64,18 +66,19 @@
 
 {% call help() %}
 <p><strong>The chart</strong> is drawn from Stealth's own record of what happened. The blue line is
-the companies Stealth has written to. The green areas are the ones that deleted your data and
+the companies Stealth has written to. The shaded areas are the ones that deleted your data and
 the ones that said they held nothing, counted separately, because they aren't the same thing.</p>
 <p><strong>Scheduled</strong> counts letters waiting to go and repeat checks Stealth has booked
 with companies that already answered, because they can list you again.</p>
-<p><strong>Run cycle now</strong> does everything that's due: it reads your mailbox for replies,
+<p><strong>Check now</strong> does everything that's due: it reads your mailbox for replies,
 spam included.{% if settings.autopilot %} Autopilot is on, so it also sends today's batch of first
 letters, any repeat requests, and formal complaints to companies that missed their deadline or
 refused.{% else %} It lists any company that missed its legal deadline under Needs you, with a
 formal complaint ready to send, and sends letters you've approved.{% if settings.auto_complaints %}
 You've chosen to send those complaints automatically, so it sends them too.{% endif %}{% endif %} It sends at most {{ settings.daily_send_limit }} emails a day, so your email provider
 doesn't mistake you for a spammer. Anything over that goes the next day.</p>
-<p><strong>Needs you</strong> lists things only you can do. Stealth never decides on its own that
-a company has deleted your data: you read their reply and say what it meant.</p>
+<p><strong>Needs you</strong> lists things only you can do. When a reply clearly says
+what happened, Stealth records it by itself and keeps the reply as proof. Anything unclear waits
+here for you to read and say what it meant.</p>
 {% endcall %}
 {% endblock %}

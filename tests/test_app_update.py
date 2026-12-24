@@ -3,7 +3,6 @@
 import base64
 import hashlib
 import io
-import os
 import runpy
 import subprocess
 import sys
@@ -215,21 +214,30 @@ def test_the_installer_cant_be_changed_while_it_is_open(install, tmp_path):
 
 
 @windows_only
-def test_a_locked_installer_still_runs(key, tmp_path):
-    """The lock mustn't stop Windows starting the program: a real one, through the real launcher."""
-    program = Path(os.environ["SYSTEMROOT"], "System32", "whoami.exe").read_bytes()
-    sums = f"{hashlib.sha256(program).hexdigest()}  {NAME}\n".encode()
-    assets = {"SHA256SUMS": sums, "SHA256SUMS.sig": signing.sign(sums, key).encode(), NAME: program}
-    said = []
-    app_update.install(
-        VERSION,
-        said.append,
-        Mock(),
-        open_=lambda url: Response(assets[url.removeprefix(BASE)]),
-        home=tmp_path,
-        current="1.0.0",
+def test_a_locked_installer_still_runs(tmp_path, monkeypatch):
+    """The lock mustn't stop Windows starting the program: a real one, through the real launcher.
+
+    The program is the Python that is running these tests, locked where it stands. Nothing is
+    copied: a copy of a Windows program under an installer's name is what an attack looks like,
+    and an antivirus blocked it every time the tests ran."""
+    program = Path(sys.executable)
+    checksum = hashlib.sha256(program.read_bytes()).hexdigest()
+    monkeypatch.setattr(app_update, "download", lambda *_, **__: (program, checksum))
+    # The launcher passes the environment on and gives no arguments. This makes that Python
+    # say it ran and stop at once, before it would wait for anything to be typed.
+    ran = tmp_path / "ran"
+    (tmp_path / "sitecustomize.py").write_text(
+        "import os\n\ntry:\n"
+        '    open(os.environ["STEALTH_TEST_RAN"], "w").close()\n'
+        "finally:\n    os._exit(0)\n",
+        encoding="utf-8",
     )
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    monkeypatch.setenv("STEALTH_TEST_RAN", str(ran))
+    said = []
+    app_update.install(VERSION, said.append, Mock(), home=tmp_path, current="1.0.0")
     assert said[-1].startswith("Installed.")
+    assert ran.exists()
 
 
 @windows_only
@@ -468,3 +476,75 @@ def test_sign_checksums(case, code, key, tmp_path, monkeypatch):
         assert app_update.expected_checksum(__version__, sums, signature.read_bytes()) == DIGEST
     else:
         assert not signature.exists()
+
+
+def test_a_download_the_antivirus_blocks_says_so(install, monkeypatch, tmp_path):
+    import ssl
+    from urllib.error import URLError
+
+    from stealth.core import tls
+
+    def refuse(url):
+        raise URLError(ssl.SSLCertVerificationError("root certificate which is not trusted"))
+
+    install.open = refuse
+    monkeypatch.setattr(tls, "presented_issuer", lambda *a, **k: "Norton Web/Mail Shield")
+    with pytest.raises(app_update.UpdateError) as err:
+        install()
+    assert err.value.message == (
+        "Your antivirus (Norton, or BT Cyber Threat Protect) is blocking Stealth's connection "
+        "to GitHub."
+    )
+    assert "wasn't installed" in err.value.hint and "download it yourself" in err.value.hint
+    assert "nothing was sent over that connection" in err.value.hint
+    install.run.assert_not_called()
+    assert not (tmp_path / "updates").exists()
+
+
+def _refused_download(install, monkeypatch, code, proxies=None):
+    import ssl
+    import urllib.request
+    from urllib.error import URLError
+
+    from stealth.core import tls
+
+    def refuse(url):
+        failure = ssl.SSLCertVerificationError("the certificate could not be trusted")
+        failure.verify_code = code
+        raise URLError(failure)
+
+    install.open = refuse
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: proxies or {})
+    monkeypatch.setattr(tls, "presented_issuer", lambda *a, **k: "Norton Web/Mail Shield")
+    with pytest.raises(app_update.UpdateError) as err:
+        install()
+    return err.value.message
+
+
+def test_a_download_refused_for_its_own_bad_certificate_is_not_put_down_to_the_antivirus(
+    install, monkeypatch
+):
+    wrong_name, unknown_signer = 0x800B010F, 0x800B0109
+    general = "Stealth couldn't confirm it was really talking to GitHub, so it stopped."
+    assert _refused_download(install, monkeypatch, wrong_name) == general
+    assert "Norton" in _refused_download(install, monkeypatch, unknown_signer)
+
+
+def test_a_download_through_a_proxy_does_not_go_round_it_to_look(install, monkeypatch):
+    proxies = {"https": "http://proxy.test:3128"}
+    assert "Norton" not in _refused_download(install, monkeypatch, 0x800B0109, proxies)
+
+
+def test_a_download_with_no_connection_keeps_its_message(install, monkeypatch):
+    from urllib.error import URLError
+
+    from stealth.core import tls
+
+    def unreachable(url):
+        raise URLError(OSError("no route to host"))
+
+    install.open = unreachable
+    monkeypatch.setattr(tls, "presented_issuer", lambda *a, **k: "Norton Web/Mail Shield")
+    with pytest.raises(app_update.UpdateError, match="Couldn't download SHA256SUMS") as err:
+        install()
+    assert "othing was sent" not in err.value.hint

@@ -1,0 +1,89 @@
+"""Try a published privacy contact once before asking someone to fill in a form."""
+
+from dataclasses import dataclass, field
+
+from stealth import addresses, autopilot
+from stealth.cases import engine
+from stealth.cases.state import Case, Status, all_cases, transition
+from stealth.core import clock
+from stealth.core.errors import StealthError
+from stealth.db import events
+from stealth.profiles.store import Profile
+from stealth.registry.loader import Broker
+
+EVENT = "email_first"
+
+
+@dataclass
+class Report:
+    switched: list[str] = field(default_factory=list)
+    held: list[str] = field(default_factory=list)
+
+
+def due(profile: Profile) -> list[Case]:
+    """Cases a live check would look up. A preview never reads a website.
+
+    Only companies in the main list: a letter to an optional (extended) one is the person's
+    to send, as with a draft (`autopilot.handles_draft`)."""
+    today = clock.local_date(engine.jurisdiction_of(profile).tz)
+    if not autopilot.sends_letters(profile.settings(), today):
+        return []
+    return [
+        case
+        for case in all_cases(profile.conn)
+        if case.status is Status.AWAITING_FORM
+        and case.tier == "core"
+        and case.method == "form"
+        and case.category != "people-search"
+        and not any(e["type"] == EVENT for e in events.for_case(profile.conn, case.id))
+    ]
+
+
+def _try_email(
+    profile: Profile, case: Case, brokers: dict[str, Broker], lookups: addresses.Lookups
+) -> bool:
+    try:
+        verdict, fetched_at = addresses.privacy_contact(
+            case, brokers, lookups, addresses.bounced_before(profile, case)
+        )
+    except StealthError as exc:
+        reason = exc.message
+    else:
+        if verdict.send and verdict.address:
+            evidence = {
+                "address": verdict.address,
+                "source": verdict.page,
+                "fetched_at": fetched_at,
+            }
+            events.append(profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, **evidence)
+            queued = transition(
+                profile.conn,
+                case,
+                Status.QUEUED,
+                actor=autopilot.ACTOR,
+                reason="Found a privacy address for the request",
+                method="email",
+                contact=verdict.address,
+            )
+            autopilot.record(
+                profile,
+                queued,
+                EVENT,
+                f"Found {verdict.address} on {verdict.page}",
+                page=verdict.page,
+                **evidence,
+            )
+            return True
+        reason = verdict.reason or "No privacy address passed every check."
+    events.append(profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, reason=reason)
+    return False
+
+
+def run(profile: Profile, brokers: dict[str, Broker], lookups: addresses.Lookups) -> Report:
+    report = Report()
+    for case in due(profile):
+        if _try_email(profile, case, brokers, lookups):
+            report.switched.append(case.broker_name)
+        else:
+            report.held.append(case.broker_name)
+    return report

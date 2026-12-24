@@ -21,10 +21,10 @@ import hashlib
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 
-from stealth import autopilot
+from stealth import autopilot, followups
 from stealth.cases.engine import OUTCOMES, apply_outcome, jurisdiction_of, mark_sent, save_message
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases, get_case, transition
 from stealth.core import clock
@@ -185,6 +185,7 @@ def process_inbox(
     *,
     follow_links: bool = False,
     get: verify.Get | None = None,
+    own: str | None = None,
 ) -> InboxReport:
     """Match new mail to cases. Safe to run repeatedly: each message is handled once.
 
@@ -194,7 +195,7 @@ def process_inbox(
     matcher = Matcher(profile, brokers)
     report = InboxReport()
     for item in mailbox.fetch_since(_earliest_date(profile, today)):
-        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get)
+        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get, own=own)
     return report
 
 
@@ -206,10 +207,13 @@ def handle(
     *,
     follow_links: bool = False,
     get: verify.Get | None = None,
+    own: str | None = None,
 ) -> None:
     """Read one email and act on it. Each message is handled once, however often it's seen."""
-    account = profile.mail_account()
-    own = account.address.lower() if account else ""
+    if own is None:
+        account = profile.mail_account()
+        own = account.address if account else ""
+    own = own.lower()
     message = email.message_from_bytes(raw, policy=email.policy.default)
     message_id = str(message.get("Message-ID") or hashlib.sha256(raw).hexdigest())
     if _seen(profile, message_id):
@@ -236,7 +240,7 @@ def handle(
         return
     case = get_case(profile.conn, case.id)
     reading = classifier.classify(str(message.get("Subject", "")), text, message)
-    _record(profile, case, raw, message_id, sender, message, "reply", reading, proven)
+    path = _record(profile, case, raw, message_id, sender, message, "reply", reading, proven)
     events.append(
         profile.conn,
         "reply_received",
@@ -249,7 +253,7 @@ def handle(
         profile, case, reading, proven, message, matcher.domains[case.id], get, report
     ):
         return
-    _act_on(profile, case, reading, proven, report)
+    _act_on(profile, case, reading, proven, report, message_id, path, message)
 
 
 def _verified(
@@ -267,7 +271,7 @@ def _verified(
         return False
     if case.status not in CAN_VERIFY:
         return False
-    result = verify.follow(reading.urls, domains, message, get, proven=proven)
+    result = verify.follow(reading.urls, domains, message, get, proven=proven, confident=True)
     if not result.done:
         events.append(
             profile.conn,
@@ -275,10 +279,12 @@ def _verified(
             case_id=case.id,
             actor=autopilot.ACTOR,
             reason=result.why,
-            url=result.url or "",
+            hops=result.hops,
+            pressed=result.pressed,
+            held=result.held,
         )
         return False  # the person gets it, with the reason on the case
-    autopilot.record(profile, case, "verify", result.why)
+    autopilot.record(profile, case, "verify", result.why, hops=result.hops, pressed=result.pressed)
     if case.status is Status.AWAITING_FORM:
         mark_sent(profile, case, jurisdiction_of(profile), actor=autopilot.ACTOR)
     report.verified.append(case.broker_name)
@@ -286,18 +292,44 @@ def _verified(
 
 
 def _act_on(
-    profile: Profile, case: Case, reading: Classification, proven: bool, report: InboxReport
+    profile: Profile,
+    case: Case,
+    reading: Classification,
+    proven: bool,
+    report: InboxReport,
+    message_id: str,
+    path: str,
+    message: EmailMessage,
 ) -> None:
+    if proven and followups.file_repeat(profile, case, reading):
+        report.acknowledged.append(case.broker_name)
+        return
     if reading.needs_nothing and case.status in AWAITING_REPLY:
         report.acknowledged.append(case.broker_name)  # filed on the case; the clock keeps running
         return
-    if proven and reading.confident and reading.kind in ACTS_ON and _can_apply(case, reading):
+    if (
+        proven
+        and reading.confident
+        and reading.kind in ACTS_ON
+        and _can_apply(case, reading, _sent_on(profile, case, message))
+    ):
         apply_outcome(
             profile,
             case,
             outcome_of(reading.kind),
             actor="stealth",
             reason=f"reply read: {reading.label}",
+        )
+        events.append(
+            profile.conn,
+            "auto_settled",
+            case_id=case.id,
+            actor="stealth",
+            outcome=outcome_of(reading.kind),
+            quote=reading.quote,
+            rfc_message_id=message_id,
+            path=path,
+            scores=reading.scores,
         )
         report.resolved.append((case.broker_name, reading.label))
         return
@@ -306,9 +338,29 @@ def _act_on(
     report.replies.append(case.broker_name)
 
 
-def _can_apply(case: Case, reading: Classification) -> bool:
+def _sent_on(profile: Profile, case: Case, message: EmailMessage) -> date:
+    """The day the company sent this reply: its own date, when that's believable (not in the
+    future, not before the letter it answers), otherwise the day Stealth read it."""
+    tz = jurisdiction_of(profile).tz
+    today = clock.local_date(tz)
+    try:
+        stamp = email.utils.parsedate_to_datetime(str(message.get("Date", "")))
+    except (TypeError, ValueError):
+        return today
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)  # as a rebuild reads it
+    day = clock.to_local_date(stamp, tz)
+    earliest = case.last_request_on or today
+    return day if earliest <= day <= today else today
+
+
+def _can_apply(case: Case, reading: Classification, sent_on: date) -> bool:
     target = OUTCOMES[outcome_of(reading.kind)]
     if target is Status.EXTENDED and case.relevant_time is None:
+        return False
+    if target is Status.EXTENDED and case.deadline_on is not None and sent_on > case.deadline_on:
+        # A company has to say it needs longer within the first month. Said after the deadline
+        # has passed, it isn't taken on trust: the person reads it and decides.
         return False
     if target is Status.REFUSED and case.complaint_on:
         return False  # refused after a complaint means the ICO: a person takes that step
@@ -327,8 +379,8 @@ def _record(
     kind: str,
     reading: Classification | None = None,
     proven: bool = False,
-) -> None:
-    save_message(
+) -> str:
+    path = save_message(
         profile,
         case,
         direction="in",
@@ -339,6 +391,7 @@ def _record(
         subject=str(message.get("Subject", "")),
         classification=json.dumps(_stored(reading, proven)) if reading else None,
     )
+    return str(path.relative_to(profile.folder))
 
 
 def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
@@ -351,5 +404,8 @@ def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
         "documents": reading.documents,
         "phone_format": reading.phone_format,
         "addresses": list(reading.addresses),
+        "controllers": list(reading.controllers),
         "proven": proven,
+        "expects_link": reading.expects_link,
+        "marketing_only": reading.marketing_only,
     }

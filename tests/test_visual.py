@@ -8,6 +8,8 @@ Skipped when Playwright or a browser isn't available.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -16,11 +18,25 @@ from tools import screenshots
 
 
 @pytest.fixture(scope="module")
-def shots() -> list[screenshots.Shot]:
+def shots() -> Iterator[list[screenshots.Shot]]:
+    # Every page, the web form's review page too: filling in forms is held back in this
+    # version (tests/test_held_back.py), and its pages must still render when it isn't.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr("stealth.forms.flow.AVAILABLE", True)
+        try:
+            yield screenshots.capture(out=None)
+        except RuntimeError as exc:  # no browser on this machine
+            pytest.skip(str(exc))
+
+
+def test_settings_renders_as_it_ships_with_web_forms_held_back(monkeypatch):
+    monkeypatch.setattr("stealth.forms.flow.AVAILABLE", False)  # whatever `shots` has set
     try:
-        return screenshots.capture(out=None)
+        shots = screenshots.capture(out=None, only=["settings"])
     except RuntimeError as exc:  # no browser on this machine
         pytest.skip(str(exc))
+    assert {(s.name, s.theme) for s in shots} == {("settings", "light"), ("settings", "dark")}
+    assert {s.name: s.problems for s in shots if s.problems} == {}
 
 
 def test_every_page_renders_in_both_themes(shots):

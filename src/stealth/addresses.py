@@ -21,6 +21,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field
+from urllib.parse import urlsplit
+from urllib.robotparser import RobotFileParser
 
 from stealth import autopilot
 from stealth.cases import engine
@@ -30,8 +32,8 @@ from stealth.core.errors import ProfileError, StealthError
 from stealth.custom import autosend
 from stealth.custom import store as custom
 from stealth.custom.blocklist import Blocklist
-from stealth.custom.email_extract import registrable
-from stealth.custom.policy_fetch import Fetch, Lookup, look_up
+from stealth.custom.email_extract import EMAIL_RE, registrable
+from stealth.custom.policy_fetch import USER_AGENT, Fetch, Lookup, Page, look_up
 from stealth.db import events
 from stealth.inbox import classifier, responses
 from stealth.profiles.store import Profile
@@ -96,6 +98,59 @@ def _company_from(found: Lookup, case: Case, skip: set[str]) -> custom.CustomCom
     )
 
 
+def source_of(profile: Profile, case: Case) -> tuple[str, str] | None:
+    """Where Autopilot found the current contact, including older readdress records."""
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        payload = event["payload"]
+        if event["type"] != autopilot.EVENT or payload.get("what") not in (
+            "readdress",
+            "email_first",
+        ):
+            continue
+        source = payload.get("source") or payload.get("page")
+        if case.contact and case.contact == payload.get("address") and isinstance(source, str):
+            return case.contact, source
+        break
+    return None
+
+
+def privacy_contact(
+    case: Case, brokers: dict[str, Broker], lookups: Lookups, skip: set[str]
+) -> tuple[autosend.Verdict, str | None]:
+    """Judge only addresses printed literally on a page read during this attempt."""
+    reads: dict[tuple[str, str], str] = {}
+
+    robots = RobotFileParser()
+    robots.parse([])
+
+    def fetch(url: str) -> Page:
+        page = lookups.fetch(url)
+        if not 200 <= page.status < 300:
+            return Page(page.url, 404, "")
+        if url.endswith("/robots.txt"):
+            robots.parse(page.text.splitlines())
+        elif not robots.can_fetch(USER_AGENT, page.url):
+            # look_up checks the requested URL. A redirect can land on a blocked page.
+            return Page(page.url, 403, "")
+        else:
+            at = clock.now().isoformat()
+            for match in EMAIL_RE.finditer(page.text):
+                reads[page.url, match.group().lower()] = at
+        return page
+
+    found = look_up(case.broker_domain, fetch=fetch)
+    # The interactive extractor also decodes e.g. "privacy [at] example [dot] test".
+    found.candidates = [c for c in found.candidates if (c.page, c.address) in reads]
+    if not found.candidates and found.blocked:
+        raise StealthError("The site's robots.txt blocked the search for a privacy address.")
+    verdict = autosend.judge(
+        _company_from(found, case, skip),
+        parents=autosend.parent_groups(brokers.values()),
+        blocklist=lookups.blocklist,
+    )
+    return verdict, reads.get((verdict.page or "", verdict.address or ""))
+
+
 # A letter bounced ---------------------------------------------------------------------------
 
 
@@ -117,16 +172,12 @@ def readdress(
     """Look for a working privacy address on the company's own site, and queue the letter to it
     if every check passes. Returns the verdict, or None if the site couldn't be read."""
     old = (case.contact or "").lower()
+    skip = bounced_before(profile, case) | {old}
     try:
-        found = look_up(case.broker_domain, fetch=lookups.fetch)
+        verdict, fetched_at = privacy_contact(case, brokers, lookups, skip)
     except StealthError as exc:
         _log(profile, case, SEARCH_EVENT, contact=old, sent=False, reason=exc.message)
         return None
-    skip = bounced_before(profile, case) | {old}
-    company = _company_from(found, case, skip)
-    verdict = autosend.judge(
-        company, parents=autosend.parent_groups(brokers.values()), blocklist=lookups.blocklist
-    )
     if not verdict.send or verdict.address is None:
         reason = verdict.reason or "No working privacy address was found on their website."
         _log(profile, case, SEARCH_EVENT, contact=old, sent=False, reason=reason)
@@ -137,6 +188,9 @@ def readdress(
         SEARCH_EVENT,
         contact=old,
         sent=True,
+        address=verdict.address,
+        source=verdict.page,
+        fetched_at=fetched_at,
         reason=f"found {verdict.address} on {verdict.page}",
     )
     queued = transition(
@@ -154,6 +208,8 @@ def readdress(
         f"{old} bounced; {verdict.address} was found on {verdict.page} and passed every check",
         address=verdict.address,
         page=verdict.page,
+        source=verdict.page,
+        fetched_at=fetched_at,
     )
     return verdict
 
@@ -186,9 +242,30 @@ def named_controller(profile: Profile, case: Case, brokers: dict[str, Broker]) -
     reading = responses.latest_reading(profile, case)
     if reading is None or not reading.proven or reading.kind != classifier.PROCESSOR:
         return None
+    if not reading.confident:
+        return None  # a mixed or doubtful reply is the person's to read, like any other
     own = _own_domains(profile, case, brokers)
-    named = {registrable(a.rsplit("@", 1)[-1]) for a in reading.addresses if "@" in a} - own
-    return named.pop() if len(named) == 1 else None
+
+    def others(found: Iterable[str]) -> set[str]:
+        return {registrable(name) for name in found if name} - own
+
+    # Exactly one other company in the whole reply, whether by email address or by website, and
+    # its address given where the reply says who the controller is. An address in the small
+    # print (a help-desk service, a complaints line) belongs to somebody else; and with two
+    # other companies to choose from, choosing is the person's job.
+    named = others(a.rsplit("@", 1)[-1] for a in reading.controllers)
+    everyone = others([a.rsplit("@", 1)[-1] for a in reading.addresses] + _hosts(reading.urls))
+    return named.pop() if len(named) == 1 and everyone == named else None
+
+
+def _hosts(urls: Iterable[str]) -> list[str]:
+    hosts = []
+    for url in urls:
+        try:
+            hosts.append(urlsplit(url).hostname or url)
+        except ValueError:
+            hosts.append(url)  # unreadable: some other company's, so nothing is sent
+    return hosts
 
 
 def controllers_due(profile: Profile, brokers: dict[str, Broker]) -> list[tuple[Case, str]]:

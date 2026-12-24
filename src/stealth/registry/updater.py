@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -50,6 +51,11 @@ def fetch_bytes(url: str) -> bytes:
     except urllib.error.HTTPError as exc:
         raise StealthError(f"GitHub answered {exc.code} for {url}.") from exc
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        if tls.refused(exc):  # the connection is fine; something in the middle answered for GitHub
+            host = urllib.parse.urlsplit(url).hostname or "github.com"
+            direct = not urllib.request.getproxies().get("https")
+            message, hint = tls.blocked("GitHub", host, exc=exc, direct=direct)
+            raise StealthError(message, hint=hint) from exc
         raise StealthError(
             "Couldn't reach GitHub to check for updates.",
             hint=f"Check your internet connection. ({getattr(exc, 'reason', exc)})",

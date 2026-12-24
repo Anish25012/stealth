@@ -7,26 +7,32 @@ yesterday.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
 
-from stealth import addresses, autopilot, followups
-from stealth.cases import engine
+from stealth import addresses, autopilot, emails, followups, reach, relevance, senders
+from stealth.cases import deadlines, engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
 from stealth.core import clock
-from stealth.core.errors import MailSendError
+from stealth.core.errors import MailSendError, StealthError
 from stealth.custom import store as custom
+from stealth.forms import flow
+from stealth.forms.window import FormWindow
 from stealth.inbox.processor import InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
+from stealth.profiles.models import MailAccount, Settings
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
 
 @dataclass
 class CycleReport:
+    forms: flow.Report = field(default_factory=flow.Report)
+    form_lines: list[str] = field(default_factory=list)
     inbox: InboxReport = field(default_factory=InboxReport)
     complaints: list[str] = field(default_factory=list)
     complaints_held: int = 0
@@ -34,7 +40,12 @@ class CycleReport:
     autopilot_sent: list[str] = field(default_factory=list)  # requests Autopilot sent
     followups: list[str] = field(default_factory=list)  # Autopilot answered or chased them
     followups_failed: list[str] = field(default_factory=list)
+    email_followups: list[str] = field(default_factory=list)
+    email_followups_failed: list[str] = field(default_factory=list)
+    email_followups_waiting: int = 0
+    extra_mailboxes_failed: int = 0  # other addresses' mailboxes that couldn't be opened
     addresses: addresses.Report = field(default_factory=addresses.Report)
+    reach: reach.Report = field(default_factory=reach.Report)
     ico_ready: list[str] = field(default_factory=list)
     needs_you: list[str] = field(default_factory=list)
     resends: list[str] = field(default_factory=list)
@@ -45,8 +56,27 @@ def _overdue(case: Case, today: date) -> bool:
     return case.deadline_on is not None and case.deadline_on < today
 
 
-def _complaint_due(case: Case, today: date) -> bool:
+def _late(case: Case, today: date) -> bool:
     return case.status in (Status.SENT, Status.EXTENDED) and _overdue(case, today)
+
+
+def _complaint_due(case: Case, today: date) -> bool:
+    """Late, and not yet complained to in this round: a company gets one formal complaint."""
+    return _late(case, today) and not case.complained
+
+
+def _complaint_has_had_its_time(case: Case, today: date, settings: Settings) -> bool:
+    """This round's formal complaint went, the case isn't at "complaint sent", and the
+    complaint has had as long as any other: the regulator is next.
+
+    Waiting again and late again (it answered, took more time or was sent what it asked for);
+    or still as it was when the complaint went, because Stealth stopped before it could move
+    the case: late, or refused."""
+    return (
+        case.complaint_on is not None
+        and (_late(case, today) or case.status is Status.REFUSED)
+        and deadlines.ico_ready_on(case.complaint_on, settings) <= today
+    )
 
 
 def complaints_awaiting_approval(profile: Profile) -> list[Case]:
@@ -66,11 +96,16 @@ def _update_states(
     """Moves that need no email. With `hold`, letters due again wait for approval as drafts."""
     today = clock.local_date(jurisdiction_of(profile).tz)
     conn = profile.conn
+    settings = profile.settings()
     for case in all_cases(conn):
         if case.status is Status.REPLIED and _overdue(case, today):
             # They answered, but nobody has said what it meant. A complaint might be wrong.
             transition(conn, case, Status.NEEDS_YOU, reason="reply needs reading, deadline passed")
             report.needs_you.append(case.broker_name)
+        elif _complaint_has_had_its_time(case, today, settings):
+            # Never a second formal complaint: the regulator is next, and that is the person's.
+            transition(conn, case, Status.ICO_READY, reason="complaint not put right in time")
+            report.ico_ready.append(case.broker_name)
         elif _complaint_due(case, today) and not case.contact:
             # A web-form company with no email: only a person can chase it.
             transition(conn, case, Status.NEEDS_YOU, reason="deadline passed, no email address")
@@ -127,13 +162,18 @@ def _send_complaints(
     on_autopilot = autopilot.is_on(settings)
     if on_autopilot:
         # A refusal gets the same formal complaint, with the refusal as the grievance.
-        refused = [c for c in all_cases(profile.conn) if c.status is Status.REFUSED and c.contact]
+        refused = [
+            c
+            for c in all_cases(profile.conn)
+            if c.status is Status.REFUSED and c.contact and not c.complained
+        ]
         due = refused + due
     remaining = max(0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction))
     report.complaints_held = max(0, len(due) - remaining)
     for index, case in enumerate(due[:remaining]):
         if index:
             sleep(settings.send_delay_seconds)
+        case = find_case(profile.conn, case.broker_id)  # as it stands now, as the engine reads it
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
         try:
@@ -141,10 +181,62 @@ def _send_complaints(
         except MailSendError:
             report.complaints_held += 1
             continue
+        except engine.ComplaintNotDueError:
+            continue  # it changed since the list was made (sent or settled elsewhere): move on
         report.complaints.append(case.broker_name)
         if on_autopilot:
             reason = "they refused" if grievance == engine.REFUSED else "no reply by the deadline"
             autopilot.record(profile, sent, "complaint", reason)
+
+
+MailFor = Callable[[Profile, MailAccount], tuple[Transport, Mailbox]]
+
+
+def _extra_mail(
+    profile: Profile,
+    brokers: dict[str, Broker],
+    mail_for: MailFor,
+    sleep: Sleep,
+    report: CycleReport,
+    automatic: bool,
+) -> None:
+    accounts = senders.connected(profile)
+    if not accounts:
+        return
+    working = []
+    for account in accounts:
+        # A mailbox that can't be opened (a changed app password, say) must not stop the
+        # day's work: it is skipped, nothing is sent from it, and the person is told.
+        try:
+            _, mailbox = mail_for(profile, account)
+            inbox = process_inbox(
+                profile, mailbox, brokers, own=account.address, follow_links=automatic
+            )
+        except StealthError:
+            report.extra_mailboxes_failed += 1
+            continue
+        working.append(account.address.lower())
+        report.inbox.replies.extend(inbox.replies)
+        report.inbox.bounces.extend(inbox.bounces)
+        report.inbox.unmatched += inbox.unmatched
+        report.inbox.resolved.extend(inbox.resolved)
+        report.inbox.acknowledged.extend(inbox.acknowledged)
+        report.inbox.verified.extend(inbox.verified)
+    if not working:
+        return
+    if automatic:
+        pairs = [
+            (item.case.id, a)
+            for item in senders.wanted(profile)
+            for a in item.connected
+            if a.lower() in working
+        ]
+        if pairs:
+            senders.queue(profile, pairs, actor=autopilot.ACTOR)
+    sent, failed, waiting = senders.send_queued(profile, lambda a: mail_for(profile, a)[0], sleep)
+    report.email_followups.extend(sent)
+    report.email_followups_failed.extend(failed)
+    report.email_followups_waiting += waiting
 
 
 def run_cycle(
@@ -155,7 +247,9 @@ def run_cycle(
     *,
     sleep: Sleep = time.sleep,
     hold_for_approval: bool = False,
+    make_window: Callable[[], FormWindow] | None = None,
     lookups: addresses.Lookups | None = None,
+    mail_for: MailFor = senders.open_mail,
 ) -> CycleReport:
     """A live cycle. See `engine.send_requests` for what `hold_for_approval` changes.
 
@@ -166,10 +260,16 @@ def run_cycle(
     brokers = custom.with_custom(profile, brokers)
     on_autopilot = autopilot.is_on(profile.settings())
     report.inbox = process_inbox(profile, mailbox, brokers, follow_links=on_autopilot)
+    _extra_mail(profile, brokers, mail_for, sleep, report, on_autopilot)
     if on_autopilot:
         report.followups, report.followups_failed = followups.send_due(profile, transport, sleep)
         if lookups is not None:
             report.addresses = addresses.run(profile, brokers, lookups)
+            report.reach = reach.run(profile, brokers, lookups)
+    sent_extra, failed, waiting = emails.send_queued(profile, transport, sleep)
+    report.email_followups.extend(sent_extra)
+    report.email_followups_failed.extend(failed)
+    report.email_followups_waiting += waiting
     _update_states(profile, brokers, report, hold=hold_for_approval)
     _send_complaints(profile, transport, sleep, report)
     approved = _autopilot_batch(profile, brokers) if hold_for_approval else []
@@ -182,6 +282,27 @@ def run_cycle(
             what = "repeat" if sent.round > 1 else "request"
             autopilot.record(profile, sent, what, f"sent to {sent.contact}")
             report.autopilot_sent.append(sent.broker_name)
+    settings = profile.settings()
+    if flow.mode(settings) == "auto" and make_window is not None:
+        report.forms = flow.run(
+            profile,
+            brokers,
+            make_window,
+            limit=max(
+                0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction_of(profile))
+            ),
+            skip=lambda case: (
+                case.broker_id in brokers
+                and relevance.unlikely(profile, case, brokers[case.broker_id])
+            ),
+        )
+        for ids, message in [
+            (report.forms.sent, "Form sent to {}."),
+            (report.forms.blocked, "{}'s form needs you."),
+        ]:
+            report.form_lines.extend(
+                message.format(find_case(profile.conn, key).broker_name) for key in ids
+            )
     return report
 
 
@@ -207,6 +328,7 @@ def _autopilot_batch(profile: Profile, brokers: dict[str, Broker]) -> list[Case]
 
 @dataclass
 class CyclePreview:
+    would_look_up: list[str] = field(default_factory=list)
     complaints: list[Path] = field(default_factory=list)
     complaints_waiting: list[str] = field(default_factory=list)
     send: engine.SendReport = field(default_factory=engine.SendReport)
@@ -217,6 +339,7 @@ def preview_cycle(profile: Profile, brokers: dict[str, Broker]) -> CyclePreview:
     jurisdiction = jurisdiction_of(profile)
     person, account = profile.person(), profile.mail_account()
     preview = CyclePreview(send=engine.preview_requests(profile, brokers))
+    preview.would_look_up = [case.broker_name for case in reach.due(profile)]
     assert account
     due = complaints_awaiting_approval(profile)
     if not profile.settings().auto_complaints:

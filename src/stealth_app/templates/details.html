@@ -1,0 +1,186 @@
+{% extends "base.html" %}
+{% from "_macros.html" import help, csrf_field, icon %}
+{% block toolbar_start %}<a class="back" href="/settings">{{ icon("arrow-left", "s") }} Settings</a>{% endblock %}
+{% block main %}
+<div class="page-head">
+  <div>
+    <h1>Your details</h1>
+    <p>What companies use to find your records. They stay on this computer and only go into
+    letters. Each company gets the least it needs.</p>
+  </div>
+</div>
+{% if note %}
+<div class="notice {{ note[0] }}" role="status">{{ icon("circle-check" if note[0] == "good" else "info") }}<p>{{ note[1] }}</p></div>
+{% endif %}
+{% if missing_cases %}
+<div class="notice action">
+  {{ icon("mail") }}
+  <div>
+    <p><strong>{{ missing_cases }} {{ "company was" if missing_cases == 1 else "companies were" }} written to before you added {{ missing_addresses|join(" and ") }}.</strong></p>
+    <p>Stealth can send {{ "it" if missing_cases == 1 else "each of them" }} a short follow-up, so the request covers that address too.</p>
+    <p><a href="/details/follow-up">See who, and decide</a></p>
+  </div>
+</div>
+{% elif queued %}
+<div class="notice"><p>{{ icon("clock") }} {{ queued }} follow-up{{ "" if queued == 1 else "s" }} about your other address {{ "is" if queued == 1 else "are" }} waiting for the next daily check, within your daily limit.</p></div>
+{% endif %}
+{% if unsure %}
+<div class="notice">
+  {{ icon("info") }}
+  <form method="post" action="/details/follow-up/again">
+    {{ csrf_field(csrf) }}
+    <p>Sending stopped partway while telling {% for item in unsure %}{{ item.case.broker_name }}{{ ", " if not loop.last }}<input type="hidden" name="case" value="{{ item.case.id }}">{% endfor %} about your other address, so that follow-up may or may not have gone. Stealth won't send it again by itself.</p>
+    <p><button class="button secondary small" type="submit">Send it again anyway</button></p>
+  </form>
+</div>
+{% endif %}
+
+<section class="card" aria-labelledby="d-fullname-h">
+  <h2 id="d-fullname-h">Full name</h2>
+  <p class="muted">The name letters are signed with.</p>
+  <form method="post" action="/details/name" class="detail-add">
+    {{ csrf_field(csrf) }}
+    <div class="field">
+      <label for="d-fullname">Full name</label>
+      <input id="d-fullname" name="value" value="{{ person.display_name }}" autocomplete="name" required>
+    </div>
+    <button class="button secondary" type="submit">Save</button>
+  </form>
+</section>
+
+{% for key, kind in kinds.items() %}
+<section class="card" aria-labelledby="d-{{ key }}-h">
+  <h2 id="d-{{ key }}-h">{{ "Other names" if key == "name" else kind.title }}</h2>
+  <p class="muted">{{ kind.hint }}</p>
+  {% if key == "email" and not demo and lists[key]|length > 1 %}
+  <p class="muted small">Only iCloud and Yahoo can be connected as extra mailboxes. Google and Microsoft aren't supported.</p>
+  {% endif %}
+  {% if lists[key] %}
+  <ul class="rows detail-rows">
+    {% for value in lists[key] %}
+    {% set id = key ~ "-" ~ loop.index %}
+    {% set status = statuses.get(value) if key == "email" else none %}
+    {% set is_mailbox = status and status.state == "mailbox" %}
+    <li>
+      <div class="row">
+        <span class="row-main">
+          <span class="row-title">{{ value }}</span>
+          {% if status %}
+          <span class="row-text">
+            {% if is_mailbox %}<span class="badge tone-waiting">{{ icon("send", "s") }} Letters are sent from this address</span>
+            {% elif status.state == "verified" %}<span class="badge tone-good">{{ icon("circle-check", "s") }} Verified</span>
+            {% else %}<span class="badge tone-held">{{ icon("circle-help", "s") }} Not verified</span>{% endif %}
+          </span>
+          {% endif %}
+        </span>
+        <span class="row-end">
+          {% if status and status.state == "unverified" and mailbox and not status.code_pending %}
+          <form method="post" action="/details/email/code">
+            {{ csrf_field(csrf) }}<input type="hidden" name="address" value="{{ value }}">
+            <button class="button secondary small" type="submit">Send a code</button>
+          </form>
+          {% endif %}
+          {% if not is_mailbox %}
+          <button class="button plain small" type="button" data-open="edit-{{ id }}">Edit<span class="visually-hidden"> {{ value }}</span></button>
+          {% if not (key == "email" and lists[key]|length == 1) %}
+          <button class="button plain small" type="button" data-open="remove-{{ id }}">Remove<span class="visually-hidden"> {{ value }}</span></button>
+          {% endif %}
+          {% endif %}
+        </span>
+      </div>
+      {% if status and not is_mailbox and not demo and value in supported %}
+      <form method="post" action="/details/sender" class="detail-check">
+        {{ csrf_field(csrf) }}<input type="hidden" name="address" value="{{ value }}">
+        {% if value.lower() in connected %}
+        <span class="small">Connected: Stealth can send from this address</span>
+        <button class="button plain small" name="action" value="disconnect" aria-label="Disconnect {{ value }}">Disconnect</button>
+        {% else %}
+        <button class="button plain small" aria-label="Send from this address too, {{ value }}">Send from this address too</button>
+        {% endif %}
+      </form>
+      {% endif %}
+      {% if status and status.state == "unverified" %}
+      <div class="detail-check">
+        {% if status.code_pending %}
+        <form method="post" action="/details/email/confirm" class="detail-add">
+          {{ csrf_field(csrf) }}<input type="hidden" name="address" value="{{ value }}">
+          <div class="field">
+            <label for="code-{{ id }}">Code from the email Stealth sent to {{ value }}</label>
+            <input id="code-{{ id }}" name="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9 ]{6,8}" maxlength="8" required>
+          </div>
+          <button class="button" type="submit">Confirm</button>
+        </form>
+        <form method="post" action="/details/email/code">
+          {{ csrf_field(csrf) }}<input type="hidden" name="address" value="{{ value }}">
+          <p class="muted small">The code works for 30 minutes. Nothing arrived? Check the junk folder, or
+          <button class="link" type="submit">send a new code</button>.</p>
+        </form>
+        {% elif mailbox %}
+        <p class="muted small">Send a code to show this address is yours. If you can't get its mail any
+        more, leave it as it is: companies are still asked to search for it.</p>
+        {% endif %}
+      </div>
+      {% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+  <form method="post" action="/details/add" class="detail-add">
+    {{ csrf_field(csrf) }}<input type="hidden" name="kind" value="{{ key }}">
+    <div class="field">
+      <label for="add-{{ key }}">{{ kind.label }}</label>
+      <input id="add-{{ key }}" name="value" type="{{ kind.input_type }}" autocomplete="{{ kind.autocomplete }}" required>
+    </div>
+    <button class="button secondary" type="submit">Add<span class="visually-hidden"> {{ kind.one }}</span></button>
+  </form>
+</section>
+{% endfor %}
+
+{% for key, kind in kinds.items() %}
+{% for value in lists[key] %}
+{% set id = key ~ "-" ~ loop.index %}
+<dialog class="sheet" id="edit-{{ id }}" aria-labelledby="edit-h-{{ id }}">
+  <form method="post" action="/details/change">
+    {{ csrf_field(csrf) }}<input type="hidden" name="kind" value="{{ key }}"><input type="hidden" name="old" value="{{ value }}">
+    <h2 id="edit-h-{{ id }}">Change {{ kind.one }}</h2>
+    <div class="field">
+      <label for="edit-f-{{ id }}">{{ kind.title }}</label>
+      <input id="edit-f-{{ id }}" name="value" type="{{ kind.input_type }}" value="{{ value }}" autocomplete="{{ kind.autocomplete }}" required>
+    </div>
+    <p class="muted small">Letters not yet sent use the new one. Letters already sent don't change.{% if key == "email" %} A changed address needs verifying again.{% endif %}</p>
+    <div class="button-row">
+      <button class="button secondary" type="button" data-close>Cancel</button>
+      <button class="button" type="submit">Save</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="sheet" id="remove-{{ id }}" aria-labelledby="remove-h-{{ id }}">
+  <form method="post" action="/details/remove">
+    {{ csrf_field(csrf) }}<input type="hidden" name="kind" value="{{ key }}"><input type="hidden" name="old" value="{{ value }}">
+    <span class="glyph l tone-action">{{ icon("triangle-alert", "l") }}</span>
+    <h2 id="remove-h-{{ id }}">Remove {{ value }}?</h2>
+    <p>New letters won't mention it, so companies won't be asked to search for it.</p>
+    <p><strong>Letters already sent can't be unsent.</strong> Companies Stealth has written to
+    still have it in those letters, and your history here keeps them as they were.</p>
+    <div class="button-row">
+      <button class="button secondary" type="button" data-close>Cancel</button>
+      <button class="button destructive" type="submit">Remove</button>
+    </div>
+  </form>
+</dialog>
+{% endfor %}
+{% endfor %}
+
+{% call help() %}
+<p><strong>Which details go to which company?</strong> UK companies, marketing lists and public
+records get everything here. Contact-finding and people-search sites abroad get your names, emails
+and phone numbers. Advertising and tracking companies abroad get names and emails only. Stealth
+never sends a date of birth.</p>
+<p><strong>Verified and Not verified.</strong> Stealth can email a short code to an address to
+check it's yours. An old address you can no longer open can stay Not verified: letters still ask
+companies to search for it.</p>
+<p><strong>The address letters are sent from</strong> is set in <a href="/settings">Settings</a>.
+It's a separate thing from this list: adding an address here never changes where letters come
+from.</p>
+{% endcall %}
+{% endblock %}

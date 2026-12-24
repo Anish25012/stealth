@@ -6,8 +6,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>{{ title if title == "Stealth" else title ~ " · Stealth" }}</title>
-<link rel="stylesheet" href="/static/app.css">
-<script src="/static/app.js" defer></script>
+<link rel="stylesheet" href="/static/app.css?v={{ static_v }}">
+<link rel="expect" href="#page-end" blocking="render">
+<script src="/static/first.js?v={{ static_v }}"></script>
+<script src="/static/app.js?v={{ static_v }}" defer></script>
 {% block head %}{% endblock %}
 </head>
 <body{% block body_attrs %}{% endblock %}>
@@ -29,7 +31,7 @@
           ("/protect", "Protect yourself", "shield", ["/protect", "/recovery", "/old-accounts"]),
           ("/needs", "Needs you", "inbox", ["/needs", "/approve"]),
           ("/reports", "Reports", "file-text", ["/reports"]),
-          ("/settings", "Settings", "settings", ["/settings", "/people", "/sent-automatically"]),
+          ("/settings", "Settings", "settings", ["/settings", "/people", "/sent-automatically", "/details"]),
           ("/help", "Help", "circle-help", ["/help", "/styleguide"]),
         ] %}
         {% set ns = namespace(current=(path == "/")) if href == "/" else namespace(current=False) %}
@@ -75,5 +77,6 @@
   </div>
 </div>
 {% block body_end %}{% endblock %}
+<span id="page-end" hidden></span>
 </body>
 </html>

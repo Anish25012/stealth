@@ -270,7 +270,11 @@ LATER_BROKERS = {
         _broker("people-finder", "People Finder UK", category="people-search"),
     ]
 }
-DASHBOARD_BROKERS = {**DEMO_BROKERS, **LATER_BROKERS}
+DASHBOARD_BROKERS = {
+    **DEMO_BROKERS,
+    **LATER_BROKERS,
+    "orbit-data": _broker("orbit-data", "Orbit Data", form=True),
+}
 DRAFTS = ("new-lists", "people-finder")
 
 

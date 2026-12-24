@@ -1,7 +1,11 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge, help, csrf_field, icon, avatar %}
-{% block toolbar_start %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endblock %}
+{% block toolbar_start %}{% if came_from %}<a class="back" href="{{ back }}">{{ icon("arrow-left", "s") }} Needs you</a>{% else %}<a class="back" href="/cases">{{ icon("arrow-left", "s") }} Requests</a>{% endif %}{% endblock %}
 {% block main %}
+{% if confirmed %}
+<p class="notice good" role="status">Sent. {{ case.broker_name }} confirmed it. A picture of the page is in this company's evidence.</p>
+{% if offer %}<p><a href="/settings#forms-h">You've approved {{ settings.forms_approved }} forms. Stealth can send them by itself from now on, if you'd like.</a></p>{% endif %}
+{% endif %}
 {% set actions %}
   {% if case.status.value == "draft" and info.group == "approve" %}
   <section class="card attention" aria-labelledby="draft-h">
@@ -17,8 +21,8 @@
     <p>This company only accepts removal requests through its own website.
     {% if form_url %}Open <a href="{{ form_url }}" target="_blank" rel="noopener noreferrer">their removal form</a> (it opens in your web browser), fill it in, then come back here.{% endif %}</p>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/form-done">
-      {{ csrf_field(csrf) }}
-      <button class="button" type="submit">{{ icon("check") }} I've filled in their form</button>
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+      <button class="button" type="submit" data-done="Saved">{{ icon("check") }} I've filled in their form</button>
     </form>
     <p class="muted small">This starts the company's one-month time limit from today.</p>
   </section>
@@ -26,7 +30,10 @@
 
   {% if outcomes %}
   <section class="card attention" aria-labelledby="reply-h">
-    <h2 id="reply-h">What did they say?</h2>
+    <h2 id="reply-h">{% if case.status.value == "refused" %}They refused{% else %}What did they say?{% endif %}</h2>
+    {% if not reply and (form_url or case.broker_domain) and case.status.value == "needs_you" %}
+    <p>{% if form_url %}Chase them through <a href="{{ form_url }}" target="_blank" rel="noopener noreferrer">their removal form</a>{% else %}Chase them through the privacy page on {{ case.broker_domain }}{% endif %} (it opens in your web browser), then say here what they told you.</p>
+    {% endif %}
     {% if reply %}
     <p class="muted">Their latest reply, from {{ reply.sender }}:</p>
     <pre class="mail">{{ reply.body }}</pre>
@@ -43,9 +50,13 @@
       </div>
     </div>
     {% endif %}
+    {% if case.status.value == "refused" %}
+    <p>Stealth has this down as a refusal{% if can_complain %}, and you can send them a formal complaint under "Take it further" on this page{% endif %}. Only if they've changed their answer since, choose the new one here.</p>
+    {% else %}
     <p>{% if reply %}Choose what it meant.{% else %}Choose what the company told you.{% endif %} Stealth uses your answer to decide what to do next.</p>
-    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/outcome">
-      {{ csrf_field(csrf) }}
+    {% endif %}
+    <form data-done="Saved" method="post" action="/cases/{{ case.broker_id|urlencode }}/outcome">
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <fieldset class="choices tiles">
         <legend class="visually-hidden">Their answer</legend>
         {% for value, label in outcomes %}
@@ -55,7 +66,7 @@
         </div>
         {% endfor %}
       </fieldset>
-      <button class="button" type="submit">Save answer</button>
+      <button class="button{{ " secondary" if case.status.value == "refused" }}" type="submit">Save answer</button>
     </form>
   </section>
   {% endif %}
@@ -70,7 +81,7 @@
       <pre class="mail">{{ draft.get_content() }}</pre>
     </details>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/respond">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit">{{ icon("send") }} Send this reply</button>
     </form>
     {% if asked == "id" %}<p class="muted small">If you'd rather send them a document yourself, do that from your email, then choose "I've sent them the ID or details they asked for" above.</p>{% endif %}
@@ -151,16 +162,23 @@
     <p class="muted">Send {{ case.broker_name }} a formal complaint. The law requires them to have a
     complaints process, and to answer you. If they don't put it right, you can go to the ICO.</p>
     {% endif %}
+    {% if complaint %}
+    <details class="draft">
+      <summary>Read the complaint: {{ complaint["Subject"] }}</summary>
+      <p class="muted small mail-head">To {{ complaint["To"] }}</p>
+      <pre class="mail">{{ complaint.get_content() }}</pre>
+    </details>
+    {% endif %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/complain">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit">{{ icon("flag") }} Send formal complaint</button>
     </form>
     {% endif %}
     {% if can_ico %}
     <p class="muted">Download a complaint to the ICO, written from this company's history. You send
     it yourself using the ICO's online form.</p>
-    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/ico">
-      {{ csrf_field(csrf) }}
+    <form data-download method="post" action="/cases/{{ case.broker_id|urlencode }}/ico">
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit">{{ icon("scale") }} Download ICO complaint</button>
     </form>
     {% endif %}
@@ -182,9 +200,9 @@
   {% if can_skip %}
   <section class="card quiet" aria-labelledby="skip-h">
     <h2 id="skip-h">Don't contact this company</h2>
-    <p class="muted small">You can change your mind later.</p>
+    <p class="muted small">Stealth won't write to them. A skipped company can't be brought back from the app yet.</p>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/skip">
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button secondary" type="submit">Skip {{ case.broker_name }}</button>
     </form>
   </section>
@@ -217,6 +235,13 @@
 {# Two balanced columns: the browser fills the first, then the second, so neither is left half empty. #}
 <div class="balanced">
   {{ actions }}
+    {% if forms_mode(settings) != "off" and case.method == "form" %}
+    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/forms">
+      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+      <button class="button secondary" type="submit">{% if case.broker_id in settings.forms_off %}Fill in this company's form for me{% else %}Don't fill in this company's form for me{% endif %}</button>
+    </form>
+    {% endif %}
+
   <section class="card" aria-labelledby="history-h">
     <div class="card-head"><h2 id="history-h">History</h2><span class="muted small">Newest first</span></div>
     {{ history }}

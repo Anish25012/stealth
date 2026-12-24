@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import steps_bar, csrf_field, icon %}
 {% block body_attrs %} class="refreshing"{% endblock %}
-{% block head %}<meta http-equiv="refresh" content="2">{% endblock %}
+{% block head %}<meta name="stealth-live" content="2"><noscript><meta http-equiv="refresh" content="2"></noscript>{% endblock %}
 {% block main %}
 {% if steps %}{{ steps_bar(steps, step) }}{% endif %}
 <div class="page-head">

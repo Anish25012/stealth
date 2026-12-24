@@ -42,6 +42,9 @@ class NoBrowser(StealthError):
 
 
 class SearchWindow:
+    # Extra browser options a stricter kind of window adds.
+    LAUNCH: dict[str, Any] = {}  # noqa: RUF012
+
     def __init__(self, *, headless: bool = False) -> None:
         self.headless = headless
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="stealth-search")
@@ -112,6 +115,7 @@ class SearchWindow:
             "headless": self.headless,
             "no_viewport": not self.headless,
             "chromium_sandbox": True,
+            **self.LAUNCH,
         }
         for channel in CHANNELS:
             try:

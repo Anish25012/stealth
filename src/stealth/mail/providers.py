@@ -1,0 +1,59 @@
+"""Local mailbox recognition and provider-specific instructions."""
+
+from dataclasses import dataclass
+from typing import Literal
+
+from stealth.profiles.models import MICROSOFT_DOMAINS, PROVIDERS, Provider
+
+
+@dataclass(frozen=True)
+class Detected:
+    kind: Literal["google", "password", "microsoft", "other"]
+    provider: Provider | None
+    name: str
+
+
+# Whole domains only: "live.example.org" or "yahoo.example.org" is somebody's own domain.
+YAHOO_DOMAINS = frozenset(
+    {"ymail.com", "rocketmail.com"}
+    | {f"yahoo.{tld}" for tld in ("com", "co.uk", "ie", "fr", "de", "es", "it", "ca", "com.au")}
+)
+MORE_MICROSOFT_DOMAINS = frozenset(
+    {f"outlook.{tld}" for tld in ("co.uk", "ie", "fr", "de", "es", "it", "com.au")}
+    | {f"hotmail.{tld}" for tld in ("fr", "de", "es", "it", "ca", "com.au")}
+    | {f"live.{tld}" for tld in ("ie", "fr", "de", "it", "ca", "com.au")}
+    | {"windowslive.com", "passport.com"}
+)
+
+
+def detect(address: str) -> Detected:
+    _, sep, domain = address.lower().rpartition("@")
+    if not sep:
+        return Detected("other", None, "")
+    if domain in {"gmail.com", "googlemail.com"}:
+        return Detected("google", PROVIDERS["gmail"], "Gmail")
+    if domain in {"icloud.com", "me.com", "mac.com"}:
+        return Detected("password", PROVIDERS["icloud"], "iCloud Mail")
+    if domain in YAHOO_DOMAINS:
+        return Detected("password", PROVIDERS["yahoo"], "Yahoo Mail")
+    if domain in MICROSOFT_DOMAINS or domain in MORE_MICROSOFT_DOMAINS:
+        return Detected("microsoft", None, "Outlook or Hotmail")
+    return Detected("other", None, "")
+
+
+def steps(provider_key: str) -> list[str]:
+    return {
+        "gmail": [
+            "Turn on 2-Step Verification in your Google Account.",
+            "Open myaccount.google.com/apppasswords.",
+        ],
+        "icloud": [
+            "Sign in at account.apple.com.",
+            "Choose Sign-In and Security, then App-Specific Passwords.",
+        ],
+        "yahoo": [
+            "Open Account security in Yahoo Mail.",
+            "Turn on two-step verification.",
+            "Choose Generate app password.",
+        ],
+    }[provider_key] + ['Make an app password called "Stealth", copy it and paste it above.']

@@ -17,23 +17,28 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from stealth import senders
 from stealth.breaches.hibp import HibpProvider
 from stealth.breaches.provider import Breach, BreachProvider, FakeProvider
 from stealth.core import clock
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.paths import app_home, remove_folder
 from stealth.core.secrets import KeyringStore, MemoryStore
 from stealth.custom import policy_fetch
 from stealth.custom.blocklist import Blocklist, FeedBlocklist, FixedBlocklist
 from stealth.custom.policy_fetch import Page
+from stealth.devmail.forms_site import FormsSite
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.devmail.sites import LocalPeopleSearch, demo_fetch
+from stealth.forms.flow import Prepared
+from stealth.forms.window import FormWindow
 from stealth.mail.base import Mailbox, Transport
 from stealth.mail.factory import open_mail
 from stealth.mail.gmail_api import GmailApiMailbox
 from stealth.mail.smtp_imap import ImapMailbox, SmtpTransport
 from stealth.oldaccounts.demo import demo_messages
 from stealth.oldaccounts.gmail import FixedSignups, GmailSignups, SignupSource
+from stealth.profiles.models import MailAccount
 from stealth.profiles.store import Profile, ProfileStore
 from stealth.registry.loader import Broker, load_registry
 from stealth.scan.assisted import SearchWindow
@@ -59,7 +64,15 @@ class _DemoBreaches(FakeProvider):
         ]
 
 
+@dataclass
+class Review:
+    profile_id: str
+    item: Prepared
+    token: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+
 class Workspace(Protocol):
+    review: Review | None
     demo: bool
     store: ProfileStore
     # Held by anything that changes a profile, so a page action can't collide with a cycle.
@@ -70,11 +83,15 @@ class Workspace(Protocol):
     def forget_brokers(self) -> None:
         """Load the broker list again next time: a newer one was downloaded."""
 
+    def mail_for(self, profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]: ...
+
     def mail(self, profile: Profile) -> tuple[Transport, Mailbox]: ...
 
     def sleep(self, seconds: float) -> None: ...
 
     def fetch(self, url: str) -> Page: ...
+
+    def form_window(self) -> FormWindow: ...
 
     def search_window(self) -> SearchWindow: ...
 
@@ -94,6 +111,7 @@ class RealWorkspace:
 
     def __init__(self, store: ProfileStore | None = None) -> None:
         self.store = store or ProfileStore(KeyringStore())
+        self.review: Review | None = None
         self.lock = threading.Lock()
         self._brokers: dict[str, Broker] | None = None
         self._window: SearchWindow | None = None
@@ -109,6 +127,9 @@ class RealWorkspace:
     def mail(self, profile: Profile) -> tuple[Transport, Mailbox]:
         return open_mail(profile)
 
+    def mail_for(self, profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]:
+        return senders.open_mail(profile, account)
+
     def sleep(self, seconds: float) -> None:
         time.sleep(seconds)
 
@@ -122,6 +143,9 @@ class RealWorkspace:
 
     def scan_sites(self) -> list[ScanSite]:
         return suggested_sites(self.brokers())
+
+    def form_window(self) -> FormWindow:
+        return FormWindow()
 
     def breach_provider(self, api_key: str) -> BreachProvider:
         return HibpProvider(api_key, sleep=self.sleep)
@@ -140,6 +164,9 @@ class RealWorkspace:
         return GmailSignups(mailbox.session)
 
     def close(self) -> None:
+        if self.review:
+            self.review.item.window.close()
+            self.review = None
         if self._window is not None:
             self._window.close()
             self._window = None
@@ -160,14 +187,26 @@ class DemoWorkspace:
         self._folder = Path(tempfile.mkdtemp(prefix="stealth-dashboard-demo-"))
         self.smtp = LocalSmtp().__enter__()
         self.imap = LocalImap(PASSWORD).__enter__()
+        self.review: Review | None = None
         self.lock = threading.Lock()
         self._password = PASSWORD
         self._brokers = DASHBOARD_BROKERS
         self.store = ProfileStore(MemoryStore(), home=self._folder)
+        self.forms_site = FormsSite("plain").__enter__()
         self.people_search = LocalPeopleSearch().__enter__()
         self._window: SearchWindow | None = None
         with self.lock:
             seed_dashboard_demo(self.store, self.smtp, self.imap, clock.local_date("Europe/London"))
+            with self.store.open() as profile:
+                profile.conn.execute(
+                    "UPDATE cases SET custom_url = ? WHERE method = 'form'",
+                    (self.forms_site.origin,),
+                )
+
+    def form_window(self) -> FormWindow:
+        return FormWindow(
+            demo_origin=self.forms_site.origin, headless=self.search_window().headless
+        )
 
     def brokers(self) -> dict[str, Broker]:
         return self._brokers
@@ -179,6 +218,9 @@ class DemoWorkspace:
         account = profile.mail_account()
         assert account is not None
         return SmtpTransport(account, self._password), ImapMailbox(account, self._password)
+
+    def mail_for(self, profile: Profile, account: MailAccount) -> tuple[Transport, Mailbox]:
+        return self.mail(profile)
 
     def sleep(self, seconds: float) -> None:
         pass  # nothing real is being sent, so there's no mailbox to protect
@@ -208,9 +250,13 @@ class DemoWorkspace:
         return FixedSignups(demo_messages(clock.local_date("Europe/London")))
 
     def close(self) -> None:
+        if self.review:
+            self.review.item.window.close()
+            self.review = None
         if self._window is not None:
             self._window.close()
             self._window = None
+        self.forms_site.__exit__(None, None, None)
         self.people_search.__exit__(None, None, None)
         self.smtp.__exit__(None, None, None)
         self.imap.__exit__(None, None, None)
@@ -234,6 +280,34 @@ class Job:
 
 
 Work = Callable[[Job], None]
+
+# For a profile that won't unlock. The usual hint ("restore it with the recovery code") names
+# something this window has no way to do, and the code only helps if the key was what was lost:
+# a database another program is holding, or a damaged one, reads the same.
+CLOSE_AND_RETRY = "Close anything else that's using Stealth and try again."
+CANT_UNLOCK_HERE = (
+    "If its key was lost, the recovery code from setup can unlock it, but this window can't "
+    f"do that yet. {CLOSE_AND_RETRY}"
+)
+
+
+def hint_for(folder: Path) -> str:
+    """What to try for a profile folder that won't unlock. The recovery code is only mentioned
+    while there is something for it to unlock: its recovery file, and a database."""
+    try:
+        database = folder / "stealth.db"
+        there = (folder / "key.wrapped").exists() and database.exists() and database.stat().st_size
+    except OSError:
+        there = False
+    return CANT_UNLOCK_HERE if there else CLOSE_AND_RETRY
+
+
+def unlock_hint(store: ProfileStore, profile_id: str | None = None) -> str:
+    """What to try for a profile that won't unlock (the one on show, if none is named)."""
+    try:
+        return hint_for(store.root / (profile_id or store.active_id()))
+    except Exception:  # which profile is on show can't be read either
+        return CLOSE_AND_RETRY
 
 
 class Jobs:
@@ -270,6 +344,8 @@ class Jobs:
             job.state = "done"
         except StealthError as exc:
             job.state, job.error, job.hint = "failed", exc.message, exc.hint
+            if isinstance(exc, DatabaseKeyError):
+                job.hint = unlock_hint(workspace.store)
         except Exception:
             log.exception("background job failed")
             job.state = "failed"

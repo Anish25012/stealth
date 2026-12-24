@@ -234,6 +234,18 @@ def test_the_reports_page_lists_each_month_and_opens_it(client, demo):  # noqa: 
     assert pdf.content.startswith(b"%PDF-")
 
 
+def test_this_month_agrees_with_every_other_page_about_a_missed_deadline(client, demo):  # noqa: F811
+    """A company whose reply is overdue is "Deadline passed" on the Dashboard, Requests and its
+    own page. This month's report says the same, and lists it under what needs you now."""
+    with demo.store.open() as profile:
+        report = monthly.build(profile, Month.containing(clock.local_date("Europe/London")))
+    late = line(report, "silent-lists")
+    assert late.info.label == "Deadline passed"
+    assert late in report.needs
+    page = client.get("/cases").text
+    assert "Deadline passed" in page  # the same words as the Requests page
+
+
 def test_the_demo_has_last_month_too(client, demo):  # noqa: F811
     this = Month.containing(clock.local_date("Europe/London"))
     report = client.get(f"/reports/monthly/{this.previous().key}")

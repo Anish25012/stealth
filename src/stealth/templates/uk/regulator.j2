@@ -10,7 +10,7 @@ Our reference: {{ ref }}
 
 What happened
 
-On {{ request_date }} I asked {{ broker_name }} to erase my personal data under Article 17 of the UK GDPR and objected to its use for direct marketing and profiling under Article 21. The response was due by {{ deadline }}.
+On {{ request_date }} I asked {{ broker_name }} to erase my personal data under Article 17 of the UK GDPR and objected to its use for direct marketing and profiling under Article 21.{% if deadline %} The response was due by {{ deadline }}.{% endif %}
 
 {{ outcome }}
 

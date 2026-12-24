@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% from "_macros.html" import csrf_field %}
+{% set id = case.broker_id|urlencode %}
+{% macro action(path, text, secondary=false) %}
+<form method="post" action="/forms/{{ id }}/{{ path }}">
+  {{ csrf_field(csrf) }}
+  {% if live %}<input type="hidden" name="review" value="{{ live.token }}">{% endif %}
+  <button class="button{{ ' secondary' if secondary }}" type="submit">{{ text }}</button>
+</form>
+{% endmacro %}
+{% block main %}
+<div class="page-head"><h1>{{ case.broker_name }}</h1></div>
+<section class="card stack" aria-labelledby="review-h">
+  <h2 id="review-h">Check the form</h2>
+  {% if error %}
+  <p class="notice problem" role="alert">{{ error }}</p>
+  <a href="/cases/{{ id }}">Back to the request</a>
+  {% elif not live %}
+  <p>There's no form open for this company.</p>
+  {{ action("fill", "Fill in the form") }}
+  {% else %}
+  {% set item = live.item %}
+  {% if item.plan.blockers %}
+  <ul>{% for reason in item.plan.blockers %}<li>{{ reason }}</li>{% endfor %}</ul>
+  <a href="{{ item.seen_url }}" target="_blank" rel="noopener noreferrer">Open the form in your browser</a>
+  <div class="button-row">
+    <form method="post" action="/cases/{{ id }}/form-done">
+      {{ csrf_field(csrf) }}
+      <button class="button" type="submit">I've sent the form myself</button>
+    </form>
+    {{ action("cancel", "Close", true) }}
+  </div>
+  {% else %}
+  <img class="form-picture" src="/forms/{{ id }}/picture?token={{ live.token }}"
+       alt="The filled-in request on {{ case.broker_name }}'s website before sending">
+  <h3>What Stealth filled in</h3>
+  <ul>{% for field in item.plan.filled %}<li>{{ labels[field] }}</li>{% endfor %}</ul>
+  {% if item.plan.robot_check %}
+  <ol>
+    <li>Go to the browser window Stealth opened.</li>
+    <li>Tick the robot check.</li>
+    <li>Press their send button.</li>
+    <li>Come back and press &lsquo;I've sent it&rsquo;.</li>
+  </ol>
+  {% else %}
+  <p>The browser window is open if you want to check the company's page.</p>
+  {% endif %}
+  <div class="button-row">
+    {% if item.plan.robot_check %}{{ action("sent", "I've sent it") }}
+    {% else %}{{ action("send", "Send it") }}{% endif %}
+    {{ action("cancel", "Don't send", true) }}
+  </div>
+  {% endif %}
+  {% endif %}
+</section>
+{% endblock %}

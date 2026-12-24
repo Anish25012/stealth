@@ -18,6 +18,9 @@ Download `Stealth-<version>-windows-setup.exe` from the
 it's from an unknown publisher, because the app isn't code-signed: choose **More info**, then
 **Run anyway**.
 
+Double-click to install. Don't run it as administrator. If it says access is denied, wait a
+minute and try again, as your antivirus may still be checking it.
+
 - [Getting started](docs/getting-started.md): setting it up for yourself or a family member,
   step by step, no technical knowledge needed.
 - [Installing Stealth](docs/installing.md): the SmartScreen warning, checking the download is
@@ -49,7 +52,7 @@ Mac. Windows is the supported platform.
 - A UK checklist of steps only you can do
 - `stealth demo`, a full fake cycle that sends no real email
 - A desktop dashboard: every company and where it stands, each one's full history, replies shown
-  as plain text, a downloadable evidence pack per company, and a "Run cycle now" button
+  as plain text, a downloadable evidence pack per company, and a "Check now" button
 - Approve before send: in the desktop app, every letter waits for your OK first
 - A demo inside the app ("Try the demo") that sends nothing anywhere
 - Help on every screen, and error screens with details you can copy to whoever helps you

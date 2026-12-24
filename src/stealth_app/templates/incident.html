@@ -20,7 +20,7 @@
       {% else %}Every step done{% endif %}
     </h2>
     <p>Work down the list in order. Tick each step when it's done and note any reference number.</p>
-    <form method="post" action="/recovery/{{ incident.id }}/close">
+    <form data-done="Saved" method="post" action="/recovery/{{ incident.id }}/close">
       {{ csrf_field(csrf) }}
       <input type="hidden" name="closed" value="{{ 'no' if incident.closed_on else 'yes' }}">
       <button class="button secondary small" type="submit">{{ "Reopen" if incident.closed_on else "Mark it all as sorted" }}</button>
@@ -48,7 +48,7 @@
         {% for label, url in a.in_app %}<li><a href="{{ url }}">{{ label }}</a></li>{% endfor %}
       </ul>
       {% endif %}
-      <form method="post" action="/recovery/{{ incident.id }}/action/{{ a.id }}" class="play-form">
+      <form data-done="Saved" method="post" action="/recovery/{{ incident.id }}/action/{{ a.id }}" class="play-form">
         {{ csrf_field(csrf) }}
         <div class="play-row">
           <label class="play-done" for="done-{{ a.id }}">
@@ -82,7 +82,7 @@
         <td class="log-text">{{ e.text }}</td>
         <td>{{ e.reference }}</td>
         <td>
-          <form method="post" action="/recovery/{{ incident.id }}/log/{{ e.id }}/delete">
+          <form data-done="Saved" method="post" action="/recovery/{{ incident.id }}/log/{{ e.id }}/delete">
             {{ csrf_field(csrf) }}
             <button class="button plain small" type="submit">Remove<span class="visually-hidden"> the entry from {{ e.happened_on|day }}</span></button>
           </form>
@@ -91,7 +91,7 @@
       {% endfor %}
     </tbody>
   </table>
-  <form method="post" action="/recovery/{{ incident.id }}/log" class="stack log-add">
+  <form data-done="Saved" method="post" action="/recovery/{{ incident.id }}/log" class="stack log-add">
     {{ csrf_field(csrf) }}
     <h3>Add to the log</h3>
     <div class="field">
@@ -112,7 +112,7 @@
 
 <section class="card" aria-labelledby="delete-h">
   <h2 id="delete-h">Delete this log</h2>
-  <form method="post" action="/recovery/{{ incident.id }}/delete" class="remind-row">
+  <form data-done="Saved" method="post" action="/recovery/{{ incident.id }}/delete" class="remind-row">
     {{ csrf_field(csrf) }}
     <input type="checkbox" id="confirm-delete" name="confirm" value="yes" required>
     <label for="confirm-delete">Yes, delete this log and its notes for good</label>

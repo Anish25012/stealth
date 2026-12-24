@@ -5,7 +5,7 @@ Our reference: {{ ref }}
 
 What happened
 
-{{ what_happened }} The response was due by {{ deadline }}.
+{{ what_happened }}{% if deadline %} The response was due by {{ deadline }}.{% endif %}
 
 {{ outcome }}
 

@@ -7,11 +7,15 @@ a batch of sends) runs as a background job with a progress page that refreshes i
 
 from __future__ import annotations
 
+import hashlib
+import re
 import secrets
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
+from email.message import EmailMessage
+from email.utils import parsedate_to_datetime
 from importlib import resources
 from typing import Any
 from urllib.parse import parse_qs, quote
@@ -23,16 +27,16 @@ from starlette.responses import Response
 
 from stealth import __version__, addresses, alerts, autopilot, backup, cycle
 from stealth.cases import engine
-from stealth.cases.state import Status, find_case
+from stealth.cases.state import Case, Status, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
-from stealth.custom import store as custom
+from stealth.forms import flow
 from stealth.inbox import responses
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, appearance, autostart, insights, monthly, updates, views
+from stealth_app import app_update, appearance, autostart, insights, monthly, tasks, updates, views
 from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
 
 CSRF_FIELD = "csrf"
@@ -43,6 +47,36 @@ TEMPLATES = Environment(
     trim_blocks=True,
     lstrip_blocks=True,
 )
+
+
+def _static_version() -> str:
+    """Changes whenever a static file does, so the window can keep its copies until then."""
+    digest = hashlib.sha256()
+    folder = resources.files("stealth_app") / "static"
+    for entry in sorted(folder.iterdir(), key=lambda e: e.name):
+        if entry.is_file():
+            digest.update(entry.name.encode())
+            digest.update(entry.read_bytes())
+    return digest.hexdigest()[:12]
+
+
+STATIC_VERSION = _static_version()
+TEMPLATES.globals["static_v"] = STATIC_VERSION
+# Read when a page is drawn: web forms are held back in this version (forms.flow.AVAILABLE).
+TEMPLATES.globals["forms_mode"] = flow.mode
+TEMPLATES.globals["forms_available"] = lambda: flow.AVAILABLE
+
+
+def _mail_date(raw: str) -> str:
+    """An email's Date header ("Mon, 21 Dec 2026 09:00:00 +0000") as the app writes dates."""
+    try:
+        sent = parsedate_to_datetime(raw)
+    except (TypeError, ValueError):
+        return raw
+    return f"{format_date(sent.date())}, {sent:%H:%M}"
+
+
+TEMPLATES.filters["mail_date"] = _mail_date
 TEMPLATES.filters["day"] = lambda d: format_date(d) if d else ""
 TEMPLATES.filters["score_words"] = views.score_words
 TEMPLATES.filters["when"] = lambda dt: f"{format_date(dt.date())}, {dt:%H:%M} UTC"
@@ -60,11 +94,15 @@ class State:
     csrf: str
     jobs: Jobs
     demo: DemoWorkspace | None = None
+    form_confirmation: tuple[str, str] | None = None
     phone: Any = None  # a running phone.PhoneView, if phone view is on
     # Whether this launch's look for updates is still running, and the version turned down since
     # launch. "Not now" lasts until Stealth next starts, so it isn't saved.
     updates_pending: Callable[[], bool] = lambda: False
     update_declined: str | None = None
+    # The sidebar's numbers as last worked out, and for which workspace: pages that open no
+    # profile (a running job, an error) show these and don't lose the badge.
+    nav_seen: tuple[Any, dict[str, int]] | None = None
 
     @property
     def workspace(self) -> Workspace:
@@ -90,13 +128,13 @@ def render(
     """Render a page. Given the open profile, the sidebar shows how many things need the person."""
     state: State = request.app.state.dashboard
     if profile is not None:
-        if "nav_counts" not in context:
-            context["nav_counts"] = views.nav_counts(views.grouped(views.rows(profile)))
         context["nav_counts"] = {
-            **context["nav_counts"],
-            "/needs": context["nav_counts"]["/needs"] + len(custom.held_for_you(profile)),
+            "/needs": tasks.count(tasks.for_profile(profile, brokers=state.workspace.brokers())),
             "/protect": len(alerts.open_alerts(profile)),
         }
+        state.nav_seen = (state.workspace, context["nav_counts"])
+    elif state.nav_seen and state.nav_seen[0] is state.workspace:
+        context.setdefault("nav_counts", state.nav_seen[1])
     jurisdiction = views.jurisdiction_for(profile)
     page = TEMPLATES.get_template(name).render(
         csrf=state.csrf,
@@ -250,6 +288,43 @@ def start_job(state: State, title: str, work: Callable[[Profile, Job], None], ne
     return state.jobs.start(state.workspace, title, run, next_url=next_url)
 
 
+def back_to(origin: str | None) -> str:
+    """The to-do page someone came from ("needs", or "one-2" for the third of the one-by-one
+    run), or "" if they came from elsewhere. In the run, the same place is the next thing once
+    this one is done, and anything skipped earlier stays skipped."""
+    found = re.fullmatch(r"needs|one(?:-(\d{1,4}))?", origin or "")
+    if not found:
+        return ""
+    if origin == "needs":
+        return "/needs"
+    return f"/needs/one?at={found.group(1) or 0}"
+
+
+def after(form: dict[str, list[str]], broker_id: str) -> str:
+    """Where to go once it's done: back to the to-do list if that's where the person came from,
+    and on to the next thing if they were doing them one by one."""
+    return back_to(first(form, "from")) or f"/cases/{quote(broker_id)}"
+
+
+def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage | None:
+    """The complaint as it would go, to read before pressing send. Building it sends nothing."""
+    account = profile.mail_account()
+    if not (views.can_complain(case, today) and account and case.last_request_on):
+        return None
+    grievance = engine.REFUSED if case.status is Status.REFUSED else engine.NO_REPLY
+    try:
+        return engine.complaint_message(
+            profile.person(),
+            account,
+            engine.jurisdiction_of(profile),
+            case,
+            grievance=grievance,
+            details=engine.details_for(profile, case),
+        )
+    except StealthError:
+        return None
+
+
 def _names(items: list[str]) -> str:
     return ", ".join(items)
 
@@ -283,7 +358,6 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 person=profile.person(),
                 groups=groups,
                 summary=views.summary(groups),
-                nav_counts=views.nav_counts(groups),
                 group_text=views.GROUPS,
                 total=len(rows),
                 running=state.jobs.running(),
@@ -349,11 +423,18 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             draft = responses.response_message(profile, case, asked) if asked else None
             today = views.today_for(profile)
             settings = profile.settings()
+            origin = request.query_params.get("from")
+            confirmed = state.form_confirmation == (profile.id, broker_id)
+            if confirmed:
+                state.form_confirmation = None
             return render(
                 request,
                 "case.html",
                 profile=profile,
                 title=case.broker_name,
+                came_from=origin if back_to(origin) else "",
+                back=back_to(origin),
+                complaint=_complaint_draft(profile, case, today),
                 case=case,
                 info=views.status_info(case, today, settings),
                 explanation=views.explain(case, today, settings),
@@ -374,7 +455,13 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 can_complain=views.can_complain(case, today),
                 late=views.overdue(case, today),
                 can_ico=case.status in (Status.ICO_READY, Status.ESCALATED),
-                form_url=broker.form_url if broker else None,
+                form_url=case.custom_url
+                if state.workspace.demo
+                else (broker.form_url if broker else None),
+                settings=settings,
+                confirmed=confirmed and case.status is Status.SENT,
+                offer=flow.can_offer_auto(settings),
+                auto_ready=flow.AUTO_ALLOWED,
                 dead_contact=views.dead_contact_link(profile, case),
             )
 
@@ -420,6 +507,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
     @app.get("/approve", response_class=HTMLResponse)
     def approve_page(request: Request, start: str = "") -> Response:
+        origin = request.query_params.get("from")
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
@@ -436,6 +524,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Waiting for your OK",
                 letters=letters,
+                came_from=origin if back_to(origin) else "",
+                back=back_to(origin),
                 started=bool(start),
                 account=profile.mail_account(),
                 daily_limit=settings.daily_send_limit,
@@ -447,23 +537,61 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         job = state.jobs.get(job_id)
         if job is None:
             return redirect("/")
-        return render(request, "job.html", title=job.title, job=job)
+        title = {"running": job.title, "done": f"Finished: {job.title}"}.get(
+            job.state, f"Didn't finish: {job.title}"
+        )
+        if job.state == "running":
+            return render(request, "job.html", title=title, job=job)
+        with opened(state) as profile:  # finished: the sidebar's numbers may have changed
+            return render(request, "job.html", title=title, job=job, profile=profile)
 
     @app.get("/needs", response_class=HTMLResponse)
     def needs(request: Request) -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
-            groups = views.grouped(views.rows(profile))
+            found = tasks.for_profile(profile, brokers=state.workspace.brokers())
+            must = [t for t in found if t.group != tasks.OPTIONAL]
             return render(
                 request,
                 "needs.html",
                 profile=profile,
-                held=custom.held_for_you(profile),
                 title="Needs you",
-                groups=groups,
-                group_text=views.GROUPS,
-                nav_counts=views.nav_counts(groups),
+                offer=flow.can_offer_auto(profile.settings()),
+                auto_ready=flow.AUTO_ALLOWED,
+                settings=profile.settings(),
+                tasks=found,
+                groups=tasks.grouped(found),
+                group_text=tasks.GROUPS,
+                waiting=len(must),
+                minutes=sum(t.minutes for t in must),
+            )
+
+    @app.get("/needs/one", response_class=HTMLResponse)
+    def needs_one(request: Request, at: int = 0) -> Response:
+        """One thing at a time, quickest first. Optional things aren't in the run."""
+        with opened(state) as profile:
+            if profile is None:
+                return not_set_up(request)
+            must = [
+                t
+                for t in tasks.for_profile(profile, brokers=state.workspace.brokers())
+                if t.group != tasks.OPTIONAL
+            ]
+            # One past the end: the last thing was just done, and what's left was skipped.
+            ended = bool(must) and at == len(must)
+            at = max(0, min(at, len(must) - 1))
+            return render(
+                request,
+                "needs_one.html",
+                profile=profile,
+                title=f"Needs you: {must[at].company}" if must else "Needs you",
+                task=must[at] if must and not ended else None,
+                skipped=len(must) if ended else 0,
+                position=at + 1,
+                total=len(must),
+                previous=at - 1 if at > 0 else None,
+                next=at + 1 if at + 1 < len(must) else None,
             )
 
     @app.get("/reports", response_class=HTMLResponse)
@@ -489,7 +617,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 figures={m.key: m for m in by_month},
                 bars=insights.bars(by_month),
                 totals=insights.totals(profile, views.today_for(profile)),
-                nav_counts=views.nav_counts(groups),
+                profile=profile,
             )
 
     # Registered before the page, so "2026-10.pdf" isn't read as a month called that.
@@ -523,7 +651,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 outcomes=insights.outcomes(profile, report.month),
                 older=report.month.previous() if report.month.previous() in months else None,
                 newer=newer if newer in months else None,
-                nav_counts=views.nav_counts(views.grouped(views.rows(profile))),
+                profile=profile,
             )
 
     def update_context() -> dict[str, Any]:
@@ -546,9 +674,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 "settings.html",
                 profile=profile,
                 title="Settings",
+                saved=request.query_params.get("saved", ""),
                 person=profile.person(),
                 account=profile.mail_account(),
                 settings=profile.settings(),
+                offer=flow.can_offer_auto(profile.settings()),
+                auto_ready=flow.AUTO_ALLOWED,
                 last_run=views.last_run(profile.settings()),
                 autostart_available=autostart.available(),
                 autostart_on=autostart.is_enabled(),
@@ -571,7 +702,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
     async def update_setting(request: Request) -> Response:
         form = await read_form(request)
         updates.set_enabled(first(form, "check_updates") == "yes")
-        return redirect("/settings#updates-h")
+        return redirect("/settings?saved=updates#updates-h")
 
     @app.post("/updates/check")
     async def check_now(request: Request) -> Response:
@@ -639,7 +770,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 auto_run=first(form, "auto_run") == "yes", auto_run_hour=int(hour)
             )
         autostart.set_enabled(first(form, "autostart") == "yes")
-        return redirect("/settings")
+        return redirect("/settings?saved=auto#auto-h")
 
     @app.post("/settings/autopilot")
     async def autopilot_setting(request: Request) -> Response:
@@ -651,7 +782,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 autopilot_explained=True,
                 autopilot_from=start,
             )
-        return redirect("/settings#autopilot-h")
+        return redirect("/settings?saved=autopilot#autopilot-h")
 
     @app.post("/autopilot/choose")
     async def autopilot_choose(request: Request) -> Response:
@@ -684,7 +815,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         form = await read_form(request)
         with changing(state) as profile:
             profile.save_settings(auto_complaints=first(form, "auto_complaints") == "yes")
-        return redirect("/settings#complaints-h")
+        return redirect("/settings?saved=complaints#complaints-h")
 
     @app.post("/settings/backup")
     async def backup_setting(request: Request) -> Response:
@@ -695,7 +826,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             profile.save_settings(backup_drive=first(form, "backup_drive") == "yes")
             if first(form, "now") == "yes":
                 backup.back_up(profile, open_drive(profile))
-        return redirect("/settings#backup-h")
+        return redirect("/settings?saved=backup#backup-h")
 
     @app.get("/help", response_class=HTMLResponse)
     def help_page(request: Request) -> Response:
@@ -718,6 +849,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 mailbox,
                 sleep=state.workspace.sleep,
                 hold_for_approval=True,
+                make_window=state.workspace.form_window,
+                mail_for=state.workspace.mail_for,
                 lookups=addresses.Lookups(
                     fetch=state.workspace.fetch, blocklist=state.workspace.blocklist()
                 ),
@@ -726,30 +859,32 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             waiting = len(engine.drafts_waiting(profile))
             if waiting:
                 job.lines.append(
-                    f"{waiting} letter(s) are waiting for your OK before they're sent."
+                    views.plural(waiting, "letter is", "letters are")
+                    + " waiting for your OK before being sent."
                 )
             if len(job.lines) == 1:
                 job.lines.append("Nothing needed doing today.")
 
-        return redirect(f"/jobs/{start_job(state, 'Running a cycle', work, '/').id}")
+        return redirect(f"/jobs/{start_job(state, 'Checking now', work, '/').id}")
 
     @app.post("/approve")
     async def approve(request: Request) -> Response:
         form = await read_form(request)
         chosen = form.get("broker", [])
         action = first(form, "action", "approve")
+        back = back_to(first(form, "from"))
         if not chosen:
             raise ProfileError("No letters were ticked.", hint="Tick the letters you want first.")
         if action == "skip":
             with changing(state) as profile:
                 for broker_id in chosen:
                     engine.skip(profile, broker_id)
-            return redirect("/approve")
+            return redirect(back or "/approve")
         with changing(state) as profile:
             engine.approve(profile, chosen)
 
         def work(profile: Profile, job: Job) -> None:
-            job.lines.append(f"Sending {len(chosen)} approved letter(s)...")
+            job.lines.append(f"Sending {views.plural(len(chosen), 'approved letter')}...")
             transport, _mailbox = state.workspace.mail(profile)
             report = engine.send_requests(
                 profile,
@@ -760,7 +895,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             )
             job.lines += _send_summary(report)
 
-        return redirect(f"/jobs/{start_job(state, 'Sending your letters', work, '/').id}")
+        return redirect(f"/jobs/{start_job(state, 'Sending your letters', work, back or '/').id}")
 
     @app.post("/cases/{broker_id}/outcome")
     async def outcome(request: Request, broker_id: str) -> Response:
@@ -771,26 +906,33 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if choice not in {value for value, _label in views.outcomes_for(case)}:
                 raise ProfileError("Choose one of the answers listed.")
             engine.confirm(profile, case.broker_id, choice)
-        return redirect(f"/cases/{quote(broker_id)}")
+        return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/form-done")
     async def form_done(request: Request, broker_id: str) -> Response:
-        await read_form(request)
+        form = await read_form(request)
         with changing(state) as profile:
             engine.form_done(profile, _case(profile, broker_id).broker_id)
-        return redirect(f"/cases/{quote(broker_id)}")
+            ws = state.workspace
+            if (
+                ws.review
+                and ws.review.profile_id == profile.id
+                and ws.review.item.case.broker_id == broker_id
+            ):
+                ws.review.item.window.close()
+                ws.review = None
+        return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/skip")
     async def skip(request: Request, broker_id: str) -> Response:
-        await read_form(request)
+        form = await read_form(request)
         with changing(state) as profile:
             engine.skip(profile, _case(profile, broker_id).broker_id)
-        return redirect(f"/cases/{quote(broker_id)}")
+        return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/complain")
     async def complain(request: Request, broker_id: str) -> Response:
-        await read_form(request)
-        target = f"/cases/{quote(broker_id)}"
+        target = after(await read_form(request), broker_id)
 
         def work(profile: Profile, job: Job) -> None:
             case = _case(profile, broker_id)
@@ -804,8 +946,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
     @app.post("/cases/{broker_id}/respond")
     async def respond(request: Request, broker_id: str) -> Response:
-        await read_form(request)
-        target = f"/cases/{quote(broker_id)}"
+        target = after(await read_form(request), broker_id)
         with opened(state) as profile:
             if profile is None or views.can_respond(profile, _case(profile, broker_id)) is None:
                 raise ProfileError("There's nothing for Stealth to answer here.")
@@ -837,12 +978,19 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
     async def demo_start(request: Request) -> Response:
         await read_form(request)
         if state.demo is None:
+            if state.jobs.running():
+                raise StealthError("Wait for Stealth to finish before starting the demo.")
+            if state.real.review:
+                state.real.review.item.window.close()
+                state.real.review = None
             state.demo = DemoWorkspace()
         return redirect("/")
 
     @app.post("/demo/stop")
     async def demo_stop(request: Request) -> Response:
         await read_form(request)
+        if state.jobs.running():
+            raise StealthError("Wait for Stealth to finish before leaving the demo.")
         demo, state.demo = state.demo, None
         if demo is not None:
             demo.close()
@@ -885,7 +1033,7 @@ def _start_date(value: str | None) -> str | None:
 
 
 def _cycle_summary(report: cycle.CycleReport) -> list[str]:
-    lines = []
+    lines = report.form_lines.copy()
     for company, meaning in report.inbox.resolved:
         lines.append(f"{company} replied: {meaning[0].lower()}{meaning[1:]}. Stealth recorded it.")
     if report.inbox.verified:
@@ -904,7 +1052,9 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
     if report.complaints:
         lines.append(f"Formal complaints sent to: {_names(report.complaints)}.")
     if report.complaints_held:
-        lines.append(f"{report.complaints_held} complaint(s) held back by your daily limit.")
+        lines.append(
+            f"{views.plural(report.complaints_held, 'complaint')} held back by your daily limit."
+        )
     if report.autopilot_sent:
         lines.append(f"Sent by Autopilot: {_names(report.autopilot_sent)}.")
     if report.followups:
@@ -929,6 +1079,11 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
             f"Autopilot couldn't safely find an address for: {_names(report.addresses.held)}. "
             "They're under Needs you, with the reason."
         )
+    if report.extra_mailboxes_failed:
+        lines.append(
+            "Stealth couldn't open the mailbox of one of your other addresses, so nothing was "
+            "sent from it. Reconnect it under Your details."
+        )
     if report.complaints_waiting:
         lines.append(
             f"Deadline passed, complaint waiting for your OK: {_names(report.complaints_waiting)}."
@@ -936,22 +1091,25 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
     if report.ico_ready:
         lines.append(f"Ready for the ICO: {_names(report.ico_ready)}.")
     if report.needs_you:
-        lines.append(f"Need you: {_names(report.needs_you)}.")
+        lines.append(f"Needs you: {_names(report.needs_you)}.")
     if report.resends:
         lines.append(f"Due a repeat request: {_names(report.resends)}.")
-    lines += _send_summary(report.send)
+    lines += _send_summary(report.send, said=set(report.autopilot_sent))
     return lines
 
 
-def _send_summary(report: engine.SendReport) -> list[str]:
+def _send_summary(report: engine.SendReport, said: Collection[str] = ()) -> list[str]:
+    """`said`: companies an earlier line has already named as written to."""
     lines = []
-    if report.sent:
-        lines.append(f"Letters sent to: {_names(report.sent)}.")
+    sent = [name for name in report.sent if name not in said]
+    if sent:
+        lines.append(f"Letters sent to: {_names(sent)}.")
     if report.failed:
         lines.append(f"Couldn't send to: {_names(report.failed)}. Stealth will try again.")
     if report.held_back:
         lines.append(
-            f"{report.held_back} letter(s) wait for tomorrow, to stay within your daily limit."
+            views.plural(report.held_back, "letter waits", "letters wait")
+            + " for tomorrow, to stay within your daily limit."
         )
     if report.forms:
         lines.append(f"Web forms to fill in: {_names(report.forms)}.")

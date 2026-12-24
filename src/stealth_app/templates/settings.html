@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import help, icon, avatar, csrf_field %}
 {% block main %}
+{% macro saved_note(key) %}{% if saved == key %}<span class="saved" role="status">{{ icon("circle-check", "s") }} Saved</span>{% endif %}{% endmacro %}
 <div class="page-head">
   <div>
     <h1>Settings</h1>
@@ -10,7 +11,7 @@
 
 <nav aria-label="On this page">
   <ul class="chips">
-    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
+    {% for id, label in [("look-h", "Appearance"), ("auto-h", "Daily check"), ("autopilot-h", "Autopilot"), ("forms-h", "Web forms"), ("complaints-h", "Complaints"), ("who-h", "Who it's for"), ("mail-h", "Email"), ("backup-h", "Backups"), ("people-h", "People"), ("phone-h", "Phone view"), ("updates-h", "Updates")] %}
     {% set there = person or id in ("look-h", "updates-h") %}
     {% if there and (id != "backup-h" or (account and account.provider == "gmail-oauth" and not demo)) %}<li><a href="#{{ id }}">{{ label }}</a></li>{% endif %}
     {% endfor %}
@@ -22,12 +23,12 @@
   <div class="setting">
     <div>
       <p class="setting-name" id="theme-l">Light or dark</p>
-      <p class="muted small">System follows your Windows setting. Your choice is saved on this
+      <p class="muted small">Match Windows follows your Windows setting. Your choice is saved on this
       computer, and you can also change it from the top of any page.</p>
     </div>
     <form method="post" action="/settings/theme" class="segmented theme-choice" role="radiogroup" aria-labelledby="theme-l">
       {{ csrf_field(csrf) }}
-      {% for value, label, glyph in [("dark","Dark","moon"),("light","Light","sun"),("system","System","monitor")] %}
+      {% for value, label, glyph in [("dark","Dark","moon"),("light","Light","sun"),("system","Match Windows","monitor")] %}
       <input type="radio" id="theme-{{ value }}" name="theme" value="{{ value }}"{% if (theme or "dark") == value %} checked{% endif %}><label for="theme-{{ value }}">{{ icon(glyph, "s") }} {{ label }}</label>
       {% endfor %}
       <noscript><button class="button secondary small" type="submit">Save</button></noscript>
@@ -52,8 +53,9 @@
     <div>
       <h2 id="auto-h">Running by itself</h2>
       <p class="muted">Once a day Stealth reads new replies, tells you about companies that are
-      late, and sends letters you've already approved. It never sends a new letter without your
-      OK.</p>
+      late, and sends letters you've already approved. {% if settings and settings.autopilot %}Autopilot, below, also sends
+      first letters and follow-ups for you.{% else %}It never sends a new letter without your
+      OK.{% endif %}</p>
     </div>
   </div>
   <form method="post" action="/settings/automation">
@@ -76,7 +78,8 @@
       <input type="checkbox" class="switch" role="switch" id="f-autostart" name="autostart" value="yes"{% if autostart_on %} checked{% endif %}{% if not autostart_available %} disabled{% endif %}>
     </div>
     <p class="muted small">If your computer is off at that time, Stealth catches up shortly after it's next on.</p>
-    <div class="button-row"><button class="button secondary" type="submit"{% if demo %} disabled{% endif %}>Save</button></div>
+    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save daily check settings"{% if demo %} disabled aria-describedby="auto-demo"{% endif %}>Save</button>{{ saved_note("auto") }}</div>
+    {% if demo %}<p class="muted small" id="auto-demo">The demo doesn't run a daily check, so there's nothing to save here.</p>{% endif %}
   </form>
   <div class="notice{{ ' good' if last_run.when and 'Couldn' not in last_run.result else (' problem' if last_run.when else '') }}">
     {{ icon("refresh-cw") }}
@@ -105,8 +108,35 @@
       <p class="muted small">Until then, Autopilot sends no first letters or repeat requests. Replies,
       confirmation links and complaints carry on as normal. Leave it empty to start straight away.</p>
     </div>
-    <div class="button-row"><button class="button secondary" type="submit">Save</button>
+    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save Autopilot settings">Save</button>{{ saved_note("autopilot") }}
     <a class="button secondary" href="/sent-automatically">Sent automatically</a></div>
+  </form>
+</section>
+
+<section class="card" aria-labelledby="forms-h">
+  <h2 id="forms-h">Web forms</h2>
+  <form class="stack" method="post" action="/settings/forms">
+    {{ csrf_field(csrf) }}
+    {% set held = not forms_available() %}
+    {% set locked = not offer and forms_mode(settings) != "auto" %}
+    <fieldset class="stack">
+      <legend>How should Stealth handle web forms?</legend>
+      {% for mode, label, note in [
+        ("off", "Off", "you fill in web forms yourself."),
+        ("show", "Fill them in and show me first", "Stealth opens the company's own form in a separate browser window, fills in only the details that company is allowed, and waits for your OK."),
+        ("auto", "Fill them in and send", "the same, and Stealth presses send when there's no robot check. A picture of every form is kept.")
+      ] %}
+      <div class="choice">
+        <input type="radio" name="forms" id="forms-{{ mode }}" value="{{ mode }}"
+          {% if forms_mode(settings) == mode %}checked{% endif %}
+          {% if held and mode != "off" %}disabled aria-describedby="forms-held"{% elif mode == "auto" and locked %}disabled aria-describedby="forms-limit"{% endif %}>
+        <label for="forms-{{ mode }}"><strong>{{ label }}:</strong> {{ note }}</label>
+      </div>
+      {% endfor %}
+      {% if held %}<p class="muted" id="forms-held">Not in this version. Filling in web forms for you is held back, for everyone, while it has a further safety check. Until then each web form is listed under Needs you with the steps, and you fill it in yourself.</p>{% elif locked and not auto_ready %}<p class="muted" id="forms-limit">Not available yet. Sending a form without you looking first is switched off in this version while it has a further safety check.</p>{% elif locked %}<p class="muted" id="forms-limit">Available once you've approved 3 forms. You've approved {{ settings.forms_approved }}.</p>{% endif %}
+    </fieldset>
+    <p>Stealth never sends ID, photos or a signature, never pays, never creates an account, never agrees to marketing and never gets round a robot check.</p>
+    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save web forms settings">Save</button>{{ saved_note("forms") }}</div>
   </form>
 </section>
 
@@ -131,7 +161,7 @@
       </div>
       <input type="checkbox" class="switch" role="switch" id="f-auto_complaints" name="auto_complaints" value="yes"{% if settings.auto_complaints %} checked{% endif %}>
     </div>
-    <div class="button-row"><button class="button secondary" type="submit">Save</button></div>
+    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save complaints settings">Save</button>{{ saved_note("complaints") }}</div>
   </form>
 </section>
 
@@ -139,12 +169,13 @@
 <div>
   <section class="card" aria-labelledby="who-h">
     <div class="card-head">
-      <h2 id="who-h">Who it's for</h2>
+      <h2 id="who-h">Your details</h2>
+      <a class="button secondary small" href="/details">{{ icon("user") }} See and change</a>
     </div>
     <div class="setting">
       <div class="title">{{ avatar(person.display_name, "l") }}
         <div><p class="setting-name">{{ person.display_name }}</p>
-        <p class="muted small">Details stay on this computer and only go into letters you approve.</p></div>
+        <p class="muted small">Names, emails, addresses and phone numbers companies use to find you. They stay on this computer and only go into letters.</p></div>
       </div>
     </div>
     <dl class="facts">
@@ -176,11 +207,8 @@
     {% else %}
     <p class="muted small">{{ icon("lock", "s") }} The password is kept in Windows Credential Manager, not in Stealth's files.</p>
     {% endif %}
-    {% if google_available and not demo %}
-    <form method="post" action="/settings/google" class="button-row">
-      {{ csrf_field(csrf) }}
-      <button class="button secondary" type="submit">{{ icon("lock") }} {{ "Sign in with Google again" if account.provider == "gmail-oauth" else "Switch to signing in with Google" }}</button>
-    </form>
+    {% if not demo %}
+    <a class="button secondary" href="/settings/mailbox">Change or reconnect</a>
     {% endif %}
     {% else %}
     <p class="muted">No email account is set up, so Stealth can't send letters yet.</p>
@@ -202,7 +230,7 @@
       {{ csrf_field(csrf) }}
       <div class="choice"><input type="checkbox" id="f-backup" name="backup_drive" value="yes"{% if settings.backup_drive %} checked{% endif %}><label for="f-backup">Back up to Google Drive every week</label></div>
       <div class="button-row">
-        <button class="button secondary" type="submit">Save</button>
+        <button class="button secondary" type="submit" aria-label="Save backups settings">Save</button>{{ saved_note("backup") }}
         <button class="button secondary" type="submit" name="now" value="yes">Back up now</button>
       </div>
     </form>
@@ -221,6 +249,7 @@
       <div><dt>Wider list of companies</dt><dd>{{ "On" if settings.include_extended else "Off" }}</dd></div>
       <div><dt>Companies skipped</dt><dd>{{ settings.skip_brokers|length }}</dd></div>
     </dl>
+    <p class="muted small">Changing these from the app is coming in a later update.</p>
   </section>
 </div>
 </div>
@@ -263,7 +292,6 @@
   </form>
   {% endif %}
 </section>
-<p class="muted small">Changing the sending settings from the app is coming in a later update.</p>
 {% endif %}
 
 <section class="card" aria-labelledby="updates-h">
@@ -302,7 +330,7 @@
       <label for="f-check_updates">Check for new versions and company lists when Stealth starts, and every day</label>
       <input type="checkbox" class="switch" role="switch" id="f-check_updates" name="check_updates" value="yes"{% if updates.enabled %} checked{% endif %}>
     </div>
-    <div class="button-row"><button class="button secondary" type="submit">Save</button></div>
+    <div class="button-row"><button class="button secondary" type="submit" aria-label="Save updates settings">Save</button>{{ saved_note("updates") }}</div>
   </form>
   <dl class="facts">
     <div><dt>This version</dt><dd>Stealth {{ version }}</dd></div>

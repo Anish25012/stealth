@@ -9,6 +9,7 @@
   </div>
   {% if not demo %}<a class="button" href="/setup">{{ icon("user") }} Add someone</a>{% endif %}
 </div>
+{% if demo %}<p class="muted">The demo has one made-up person. In your own Stealth, this is where you add someone or switch between people.</p>{% endif %}
 {% if people %}
 <section class="card" aria-label="People">
   <ul class="rows">
@@ -17,10 +18,10 @@
       {{ avatar(p.name) }}
       <span class="row-main">
         <span class="row-title">{{ p.name }}{% if p.active %} <span class="badge tone-good">Showing now</span>{% endif %}</span>
-        <span class="row-text">{{ p.account.address if p.account else "No email connected" }}{% if p.consents %} · {{ p.consents[-1].method }}{% endif %}</span>
+        <span class="row-text">{% if p.broken %}Profile {{ p.id }}. {{ p.broken }}{% else %}{{ p.account.address if p.account else "No email connected" }}{% if p.consents %} · {{ p.consents[-1].method }}{% endif %}{% endif %}</span>
       </span>
       <span class="row-end">
-        {% if not p.active %}
+        {% if not p.active and not p.broken %}
         <form method="post" action="/people/switch">
           {{ csrf_field(csrf) }}<input type="hidden" name="profile" value="{{ p.id }}">
           <button class="button secondary small" type="submit">Switch to</button>
@@ -38,9 +39,18 @@
   <form method="post" action="/people/delete">
     {{ csrf_field(csrf) }}<input type="hidden" name="profile" value="{{ p.id }}">
     <span class="glyph l tone-problem">{{ icon("triangle-alert", "l") }}</span>
-    <h2 id="delete-h-{{ p.id }}">Delete {{ p.name }}?</h2>
+    <h2 id="delete-h-{{ p.id }}">Delete {{ p.name }}{% if p.broken %} (profile {{ p.id }}){% endif %}?</h2>
     <p>This removes their details, every letter and reply, and the evidence, from this computer.
     It can't be undone. Companies already written to keep their own copies.</p>
+    {% if p.left == "information" %}
+    <p><strong>Stealth can't open this person's information just now, but it is still on this
+    computer.</strong> Once it is deleted, the recovery code can't bring it back.</p>
+    {% elif p.left == "letters" %}
+    <p><strong>{{ p.letters_left }}</strong> Once they are deleted, nothing can bring them back.</p>
+    {% elif p.left == "key" %}
+    <p><strong>This person's information isn't in its folder.</strong> If the file was only
+    moved, it can never be opened again once they are deleted: its key is deleted too.</p>
+    {% endif %}
     <div class="field">
       <label for="confirm-{{ p.id }}">Type DELETE to confirm</label>
       <input id="confirm-{{ p.id }}" name="confirm" autocomplete="off" spellcheck="false">

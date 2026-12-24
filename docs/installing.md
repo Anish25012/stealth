@@ -13,8 +13,32 @@ app downloads by itself.
 | `SHA256SUMS` | The SHA-256 checksum of every installer on the release |
 | `SHA256SUMS.sig` | The project's signature on that list, which Stealth checks before updating itself |
 
+Double-click to install. Don't run it as administrator. If it says access is denied, wait a
+minute and try again, as your antivirus may still be checking it.
+
 The installer doesn't need administrator rights. It installs to
 `%LOCALAPPDATA%\Programs\Stealth` and adds Stealth to the Start menu.
+
+**Why not as administrator.** Stealth installs for you alone, into your own folders. Installed
+with "Run as administrator" it lands in the same place, but Windows then wants an administrator
+whenever it is removed, and the app's own files are made as an administrator. From 0.5.0 the
+installer says so and stops.
+
+If you installed an earlier version that way, Windows asks for permission when you uninstall
+it: choose **Yes**. (If you choose No, or the account isn't an administrator's, nothing is
+removed, and you may see "This installation can only be uninstalled by a user with
+administrative privileges".) Then install again by double-clicking. Installing a newer version
+over the top doesn't fix it, and nor does an update from inside Stealth: uninstall first. Your
+records are kept either way.
+
+**Why "access is denied".** Some antivirus holds a program it hasn't seen before for a minute
+or two the first time it is opened, to check it. The installer starts a second copy of itself
+from a temporary folder, and if that copy is held, the installer stops with something like
+"Unable to execute file in the temporary directory ... Access is denied". Nothing is wrong with
+the file.
+Wait a minute and open the installer again, from your Downloads folder and not from the
+browser's download list. For the same reason Stealth can take a minute to appear the first time
+you open it: open it once and wait.
 
 For a step-by-step guide to setting it up once it's installed, see
 [Getting started](getting-started.md).

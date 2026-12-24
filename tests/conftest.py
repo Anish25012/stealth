@@ -137,10 +137,12 @@ def _never_a_real_confirmation_link(monkeypatch: pytest.MonkeyPatch) -> None:
     """No test opens a company's real website; tests that follow links pass a fake `get`."""
     from stealth.inbox import verify
 
-    def refuse(_url: str, _domains: set[str]) -> object:
+    def refuse(*args: object) -> object:
         raise AssertionError("a test tried to open a real confirmation link")
 
     monkeypatch.setattr(verify, "http_get", refuse)
+    monkeypatch.setattr(verify, "_resolve", refuse)
+    monkeypatch.setattr(verify, "_fetch", refuse)
 
 
 @pytest.fixture(autouse=True)
@@ -197,3 +199,27 @@ def profile(store: ProfileStore, person: Person) -> Iterator[Profile]:
             password="pw",
         )
         yield opened
+
+
+@pytest.fixture
+def held_back_features_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Switch on what this version holds back for everyone: filling in web forms, links that
+    go through another site, and pressing a confirmation button.
+
+    For the tests that prove how those features behave, which must keep passing while the
+    features wait for their safety review. What ships is checked in tests/test_held_back.py."""
+    from stealth.forms import flow
+    from stealth.inbox import verify
+
+    monkeypatch.setattr(flow, "AVAILABLE", True)
+    monkeypatch.setattr(verify, "RELAYS_ALLOWED", True)
+    monkeypatch.setattr(verify, "PRESS_ALLOWED", True)
+
+
+@pytest.fixture(autouse=True)
+def no_details_left_with_the_log_scrubber() -> Iterator[None]:
+    """Opening a profile tells the log scrubber its details; one test's mustn't reach the next."""
+    from stealth.core import logging_scrub
+
+    yield
+    logging_scrub.clear_known_values()

@@ -7,7 +7,15 @@
     <h1>{{ heading }}</h1>
     <p class="lead">{{ message }}</p>
     {% if hint %}<p>{{ hint }}</p>{% endif %}
-    <p><a class="button" href="/">Back to the dashboard</a></p>
+    {% if people %}
+    {# The person showing won't open (or may not), so the dashboard and Settings won't
+       either. People doesn't need them, and is where to switch to someone else or delete. #}
+    <p class="button-row centred"><a class="button" href="/people">Open People</a>
+    <a class="button secondary" href="/">Try the dashboard again</a></p>
+    {% else %}
+    <p class="button-row centred"><button class="button" type="button" data-back hidden>{{ icon("arrow-left") }} Go back and try again</button>
+    <a class="button secondary" href="/">Back to the dashboard</a></p>
+    {% endif %}
   </div>
 </section>
 {% if details %}

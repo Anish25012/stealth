@@ -62,6 +62,22 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Don't publish releases, change repo settings or contact anyone without asking.
 - Write plain UK English in docs and UI text.
 
+## Interface checklist (every change to the interface must pass)
+
+- Works in light and dark, at 1024 x 640 and at 150% scaling, with no sideways scrolling.
+- Everything works by keyboard, focus is always visible, and every control has a name a
+  screen reader can read. Status is never shown by colour alone. Contrast meets WCAG AA.
+- Motion: one quick style, most movement under 250 ms, nothing replays on every page visit,
+  and reduced motion is respected. Moving between pages feels instant.
+- A page never reloads itself: live pages change in place (`meta name="stealth-live"`),
+  keeping scroll position, focus and open sections.
+- No inline styles or scripts, no CDN, no web fonts; styles only in `static/app.css` with the
+  existing tokens.
+- Plain UK English: one short sentence says what to do; no jargon ("cycle", "classifier").
+- No console errors, failed requests or CSP reports (`tests/test_visual.py`,
+  `tests/test_motion.py`).
+- For a thorough pass, run `/polish` (`.claude/skills/polish/SKILL.md`).
+
 ## Decisions already made (don't reopen)
 
 - Broker tiers: a core list on by default; an extended list (mainly US) is opt-in and shares only
@@ -127,7 +143,50 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   list, each a secret in its own GitHub environment with no other copy. Signing jobs install only
   hash-pinned packages. From 0.3.5 the app reads `brokers-2.json`; `brokers.json` stays frozen for
   older copies, which trust the retired first key. Never print, copy or back up a private key.
-- Phase 4 (form pre-fill, mobile app) is plan-only: ask before building.
+- Several email addresses (`stealth/emails.py`, "Your details" at `/details`): every address in
+  the person's details goes in letters, verified or not; verifying sends a short code from the
+  sending mailbox. A newly added address is offered as one short follow-up (`extra_email.j2`) to
+  companies with an open request that weren't told, only for the pairs the person ticks, within
+  the daily limit, never twice: a send that fails partway is left "may have gone" and repeated
+  only if the person says so. The sending mailbox is a separate thing (`/settings/mailbox`).
+  Microsoft sign-in isn't built (`docs/mail-sign-in-research.md`).
+- Needs you is a to-do list (`stealth_app/tasks.py`): one sentence, a time and one button per
+  item, in "Quick clicks", "Needs a decision" and "Optional" (not counted in the sidebar), with
+  a one-by-one mode and the detail behind "Why am I seeing this?".
+- Replies settle a case by themselves only on clear, specific wording about that request, from
+  a proven reply; the exact sentence, message and scores are kept (`auto_settled` event), and
+  the company stays in the usual 60/90-day re-check. "We only searched the address you wrote
+  from" (`classifier.SENDER_ONLY`) is never "held nothing": Stealth writes again from each
+  other address whose mailbox the person connected for that (`stealth/senders.py`).
+- Confirmation links through an email service (`inbox/verify.py`): followed only for a proven
+  sender, one candidate link, every hop HTTPS and public with the checked address pinned, at
+  most five redirects, the final page on the company's own domain, one visit; only a clearly
+  labelled confirm button with nothing but hidden fields is pressed. Tokens are never logged.
+- Form-only companies: email first (`stealth/reach.py`: an address from the company's own
+  privacy or contact page, read in that run, passing the four checks, source link kept; never
+  guessed, and never for people-search sites); then the form. Bounced addresses follow the same
+  rule (`addresses.py`).
+- Web forms (`stealth/forms/`, setting `forms`: off, show, auto; `forms_off` per company): the
+  company's official form, in a separate browser window with a throwaway profile, with only the
+  minimum details allowed. "show" waits for the person's OK on a picture of the filled form;
+  "auto" (offered only after three approvals, never switched on by Stealth) is locked off in
+  code (`flow.AUTO_ALLOWED`) until a second safety review: see HANDOFF.md. A robot check
+  is never touched: the person ticks it and sends. Never automatic: ID, photos, a signature,
+  paying, creating an account, agreeing to marketing, ICO complaints.
+- **Held back in 0.5.0, for everyone, until a second safety review** (planned for 0.5.1):
+  filling in web forms at all (`flow.AVAILABLE`), links that go through another site
+  (`verify.RELAYS_ALLOWED`) and pressing a confirm button (`verify.PRESS_ALLOWED`). All three
+  are `False` in code and nothing in the app sets them; each case goes to Needs you instead.
+  Their own tests switch them on with the `held_back_features_on` fixture;
+  `tests/test_held_back.py` proves what ships. Don't switch one on without the review.
+  With them: the "Open the link" button under Needs you (`tasks.LINK_BUTTON`), which could
+  offer a forged email's link. No link from an email goes on a button until that is redone.
+- US-only people-search forms with no scan hit are "Unlikely to have you" (`relevance.py`):
+  Optional, with "Do it anyway".
+- Reports on a real profile (`tools/needs_report.py`, `tools/needs_dry_run.py`) blank the
+  person's details with `stealth.core.redact.safe`, which refuses to write a leak. To read a
+  real reply as it is, use the coordinator's `--sensitive` route.
+- The mobile app is plan-only: ask before building.
 
 ## Where things stand
 
@@ -140,8 +199,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   signing key each for updates and the broker list (both above); v0.4.0 is the redesign of
   the desktop app (navy and blue, a progress dashboard, Requests, Data brokers, Exposure and
   Reports; UI and read-only queries only, PR #34); v0.4.1 puts back a change of recovery code
-  that stops half-way (PR #43). v0.3.4, v0.3.5 and v0.4.0 are published, and v0.4.1 once its
-  draft is; v0.3.1 to v0.3.3 are still drafts; older drafts were deleted, their git tags kept.
+  that stops half-way (PR #43). v0.3.4, v0.3.5, v0.4.0 and v0.4.1 are published; v0.3.1 to
+  v0.3.3 are still drafts; older drafts were deleted, their git tags kept. v0.5.0 is a release
+  candidate only (branch `release-candidate`: several emails and Your details, Needs you as a
+  to-do list, web forms shown first, stricter reply reading, no email sent twice, an
+  all-or-nothing delete of a person, the polish pass): not tagged, for the maintainer to decide.
   Each release's notes are written in `packaging/release-notes.md` before tagging.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the

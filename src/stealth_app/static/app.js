@@ -1,6 +1,72 @@
 // The dashboard's only behaviour script. Every page works without it: it adds copy-to-clipboard,
 // sheets (<dialog>), toasts, and the appearance controls.
 
+// The icon sheet, by the same version as this script, so the window's kept copy is used.
+const ICONS = "/static/icons.svg" + new URL(document.currentScript.src).search;
+
+// "Go back and try again" on an error page: back to the form, with what was typed still there.
+document.querySelectorAll("[data-back]").forEach((button) => {
+  if (history.length < 2) return;
+  button.hidden = false;
+  button.addEventListener("click", () => history.back());
+});
+
+// One press is one action. A second press of the same button while the first is still on its
+// way (a double-click, an impatient Enter) is dropped, so nothing is done or sent twice and no
+// "that didn't work" page turns up for something that did. `data-done` says what to confirm on
+// the page that follows.
+document.addEventListener("submit", (event) => {
+  const form = event.target;
+  if (form.method !== "post" || form.matches(".theme-switch, .theme-choice")) return;
+  if (form.dataset.sent) return void event.preventDefault();
+  queueMicrotask(() => {
+    if (event.defaultPrevented) return;
+    form.dataset.sent = "1";
+    form.setAttribute("aria-busy", "true");
+    // A download leaves this page where it is, so its button must work again; and nothing
+    // stays shut for good if the answer never comes.
+    setTimeout(
+      () => {
+        delete form.dataset.sent;
+        form.removeAttribute("aria-busy");
+      },
+      "download" in form.dataset ? 1500 : 20000,
+    );
+    try {
+      // Where the person was, in case the answer is "that didn't work" and they come back.
+      const place = [...document.forms].indexOf(form);
+      sessionStorage.setItem("stealth-place", `${location.pathname} ${place}`);
+      const done = event.submitter?.dataset.done || form.dataset.done;
+      if (done) sessionStorage.setItem("stealth-done", done);
+    } catch {
+      // no storage: the page that follows still shows the change
+    }
+  });
+});
+addEventListener("pageshow", (event) => {
+  // Back to a page kept in memory: its forms may be used again.
+  document.querySelectorAll("form[data-sent]").forEach((form) => {
+    delete form.dataset.sent;
+    form.removeAttribute("aria-busy");
+  });
+  // Back from "that didn't work": the keyboard is where it was, in the form to put right.
+  let place = "";
+  try {
+    place = sessionStorage.getItem("stealth-place") || "";
+    if (!document.querySelector("main [role='alert'] .empty")) sessionStorage.removeItem("stealth-place");
+  } catch {
+    // no storage
+  }
+  const back = event.persisted || performance.getEntriesByType("navigation")[0]?.type === "back_forward";
+  const [path, index] = place.split(" ");
+  if (!back || path !== location.pathname || document.activeElement !== document.body) return;
+  const form = document.forms[Number(index)];
+  const field =
+    form?.querySelector("input:not([type=hidden], [type=radio], [type=checkbox]), textarea, select") ||
+    form?.querySelector("input:not([type=hidden]), button");
+  if (field && field.offsetParent !== null) field.focus({ preventScroll: true });
+});
+
 // Copy an error report. Without this, the details are still in a selectable text box.
 document.querySelectorAll("[data-copy]").forEach((button) => {
   button.addEventListener("click", async () => {
@@ -27,13 +93,20 @@ document.querySelectorAll("[data-print]").forEach((button) => {
 document.querySelectorAll("[data-open]").forEach((button) => {
   button.addEventListener("click", () => {
     const dialog = document.getElementById(button.dataset.open);
-    if (dialog && dialog.showModal) dialog.showModal();
+    if (!dialog || !dialog.showModal || dialog.open) return;
+    dialog.showModal();
+    dialog.dataset.opened = String(performance.now());
   });
+});
+document.querySelectorAll("dialog [data-close]").forEach((button) => {
+  button.addEventListener("click", () => button.closest("dialog").close());
 });
 document.querySelectorAll("dialog.sheet").forEach((dialog) => {
   // A click on the dimmed area outside the sheet closes it, as on macOS and iOS.
   dialog.addEventListener("click", (event) => {
-    if (event.target === dialog) dialog.close();
+    // (Not the second half of a double-click on the button that opened it.)
+    if (event.target !== dialog || performance.now() - Number(dialog.dataset.opened) < 500) return;
+    dialog.close();
   });
 });
 
@@ -51,9 +124,9 @@ function toast(text, tone = "good") {
   const item = document.createElement("div");
   item.className = "toast";
   item.innerHTML =
-    `<span class="glyph tone-${tone}"><svg class="icon" aria-hidden="true"><use href="/static/icons.svg#${icons[tone] || "info"}"></use></svg></span>` +
+    `<span class="glyph tone-${tone}"><svg class="icon" aria-hidden="true"><use href="${ICONS}#${icons[tone] || "info"}"></use></svg></span>` +
     `<p></p><button class="button plain small icon-only" type="button" aria-label="Dismiss">` +
-    `<svg class="icon s" aria-hidden="true"><use href="/static/icons.svg#x"></use></svg></button>`;
+    `<svg class="icon s" aria-hidden="true"><use href="${ICONS}#x"></use></svg></button>`;
   item.querySelector("p").textContent = text;
   const dismiss = () => {
     item.classList.add("leaving");
@@ -63,15 +136,30 @@ function toast(text, tone = "good") {
   stack.append(item);
   setTimeout(dismiss, 6000);
 }
+(() => {
+  let done = null;
+  try {
+    done = sessionStorage.getItem("stealth-done");
+    sessionStorage.removeItem("stealth-done");
+  } catch {
+    // no storage
+  }
+  // Not on an error page: there, the action didn't happen.
+  if (done && !document.querySelector("main [role='alert'] .empty")) toast(done);
+})();
 document.querySelectorAll("[data-toast]").forEach((button) => {
   button.addEventListener("click", () => toast(button.dataset.toast, button.dataset.tone));
 });
 
 // Appearance. The server keeps the choice and writes it into every page; this only saves the
-// trip: it tells the server, then changes the colours in place.
+// trip: it tells the server, then changes the colours in place. The whole window changes as one
+// picture (a view transition) with every other transition paused, so nothing lags behind.
 (() => {
-  const apply = (theme, csrf) => {
-    const root = document.documentElement;
+  const root = document.documentElement;
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  let running = null; // the change on screen now, if any
+  let sending = null; // the save on its way: a newer choice cancels it, so the last one wins
+  const show = (theme) => {
     if (theme === "system") delete root.dataset.theme;
     else root.dataset.theme = theme;
     document.querySelectorAll(".theme-switch button").forEach((button) => {
@@ -80,12 +168,76 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
     document.querySelectorAll('.theme-choice input[name="theme"]').forEach((input) => {
       input.checked = input.value === theme;
     });
+  };
+  // The choice not yet known to be saved. It outlives the page: if you move on before the save
+  // lands (or it fails), the next page shows it at once (first.js) and saves it again.
+  const PENDING = "stealth-theme";
+  const pending = (value) => {
+    try {
+      if (value === undefined) return sessionStorage.getItem(PENDING);
+      if (value === null) sessionStorage.removeItem(PENDING);
+      else sessionStorage.setItem(PENDING, value);
+    } catch {
+      // no storage: the save below still goes
+    }
+    return null;
+  };
+  const save = (theme, csrf) => {
+    pending(theme);
+    sending?.abort();
+    const mine = (sending = new AbortController());
     fetch("/settings/theme", {
       method: "POST",
       headers: { "X-Requested-With": "stealth" },
       body: new URLSearchParams({ csrf, theme }),
-    });
+      keepalive: true, // finish even if the page is left meanwhile
+      signal: mine.signal,
+    })
+      .then((response) => {
+        if (response.ok && sending === mine && pending() === theme) pending(null);
+      })
+      .catch(() => {});
   };
+  let chosen = null; // the newest choice: whatever runs late shows this, never an older one
+  let last = -Infinity; // when the last choice was made
+  const apply = (theme, csrf) => {
+    save(theme, csrf);
+    chosen = theme;
+    // Trying the choices one after another: each shows at once, with no fade. A fade shows its
+    // choice only when the browser gets round to it, which on a slow computer is a while.
+    const again = performance.now() - last < 1000;
+    last = performance.now();
+    if (running) {
+      // A second click while the first is still fading: finish that one at once and show this
+      // one straight away. A browser may run the first one's change after this line; it shows
+      // the newest choice too, so the order they run in can't matter.
+      running.skipTransition();
+      show(theme);
+      return;
+    }
+    root.classList.add("theme-changing");
+    const done = (mine) => {
+      if (running === mine) {
+        running = null;
+        root.classList.remove("theme-changing");
+      }
+    };
+    if (!document.startViewTransition || still.matches || again) {
+      show(theme);
+      const mine = (running = { skipTransition() {} });
+      requestAnimationFrame(() => requestAnimationFrame(() => done(mine)));
+      return;
+    }
+    const mine = (running = document.startViewTransition(() => show(chosen)));
+    mine.ready.catch(() => {}); // skipped by a faster click: expected, not an error
+    mine.finished.then(() => done(mine), () => done(mine));
+  };
+  const left = pending();
+  const token = document.querySelector('.theme-switch input[name="csrf"]')?.value;
+  if (left && token) {
+    show(left);
+    save(left, token);
+  }
   document.querySelectorAll(".theme-switch").forEach((form) => {
     form.addEventListener("submit", (event) => {
       if (!event.submitter?.value) return;
@@ -100,30 +252,173 @@ document.querySelectorAll("[data-toast]").forEach((button) => {
   });
 })();
 
-// Numbers count up to their value as the page arrives: the ring's figure and the stat cards.
-// The final number is already in the page, so without this (or with reduced motion) it just shows.
-(() => {
-  if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-  if (document.body.classList.contains("refreshing")) return;
-  const ease = (t) => 1 - Math.pow(1 - t, 4);
-  document.querySelectorAll(".ring-number, .stat-number, .strip-number").forEach((el, i) => {
-    const match = el.textContent.trim().match(/^(\d+)(.*)$/);
-    if (!match) return;
-    const target = Number(match[1]);
-    const suffix = match[2];
-    if (target === 0) return;
-    const duration = el.classList.contains("ring-number") ? 1100 : 700;
-    const delay = el.classList.contains("ring-number") ? 150 : 120 + i * 50;
-    el.textContent = `0${suffix}`;
+// Numbers count to their value only when that says something: from nought as Stealth opens, and
+// from the old figure when one has changed since this page was last seen. Otherwise they're just
+// there. The final number is always in the page already.
+const count = (() => {
+  const still = matchMedia("(prefers-reduced-motion: reduce)");
+  const ease = (t) => 1 - Math.pow(1 - t, 3);
+  const key = (i) => `stealth-n:${location.pathname}:${i}`;
+  const read = (i) => {
+    try {
+      const was = sessionStorage.getItem(key(i));
+      return was === null ? null : Number(was);
+    } catch {
+      return null;
+    }
+  };
+  const write = (i, value) => {
+    try {
+      sessionStorage.setItem(key(i), String(value));
+    } catch {
+      // no storage: the numbers simply never count
+    }
+  };
+  const run = (el, from, target, suffix) => {
+    const token = (el.counting = {});
     let start;
     const step = (now) => {
-      start ??= now + delay;
-      const t = Math.min(Math.max((now - start) / duration, 0), 1);
-      el.textContent = `${Math.round(ease(t) * target)}${suffix}`;
+      if (el.counting !== token) return; // a newer figure took over
+      start ??= now;
+      const t = Math.min((now - start) / 400, 1);
+      el.firstChild.nodeValue = `${Math.round(from + ease(t) * (target - from))}${suffix}`;
       if (t < 1) requestAnimationFrame(step);
+      else delete el.counting;
     };
     requestAnimationFrame(step);
-  });
+  };
+  return (arriving) => {
+    document.querySelectorAll(".ring-number, .stat-number, .strip-number").forEach((el, i) => {
+      const text = el.firstChild;
+      if (!text || text.nodeType !== Node.TEXT_NODE) return;
+      const match = text.nodeValue.trim().match(/^(\d+)(\D.*)?$/);
+      if (!match) return;
+      const target = Number(match[1]);
+      const suffix = match[2] || "";
+      const was = read(i);
+      write(i, target);
+      const from = arriving ? 0 : was;
+      if (from === null || from === target || still.matches) return;
+      text.nodeValue = `${from}${suffix}`;
+      run(el, from, target, suffix);
+    });
+  };
+})();
+count(document.documentElement.classList.contains("arriving"));
+document.documentElement.classList.add("counted");
+
+// Pages that follow work in progress (a running check, a job, waiting for Google). Every few
+// seconds the page is fetched again and only what differs is changed, in place: where you've
+// scrolled to, what has focus and which sections are open all stay as they are.
+(() => {
+  const every = Number(document.querySelector('meta[name="stealth-live"]')?.content);
+  if (!every) return;
+  const KEEP = new Set(["open"]); // the reader's own doing, not the server's
+  // A row is the company it leads to: one that goes must not hand its place (and the reader's
+  // focus) to the next.
+  const lead = (node) =>
+    node.getAttribute("href") ||
+    (node.matches("li") && node.querySelector("a[href]")?.getAttribute("href")) ||
+    "";
+  const kind = (node) =>
+    node.nodeType === Node.ELEMENT_NODE
+      ? // "fresh" is this script's own mark on a new row: the server's copy never has it.
+        `${node.nodeName} ${node.id} ${[...node.classList].filter((c) => c !== "fresh").join(" ")} ${node.getAttribute("aria-labelledby") || ""} ${lead(node)}`
+      : `${node.nodeType}`;
+  const same = (a, b) => kind(a) === kind(b);
+  const attributes = (old, fresh) => {
+    for (const { name } of [...old.attributes]) {
+      if (!fresh.hasAttribute(name) && !KEEP.has(name)) old.removeAttribute(name);
+    }
+    for (const { name, value } of [...fresh.attributes]) {
+      if (KEEP.has(name) && old.localName === "details") continue;
+      if (name === "value" && old === document.activeElement) continue;
+      if (name === "class" && old.classList.contains("fresh")) continue;
+      if (old.getAttribute(name) !== value) old.setAttribute(name, value);
+    }
+  };
+  const morph = (old, fresh) => {
+    if (old.isEqualNode(fresh)) return;
+    if (old.nodeType !== Node.ELEMENT_NODE) {
+      if (old.nodeValue !== fresh.nodeValue) old.nodeValue = fresh.nodeValue;
+      return;
+    }
+    attributes(old, fresh);
+    // Pair each new child with the next old one of the same kind, so a block that has gone
+    // (or come) doesn't make every block after it look new: those keep their state.
+    const before = [...old.childNodes];
+    let at = 0;
+    for (const next of fresh.childNodes) {
+      // Only an element is looked for further on. The blank text between blocks is all alike:
+      // looking ahead for it would pair with the blank after the next block, and so throw that
+      // block away and build it again (shut, unfocused and faded in as if new).
+      let found = at;
+      if (next.nodeType !== Node.ELEMENT_NODE) {
+        if (!before[at] || before[at].nodeType !== next.nodeType) found = before.length;
+      } else {
+        while (found < before.length && !same(before[found], next)) found++;
+      }
+      if (found < before.length) {
+        for (; at < found; at++) before[at].remove();
+        morph(before[at++], next);
+        continue;
+      }
+      const added = document.importNode(next, true);
+      if (added.nodeType === Node.ELEMENT_NODE && old.matches(".timeline, .rows, .tasks")) {
+        added.classList.add("fresh");
+      }
+      old.insertBefore(added, before[at] ?? null);
+    }
+    for (; at < before.length; at++) before[at].remove();
+  };
+  let stopped = false;
+  const tick = async () => {
+    if (stopped) return;
+    if (document.hidden) return void setTimeout(tick, every * 1000);
+    let response;
+    try {
+      response = await fetch(location.href, {
+        headers: { "X-Requested-With": "stealth" },
+        signal: AbortSignal.timeout(15000), // an answer that never comes mustn't end the updates
+      });
+    } catch {
+      return void setTimeout(tick, every * 1000); // Stealth is busy or restarting: ask again
+    }
+    const there = new URL(response.url);
+    if (response.redirected && there.pathname !== location.pathname) {
+      location.replace(response.url); // the work is over and the page has moved on
+      return;
+    }
+    if (!response.ok) return void setTimeout(tick, every * 1000);
+    let text;
+    try {
+      text = await response.text();
+    } catch {
+      return void setTimeout(tick, every * 1000); // cut off part-way: ask again
+    }
+    const fresh = new DOMParser().parseFromString(text, "text/html");
+    // Hold on to what the reader is looking at: the first block on screen stays where it is,
+    // whatever came or went above it.
+    // (Several candidates, in case the first is one of the blocks that goes; hidden ones have
+    // no place on screen and can't be held on to.)
+    const seen = [...document.querySelectorAll("main > *, main > * > *, main li, main tr")]
+      .filter((el) => el.offsetParent !== null && el.getBoundingClientRect().top >= 0)
+      .slice(0, 12)
+      .map((el) => [el, el.getBoundingClientRect().top]);
+    for (const part of ["main", ".sidebar .nav"]) {
+      const old = document.querySelector(part);
+      const next = fresh.querySelector(part);
+      if (old && next) morph(old, next);
+    }
+    const [held, was] = seen.find(([el]) => el.isConnected && el.offsetParent !== null) || [];
+    if (held && scrollY > 0) scrollBy(0, held.getBoundingClientRect().top - was);
+    document.title = fresh.title;
+    document.body.className = fresh.body.className;
+    count(false);
+    if (fresh.querySelector('meta[name="stealth-live"]')) setTimeout(tick, every * 1000);
+    else stopped = true; // finished: the page now says so, and stays put
+  };
+  setTimeout(tick, every * 1000);
 })();
 
 // "Stealth X is available. Install now?" The check runs as Stealth starts, so the first page can
