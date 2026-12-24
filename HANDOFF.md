@@ -1,12 +1,85 @@
 # Handoff
 
-**Goal now:** release 0.5.0 from the release candidate (#44). On 23 December, late, the
-maintainer said to merge #44 and publish 0.5.0 without waiting for Codex, once the steps in
-the section below have passed, and to stop and say so if any fails. That yes covers #44 and
-0.5.0 only: nothing else may be merged, tagged, released or sent without the maintainer.
-This file is the handoff of record.
+**Goal now:** 0.5.0 is released (24 December 2026). **Start no new work** until Codex is
+back on 27 December or the maintainer sends feedback. Then: Codex reviews everything that
+went out in 0.5.0, with the second safety review of the held-back features; fixes and the
+held-back features go in 0.5.1, as a draft pull request. **Nothing may be merged, tagged,
+released or sent** without the maintainer saying so. This file is the handoff of record.
 
-## Releasing 0.5.0: 23 December 2026, night (newest; read this first)
+## 0.5.0 is live: 24 December 2026 (newest; read this first)
+
+**What happened.** #44 was merged into `main` (merge commit e246cdb, the tree of fe18e0d),
+tagged `v0.5.0`, built by GitHub and published on 24 December 2026 at 02:14 UTC, on the
+maintainer's instruction of that night. #37 to #42 are closed as included; #43 was 0.4.1.
+
+**What was checked before publishing.**
+
+- Windows and Linux green on the pull request, on `main` and on the tag.
+- The update from 0.4.1 with the real installers (the `upgrade` job) passed on all four
+  runs with the same result each time. First day, mail servers on the test machine only:
+  - Three months of history: 0.4.1 sent 5 emails, 0.5.0 sent 4. Both sent one formal
+    complaint that was due and one new request after a "deleted" reply. Only 0.4.1 sent a
+    second formal complaint to a company late again after its first (0.5.0 made it "Ready
+    for the ICO") and new requests to two companies whose replies only stopped marketing
+    (0.5.0 leaves those replies for the person). Only 0.5.0 sent a first request to two
+    web-form companies whose own websites show a privacy address ("email first"; the
+    release notes say to expect it). The other three web-form companies stayed by hand.
+  - One month of history: both sent the same 28 first formal complaints, due that day;
+    0.5.0 also sent the same two "email first" requests.
+  - The reply with a HubSpot link was not opened or looked up and is under Needs you as
+    "Read the reply". No form was touched. No button under Needs you leaves the app.
+  - The report and every email: the `upgrade-check` artifact of run 51483044553 (kept 30
+    days).
+- The release's files, with 0.4.1's own code and update key: the signature on `SHA256SUMS`
+  is accepted, the Windows installer (60,753,402 bytes, sha256
+  `4dba7c7a388dc97ec44b95622265f6f43d6bae05855e72590e0acaf48f2e4eff`) and the Linux archive
+  match it, a changed list and a changed installer are refused, and `gh attestation verify`
+  passes. The published installer is byte for byte the one the update check installed.
+- After publishing: 0.4.1's `updates.check` says "Stealth 0.5.0 is available" and its
+  `app_update.download` fetches and accepts the public installer; the website says 0.5.0;
+  `releases/latest` is v0.5.0.
+
+**Decisions made without the maintainer (asked to, 24 December):**
+
+1. `tests/test_backup.py::test_a_backup_is_encrypted_and_restores_everything` failed once
+   and then passed 25 times (20 alone, 5 with its file): left for 0.5.1 (queue 27).
+2. One Windows browser test of web forms failed in one of GitHub's two runs of the same
+   commit and passed in the other; the job was run again and passed. Treated as a flake in
+   the held-back feature's test (queue 28), not as a reason to hold the release.
+3. A Mac test failed on `main` (queue 29). Mac stays optional, as agreed.
+4. The "Open the link" button was switched off for everyone after failing two reviews,
+   rather than patched a third time (queue 24).
+5. A disguised link on a company's page, an older fault found by the last review, was fixed
+   in 0.5.0 rather than left for 0.5.1.
+6. The loop's merged branches and worktrees were removed (list below). Branches not fully
+   in `main` were left alone.
+7. This update is a draft pull request (`handoff-0.5.0`), not a push to `main`.
+
+**Tidied.** Remote and local branches removed, all fully inside `main`:
+`release-candidate`, `multiple-emails`, `needs-you`, `polish`, `loop/reply-reading`,
+`loop/no-duplicate-complaint`, `loop/status-consistency`, `loop/installer-test`,
+`loop/recover-guard`. Their worktrees under `%USERPROFILE%\Desktop\Stealth-wt` are gone
+too. Left alone: `loop/recovery-rotate` (0.4.1, merged as #43) and the older branches.
+
+**Next steps, in this order.**
+
+1. **Nothing until 27 December 2026 or the maintainer's feedback.**
+2. On 27 December, once `py -3 "%USERPROFILE%\.ai-team\ai_team.py" status` shows Codex as
+   eligible (its limit resets at 00:38 UTC), without waiting for the maintainer:
+   a. From a fresh worktree of `main`, with `AI_TEAM_WORKER=1` set, have Codex review
+      everything that went out in 0.5.0: `git diff v0.4.1 v0.5.0` (a complete brief:
+      read-only, made-up data only, no real profile, no sending, findings with file and
+      line).
+   b. Have Codex do the second safety review of `src/stealth/inbox/verify.py`,
+      `src/stealth/forms/` and the link button (`stealth_app/tasks.py`, queue 24).
+   c. Check every finding against the code. Fix what is real, with a failing test first and
+      a review of each fix, on a branch for 0.5.1. Switch a held-back feature on only if
+      both reviews pass it. In `.github/workflows/ci.yml`, move the `upgrade` job on to
+      `FROM_VERSION: "0.5.0"` with `FROM_SHA256` as above, so 0.5.1 is tested against 0.5.0.
+   d. Open a draft pull request for 0.5.1 and tell the maintainer. **Do not merge or
+      release until the maintainer says yes.**
+
+## Releasing 0.5.0: 23 December 2026, night (how it was done)
 
 **The maintainer's instruction, in order.** (1) Keep two things off for everyone until Codex
 and the second safety review have passed them: submitting web forms, and following
@@ -73,7 +146,7 @@ and was switched off, as above. Last review of the hold-back: the four locks hol
 for the disguised link on a company's page, now fixed; the review of that fix: ready.
 
 **For 0.5.1 (after Codex's review and the second safety review):** switch the four flags on
-only if the reviews pass them; queue items 20 to 27 below.
+only if the reviews pass them; queue items 20 to 31 below.
 
 ## Where things stood: 23 December 2026, late (before the release decision)
 
@@ -251,16 +324,31 @@ half-removed install found on the desktop came from several copies of Stealth ru
     site (`verify._SHARED` lists web hosts, not mail providers). No company on the built-in
     list is affected. Same in 0.4.1.
 27. `tests/test_backup.py::test_a_backup_is_encrypted_and_restores_everything` failed once in
-    a whole-suite run on the desktop (24 December) and passed three times alone. It asserts
+    a whole-suite run on the desktop (24 December) and passed 28 times after. It asserts
     that `PK` is nowhere in bytes 60 to 200 of the backup, which are part of the header and
     its random values, so it can fail by chance. Not touched by this work. Make the check
     exact (look at the encrypted part only) without weakening what it proves.
+28. `tests/test_forms_flow.py::test_robot_check_after_sending_is_not_a_receipt` failed once on
+    GitHub's Windows machine (run 51469557132, first attempt) with "The form has changed or
+    the window has closed", and passed in the other run of the same commit, on the re-run and
+    15 times on the desktop. With queue 18, the form tests that drive a real browser are not
+    steady under load. Find out why before web forms are switched on.
+29. `tests/test_polish.py::test_a_red_button_stays_red_under_the_pointer` fails on macOS
+    (run 51482953652): the Mac browser gives the colour as `0.497068 0.161255 0.0739857`,
+    which the test can't read. A test fault; Mac is optional.
+30. Seen in the update check, not looked into: a reply that arrives for a company already at
+    "Ready for the ICO" is counted as a new reply to read, but Needs you still shows only
+    "... didn't put it right. You can now complain to the ICO." Check that the person is
+    shown the reply before they complain.
+31. The daily check's summary calls "email first" requests "approved letters sent", though
+    nobody approved them one by one. Wording only.
 
 ### For the maintainer
 
-- **Try the new 0.5.0 installer** from the release candidate's GitHub run, on the desktop with
-  the demo. Double-click it; don't run it as administrator; if it says access is denied, wait
-  a minute and try again.
+- **0.5.0 is out.** Try it on the desktop with the demo: the installed 0.4.1 offers it, or
+  download it from the releases page. Double-click it; don't run it as administrator; if
+  it says access is denied, wait a minute and try again. The laptop will be offered it too.
+- **This file's update** is the draft pull request from `handoff-0.5.0`: merge it when read.
 - **A letter template changed, for you to look at.** The draft for the regulator
   (`templates/uk/regulator.j2` and `templates/_shared/regulator_body.j2`) leaves out "The
   response was due by ..." when the case has no deadline, and then says "The organisation
@@ -271,6 +359,8 @@ half-removed install found on the desktop came from several copies of Stealth ru
 
 ### Dropped; don't retry without the maintainer
 
+- The "Open the link" button limited to links marked as held: failed review twice. Not
+  to be switched on without the tie in queue 24 and a safety review.
 - Ticking no answer when Stealth is unsure; whole-guard mutation runs.
 - "A refused send doesn't use up the day's room" (#39): failed review twice.
 - Narrow excuses for everyday footers in reply reading (a reason to get in touch first, "before
