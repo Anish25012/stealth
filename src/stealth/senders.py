@@ -11,6 +11,7 @@ from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError, StealthError
+from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
 from stealth.inbox import classifier
 from stealth.inbox.responses import latest_reading
@@ -199,8 +200,12 @@ def message_for(profile: Profile, case: Case, account: MailAccount) -> EmailMess
 
 
 def send_queued(
-    profile: Profile, open_transport: Callable[[MailAccount], Transport], sleep: engine.Sleep
+    profile: Profile,
+    open_transport: Callable[[MailAccount], Transport],
+    sleep: engine.Sleep,
+    watch: Watch | None = None,
 ) -> tuple[list[str], list[str], int]:
+    watch = watch or Watch(sleep)
     conn = profile.conn
     sent: list[str] = []
     failed: list[str] = []
@@ -216,10 +221,15 @@ def send_queued(
             and engine.sent_today(profile, law) < profile.settings().daily_send_limit
         )
 
-    for case_id, address in conn.execute(pending).fetchall():
-        if attempted and engine.sent_today(profile, law) < profile.settings().daily_send_limit:
-            sleep(profile.settings().send_delay_seconds)
-            attempted = False
+    listed = conn.execute(pending).fetchall()
+    for number, (case_id, address) in enumerate(listed):
+        settings = profile.settings()
+        delay = settings.send_delay_seconds
+        watch.progress(number, len(listed), delay + SEND_SECONDS)
+        wait = attempted and engine.sent_today(profile, law) < settings.daily_send_limit
+        if not watch.step(delay if wait else None):
+            break
+        attempted = attempted and not wait
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             if not ready(get_case(conn, case_id), address):

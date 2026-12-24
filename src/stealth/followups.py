@@ -39,6 +39,7 @@ from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
+from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
 from stealth.inbox import classifier, responses
 from stealth.inbox.responses import Reading
@@ -266,9 +267,13 @@ def _last_chance(item: FollowUp) -> date:
 
 
 def send_due(
-    profile: Profile, transport: Transport, sleep: Callable[[float], None]
+    profile: Profile,
+    transport: Transport,
+    sleep: Callable[[float], None],
+    watch: Watch | None = None,
 ) -> tuple[list[str], list[str]]:
     """Send what's due. Returns (companies followed up, companies where sending failed)."""
+    watch = watch or Watch(sleep)
     sent: list[str] = []
     failed: list[str] = []
     settings = profile.settings()
@@ -281,9 +286,23 @@ def send_due(
     # copy in the person's own mailbox, a dropped line can mean the email went, and a server
     # that is down fails them all alike: so a check never tries more than the day has room for.
     room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
-    for number, item in enumerate(sorted(due(profile), key=_last_chance)[:room]):
-        if number:
-            sleep(delay)
+    planned = sorted(due(profile), key=_last_chance)[:room]
+    attempted = False
+    for number, listed in enumerate(planned):
+        watch.progress(number, len(planned), delay + SEND_SECONDS)
+        if not watch.step(delay if attempted else None):
+            break
+        attempted = False
+        # The person may have dealt with it meanwhile: only what is due now, as it stands now.
+        item = next(
+            (f for f in due(profile) if (f.case.id, f.kind) == (listed.case.id, listed.kind)), None
+        )
+        if item is None:
+            continue
+        used = sent_today(profile, jurisdiction_of(profile)) + len(failed)
+        if used >= profile.settings().daily_send_limit:
+            break
+        attempted = True
         round_ = item.case.round
         try:
             if item.kind == "chase":

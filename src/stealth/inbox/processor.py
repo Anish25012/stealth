@@ -28,6 +28,7 @@ from stealth import autopilot, followups
 from stealth.cases.engine import OUTCOMES, apply_outcome, jurisdiction_of, mark_sent, save_message
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases, get_case, transition
 from stealth.core import clock
+from stealth.core.watch import Watch
 from stealth.db import events
 from stealth.inbox import classifier, verify
 from stealth.inbox.classifier import Classification
@@ -186,15 +187,19 @@ def process_inbox(
     follow_links: bool = False,
     get: verify.Get | None = None,
     own: str | None = None,
+    watch: Watch | None = None,
 ) -> InboxReport:
     """Match new mail to cases. Safe to run repeatedly: each message is handled once.
 
     `follow_links` (Autopilot): open "click to confirm" links that pass `verify`'s rules.
     """
+    watch = watch or Watch()
     today = clock.local_date(jurisdiction_of(profile).tz)
     matcher = Matcher(profile, brokers)
     report = InboxReport()
     for item in mailbox.fetch_since(_earliest_date(profile, today)):
+        if not watch.step():
+            break  # not marked as seen, so the next check reads the rest
         handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get, own=own)
     return report
 

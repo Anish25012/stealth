@@ -15,6 +15,7 @@ from datetime import date, datetime, timedelta
 from email.message import EmailMessage
 from pathlib import Path
 
+from stealth import autopilot
 from stealth.cases import deadlines
 from stealth.cases.state import (
     TRANSITIONS,
@@ -23,12 +24,14 @@ from stealth.cases.state import (
     all_cases,
     create_case,
     find_case,
+    get_case,
     transition,
 )
 from stealth.core import clock
 from stealth.core.errors import MailSendError, ProfileError
 from stealth.core.jurisdictions import Jurisdiction, for_country
 from stealth.core.paths import ensure_private_dir
+from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.custom import store as custom
 from stealth.db import events
 from stealth.mail.base import Transport, compose
@@ -332,6 +335,8 @@ def send_requests(
     sleep: Sleep,
     only: str | None = None,
     hold_for_approval: bool = False,
+    watch: Watch | None = None,
+    on_sent: Callable[[Case], None] | None = None,
 ) -> SendReport:
     """Live send to new brokers and anything queued, within today's limit.
 
@@ -341,9 +346,18 @@ def send_requests(
     With `hold_for_approval` (the desktop app), new letters become drafts and only letters the
     person has approved are sent. Without it (the command line, whose `--live --yes` is itself
     the approval), any waiting drafts are approved and sent too.
+
+    `watch` may pause the run between letters and let the person change things, so everything
+    is read again for each letter: one they have skipped, or that no longer fits today's limit,
+    doesn't go. `on_sent` is told of each letter as it goes, so what is on record is right
+    however the run ends.
     """
-    person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
-    settings = profile.settings()
+    watch = watch or Watch(sleep)
+    account, jurisdiction, settings = (
+        _account(profile),
+        jurisdiction_of(profile),
+        profile.settings(),
+    )
     report = SendReport()
 
     report.forms = open_cases(profile, brokers, hold=hold_for_approval)
@@ -358,11 +372,29 @@ def send_requests(
     ]
     remaining = settings.daily_send_limit - sent_today(profile, jurisdiction)
     report.held_back = max(0, len(queue) - max(0, remaining))
-    today = clock.local_date(jurisdiction.tz)
 
-    for index, case in enumerate(queue[: max(0, remaining)]):
-        if index:
-            sleep(settings.send_delay_seconds)
+    todays = queue[: max(0, remaining)]
+    attempted = False
+    for number, listed in enumerate(todays):
+        delay = settings.send_delay_seconds
+        watch.progress(number, len(todays), delay + SEND_SECONDS)
+        if not watch.step(delay if attempted else None):
+            break
+        attempted = False
+        case = get_case(profile.conn, listed.id)
+        settings, jurisdiction = profile.settings(), jurisdiction_of(profile)
+        if case.status is not Status.QUEUED:
+            continue  # skipped, or sent another way, since the list was made
+        person, today = profile.person(), clock.local_date(jurisdiction.tz)
+        may = autopilot.sends_letters(settings, today) and not watch.autopilot_off()
+        if hold_for_approval and not may and autopilot.queued_it(profile, case):
+            continue  # Autopilot's idea, not the person's, and it is off (or put off) now
+        if _account(profile) != account:
+            break  # the connection in hand belongs to the mailbox they used before
+        if sent_today(profile, jurisdiction) + len(report.failed) >= settings.daily_send_limit:
+            report.held_back += len(todays) - number
+            break
+        attempted = True
         assert case.contact
         message = request_message(
             person,
@@ -383,8 +415,10 @@ def send_requests(
             events.append(profile.conn, "send_failed", case_id=case.id, reason=exc.message)
             report.failed.append(case.broker_name)
             continue
-        mark_sent(profile, case, jurisdiction, actor="stealth")
+        case = mark_sent(profile, case, jurisdiction, actor="stealth")
         report.sent.append(case.broker_name)
+        if on_sent is not None:
+            on_sent(case)
     return report
 
 
