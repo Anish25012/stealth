@@ -55,15 +55,76 @@ virtual environment is `stealth-in-app-updates\.venv` (run with `PYTHONPATH=src`
 
 Limits: made-up data only, no real sending, no paid credits, never the real profile.
 
-**Done so far.** Local `main` brought up to 0.5.0. Reviewers and the survey started.
+**Done so far.** Local `main` brought up to 0.5.0. Baseline suite green on the laptop.
+Backup test made exact (queue 27, c4e919a). `ci.yml` upgrade job now starts from 0.5.0
+(f941394; checksum read from the published `SHA256SUMS`).
 
-**Next steps, in order.** (1) Act on the two reviews; (2) build Part 2 on `busy-051`;
-(3) merge both into `release-0.5.1`, fresh review of each; (4) queue 27 and quick items;
-(5) version 0.5.1, release notes, `ci.yml` upgrade job on to 0.5.0; (6) push, draft pull
-request, wait for Windows, Linux and the `upgrade` job; read the `upgrade-check` artifact;
+**The second safety review (two fresh reviewers, 24 December): none of the four features
+was ready, and some link faults are live in 0.5.0.** Their proofs are tests that fail on
+54e9523; I reran the link ones and they hold. The probe files are in
+`stealth-051-rev-attacker\tests\test_attack_*.py` and
+`stealth-051-rev-safety\tests\test_safety_probe*.py` (copies in `probes\` of the two fix
+worktrees, not committed).
+
+- Links, serious: thread or reference alone counted as a proven sender (anyone who saw a
+  letter could forge it); "will be processed" and pages still showing a button read as
+  confirmed; account and newsletter confirmation emails were followed; the button press
+  ignored what the page and form said (cancel, subscribe, pay were all pressed); a forged
+  email (SPF and DMARC failing) put a clickable link on the company page
+  (`views.py` `suggestion.link`, `case.html`), live in 0.5.0.
+- Links, moderate or minor: a forged Authentication-Results believed where the provider
+  adds none; a quadratic regex (`verify.TAGS`) freezes the program on a big page;
+  customers' pages on shared hosts; a relay's own second hop refused; a crash mid-visit
+  hides the reply; a reminder's link visited twice.
+- Forms, serious: typing can send the form before the person says yes, and again each
+  day; sent twice if the person also presses the page's button; changes after the picture
+  not noticed; pre-chosen marketing or "access" options posted; any page with "gdpr" in it
+  taken for the removal form; details can reach other hosts (redirected background post,
+  worker socket, all of google.com behind a robot check, a form in a frame); "sent"
+  reported as not sent (5 s wait, `document.body` null: this is queue 28's flaky test);
+  wrong receipts counted towards the three approvals.
+- Forms, moderate: private addresses reachable; a box named `action` stops every daily
+  check; a looping page hangs the worker; auto forms ignore Autopilot's limits and the
+  daily limit; address parts in the wrong boxes; the scan's listing page opened instead of
+  the form.
+
+**Decisions taken from the review.**
+
+- Any link is opened only when the mail provider's own Authentication-Results vouches for
+  the company's domain (Gmail: `mx.google.com`; other providers only where the id is
+  known) AND the email is tied to the request (thread or reference, or a web form done or
+  tried in the last 14 days, which is what lets 192.com work).
+- A link from an email is clickable on the company page only for a vouched, tied email.
+- The form window goes out only through a local proxy Stealth owns ("the gate"): company
+  hosts on checked public addresses; closed from the first typed character until Send;
+  then one POST whose body must match what was approved.
+- **"Fill them in and send" (automatic forms) stays off in 0.5.1** whatever the re-review
+  says: it needs hand-checked form addresses first, as nobody is there to notice a wrong
+  form.
+- Forms shown first, relays and pressing are switched on only if a fresh review of the
+  fixes passes. Otherwise that part stays off and the rest is released.
+
+**In progress (background workers on the laptop; Claude, as Codex is out until 27 Dec).**
+
+| Worktree | Branch | For |
+|----------|--------|-----|
+| `stealth-051-links` | `links-051` | The link fixes above |
+| `stealth-051-forms` | `forms-051` | The form fixes above (the gate first) |
+| `stealth-051-busy` | `busy-051` | Part 2: no "Stealth is busy" page |
+| `stealth-052-speed` | `speed-052` | Speed groundwork: `tools/big_profile.py`, `tools/page_timer.py`, findings, plan (no `src/` changes yet) |
+| `stealth-051-survey` | detached | `tools/forms_survey.py`: opens real form pages only |
+
+**Next steps, in order.** (1) Read each worker's diff, run its tests and the linters;
+(2) merge links, busy and forms into `release-0.5.1`, resolving `processor.py`,
+`tasks.py`, `flow.py` overlaps by hand; (3) two fresh reviewers again on the merged
+result (one as attacker); fix and repeat once; (4) flip only the switches that passed:
+`verify.RELAYS_ALLOWED`, `verify.PRESS_ALLOWED`, `flow.AVAILABLE`; rewrite
+`tests/test_held_back.py`, the Settings text and CLAUDE.md's held-back section to match;
+(5) version 0.5.1 (`pyproject.toml`, `src/stealth/__init__.py`, `site/index.html`),
+`packaging/release-notes.md`; (6) whole suite, ruff, format, mypy; push the branch, draft
+pull request, wait for Windows, Linux and `upgrade`; read the `upgrade-check` artifact;
 (7) merge, tag `v0.5.1`, check the draft release's installer, checksums and signature,
-publish; (8) speed work as above.
-
+publish; (8) speed work for 0.5.2 from `speed-052`.
 
 ## 0.5.0 is live: 24 December 2026
 
