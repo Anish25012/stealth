@@ -270,7 +270,7 @@ class Company:
         return self.story.kind == "added"
 
 
-def companies(count: int) -> list[Company]:
+def companies(count: int, stories: tuple[Story, ...] = STORIES) -> list[Company]:
     """`count` made-up companies, the same ones every time."""
     if not 1 <= count <= MOST:
         raise SystemExit(f"Choose between 1 and {MOST} companies.")
@@ -278,7 +278,7 @@ def companies(count: int) -> list[Company]:
     random.Random(SEED).shuffle(names)
     made = []
     for index in range(count):
-        story, name = STORIES[index % len(STORIES)], names[index]
+        story, name = stories[index % len(stories)], names[index]
         id_ = name.lower().replace(" ", "-")
         domain = f"{id_}.test"
         form = story.kind in ("form", "us-form")
@@ -754,12 +754,14 @@ def build(
     today: date | None = None,
     replace: bool = False,
     secrets: SecretStore | None = None,
+    stories: tuple[Story, ...] = STORIES,
 ) -> Built:
-    """Make the profile in `home`. Tests can pass their own `secrets` and a small number."""
+    """Make the profile in `home`. Tests can pass their own `secrets`, a small number and the
+    few stories they want."""
     began = time.perf_counter()
     today = today or datetime.now(UTC).date()
     home = prepare(home, replace=replace)
-    made = companies(companies_wanted)
+    made = companies(companies_wanted, stories)
     held = held_companies(companies_wanted)
     note: dict[str, Any] = {
         "made_by": MADE_BY,

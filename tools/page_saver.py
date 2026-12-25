@@ -45,7 +45,7 @@ from stealth_app.server import COOKIE
 from tools import page_timer
 
 TOKEN = re.compile(rb'(name="csrf" value=")[^"]*')
-HIDDEN_CASES = 40  # messages opened one by one, of the hundreds there are
+MESSAGES = 40  # opened one by one, of the hundreds there are
 
 
 # The same profile, shown in other ways ---------------------------------------------------------
@@ -67,7 +67,7 @@ def _elsewhere(profile: Profile) -> None:
     profile.save_person(dataclasses.replace(profile.person(), country="DE"))
 
 
-def _untidy(profile: Profile) -> None:
+def untidy(profile: Profile) -> None:
     """What the made-up days never leave: things seconds apart, on both sides of a minute, at the
     same moment, out of order, with no reading, and two companies with one name."""
     conn = profile.conn
@@ -90,9 +90,7 @@ def _untidy(profile: Profile) -> None:
                 events.append(conn, "reply_received", case_id=case.id, reading="removed")
             _reply(conn, case.id, late + timedelta(seconds=n % 60), f"late-{n}", False)
     for one, other in zip(cases[::6], cases[1::6], strict=False):
-        conn.execute(
-            "UPDATE cases SET broker_name = ? WHERE id = ?", (one.broker_name, other.id)
-        )
+        conn.execute("UPDATE cases SET broker_name = ? WHERE id = ?", (one.broker_name, other.id))
     conn.execute("UPDATE sender_request SET state = 'skipped' WHERE case_id % 2 = 0")
     # One of their addresses now has a mailbox of its own, which letters can be sent from.
     person = profile.person()
@@ -138,7 +136,7 @@ VARIANTS: dict[str, tuple[Callable[[Profile], None], list[tuple[Any, str, Any]]]
     "asks-first": (_asks_first, []),
     "held-back-on": (_forms_on, [(flow, "AVAILABLE", True), (tasks, "LINK_BUTTON", True)]),
     "elsewhere": (_elsewhere, []),
-    "untidy": (_untidy, []),
+    "untidy": (untidy, []),
 }
 
 
@@ -152,7 +150,8 @@ def paths(app: page_timer.Running, count: int) -> list[str]:
             f"/cases/{row['broker_id']}/messages/{row['id']}"
             for row in conn.execute(
                 "SELECT m.id, c.broker_id FROM message m JOIN cases c ON c.id = m.case_id "
-                f"ORDER BY m.id LIMIT {HIDDEN_CASES}"  # noqa: S608 - a number above
+                "ORDER BY m.id LIMIT ?",
+                (MESSAGES,),
             )
         ]
         found += [f"/scan/{row['id']}" for row in conn.execute("SELECT id FROM scan_result")]
