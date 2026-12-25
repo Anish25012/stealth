@@ -280,7 +280,7 @@ class PhoneGuard(BaseHTTPMiddleware):
 
 def _page(view: PhoneView, template: str, status: int = 200, **context: Any) -> HTMLResponse:
     html = TEMPLATES.get_template(template).render(version=__version__, view=view, **context)
-    return HTMLResponse(html, status_code=status)
+    return HTMLResponse(html.encode("utf-8", "replace"), status_code=status)  # as `render` does
 
 
 def create_phone_app(view: PhoneView, state: State) -> FastAPI:

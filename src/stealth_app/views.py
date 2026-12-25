@@ -27,6 +27,7 @@ from stealth import __version__, autopilot, score, unsure
 from stealth.cases import deliveries, waiting
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import clock
+from stealth.core.charsets import decoded
 from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
@@ -727,11 +728,10 @@ def _words(message: EmailMessage) -> str:
     part = message.get_body(preferencelist=("plain", "html"))
     if part is None:
         return ""
-    try:
-        content = part.get_content()
-    except (LookupError, ValueError):  # letters in a set nobody has heard of
-        payload = part.get_payload(decode=True)
-        content = payload.decode(errors="replace") if isinstance(payload, bytes) else ""
+    payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        return ""
+    content = decoded(payload, part.get_content_charset())
     if len(content) > classifier.MAX_HTML:
         content = content[: classifier.MAX_HTML] + "\n(Only the start is shown.)"
     return html_to_text(content) if part.get_content_type() == "text/html" else content

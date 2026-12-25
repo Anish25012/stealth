@@ -216,7 +216,9 @@ def render(
         jurisdiction=jurisdiction,
         **context,
     )
-    return HTMLResponse(views.regulator_wording(page, jurisdiction), status_code=status_code)
+    # Half a letter, in something an email or a website said, mustn't cost the person the page.
+    shown = views.regulator_wording(page, jurisdiction).encode("utf-8", "replace")
+    return HTMLResponse(shown, status_code=status_code)
 
 
 # The sidebar's pages, for before there's a profile: say why they're empty instead of bouncing

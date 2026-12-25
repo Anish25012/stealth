@@ -24,6 +24,7 @@ from urllib.robotparser import RobotFileParser
 
 from stealth import __version__
 from stealth.core import tls
+from stealth.core.charsets import decoded
 from stealth.core.errors import StealthError
 from stealth.core.watch import Stopped
 from stealth.core.within import within
@@ -179,11 +180,7 @@ def _ask(conn: _Pinned, target: str) -> _Reply:
         if response.status >= 400 or (response.status in REDIRECTS and location):
             return _Reply(response.status, location, "")  # the body isn't wanted: don't wait
         body = response.read(MAX_BYTES)
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            text = body.decode(charset, errors="replace")
-        except LookupError:
-            text = body.decode("utf-8", errors="replace")
+        text = decoded(body, response.headers.get_content_charset())
         return _Reply(response.status, location, text)
     finally:
         conn.close()
