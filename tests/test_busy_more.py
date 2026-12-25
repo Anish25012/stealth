@@ -54,7 +54,7 @@ from stealth.custom.blocklist import FixedBlocklist
 from stealth.db import connection, events
 from stealth.devmail.servers import LocalImap, LocalSmtp, bounce_of
 from stealth.forms import flow
-from stealth.inbox import responses
+from stealth.inbox import processor, responses
 from stealth.inbox.processor import process_inbox
 from stealth.mail import gmail_api, google_oauth, smtp_imap
 from stealth.profiles.models import PROVIDERS, MailAccount, provider_account
@@ -1630,6 +1630,32 @@ def test_an_old_copy_of_a_case_changes_nothing(profile):
         assert put_back(profile.conn, replace(stale, status=Status.SENT, round=99)) == now
     assert find_case(profile.conn, "acme") == now
     assert len(events.for_case(profile.conn, old.id)) == before
+
+
+def test_a_reply_that_arrives_as_the_person_answers_is_kept_and_their_answer_stands(four, store):
+    """The person records an answer between the check's look at the case and its change."""
+    four.reply("acme", "Thank you for your email.")
+    real, done = processor._record, []
+
+    def answered_first(profile, case, *args, **kwargs):
+        if not done:
+            done.append(1)
+            return moved(profile, case, *args, **kwargs)
+        return real(profile, case, *args, **kwargs)
+
+    def moved(profile, case, *_args, **_kwargs):
+        # Nothing else can write in the middle of a step: this is as if it had just before.
+        profile.conn.execute("ROLLBACK")
+        engine.confirm(profile, "acme", "removed")
+        profile.conn.execute("BEGIN IMMEDIATE")
+        raise MovedOnError(case)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(processor, "_record", answered_first)
+        process_inbox(four.profile, four.mailbox, four.brokers)
+    assert done and four.case().status in (Status.REMOVED, Status.REPLIED)
+    kept = "SELECT COUNT(*) FROM message WHERE direction = 'in'"
+    assert four.profile.conn.execute(kept).fetchone()[0] == 1
 
 
 def test_an_answer_from_an_old_page_is_a_calm_page(world, monkeypatch):  # noqa: F811

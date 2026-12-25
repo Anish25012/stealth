@@ -203,7 +203,7 @@ function waitingNote(button, calledOff) {
   return note;
 }
 function sayCalledOff(note) {
-  if (!note.isConnected || !note.getClientRects().length) {
+  if (!note.isConnected || note.closest("dialog:not([open])") || !note.getClientRects().length) {
     note.remove(); // it was in a sheet that has closed
     return toast(CALLED_OFF, "waiting");
   }

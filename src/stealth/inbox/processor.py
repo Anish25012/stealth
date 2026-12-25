@@ -43,6 +43,7 @@ from stealth.cases.engine import (
 from stealth.cases.state import (
     TRANSITIONS,
     Case,
+    MovedOnError,
     Status,
     all_cases,
     get_case,
@@ -267,7 +268,12 @@ def process_inbox(
     for item in mailbox.fetch_since(_earliest_date(profile, today)):
         if not watch.step():
             return report  # not marked as seen, so the next check reads the rest
-        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get, own=own)
+        for _ in range(2):  # again if its case was dealt with that very moment: as it is now
+            with suppress(MovedOnError):
+                handle(
+                    profile, matcher, item.raw, report, follow_links=follow_links, get=get, own=own
+                )
+                break
     account = profile.mail_account()
     if follow_links and account and own in (None, account.address):
         authserv = providers.authserv_ids(account)

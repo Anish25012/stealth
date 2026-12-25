@@ -1335,6 +1335,7 @@ def test_an_answer_that_comes_after_the_form_has_gone_sends_nothing(live, gone):
             }""",
             gone,
         )
+    says(live, CALLED_OFF)  # not just silence
     one_look(live)
     one_look(live)
     assert live.posts == [] and live.world.id in live.world.store.list_ids()
