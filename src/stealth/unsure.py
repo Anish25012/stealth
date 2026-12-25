@@ -199,7 +199,7 @@ def _read_again(profile: Profile, case: Case, since: datetime) -> None:
     for row in rows:
         now = get_case(profile.conn, case.id)
         if row["kind"] == "bounce":
-            if now.status in processor.CAN_BOUNCE:
+            if now.status in (Status.SENT, Status.COMPLAINT_SENT):
                 transition(profile.conn, now, Status.BOUNCED, reason="email bounced")
             continue
         try:
