@@ -171,6 +171,19 @@ app-like page changes on `nav-052` (worktree `stealth-052-nav`), and a fresh rev
 the query reduction in `stealth-052-rev-speed` (probes `tests/test_speed_probe_*.py`).
 Neither is merged. Timings in the real window are still to be taken on a quiet machine.
 
+**Fresh review of the "busy" work (25 December, at ccfec36): NOT YET.** I reran the
+proofs (`stealth-051-rev-busy\tests\test_busy_probe_*.py`; copies in
+`stealth-051-busy\probes3\`): 20 fail. Serious: closing a sheet doesn't call off a
+waiting action (a person is deleted after Cancel; `static/app.js` `ourTurn`/`waitForTurn`);
+"Skip them" pressed after "Approve and send" is dropped and the letters go;
+`emails.send_queued`/`senders.send_queued` hold a transaction across delivery, so a stuck
+check still locks the person out (500s); a letter stuck in delivery can be sent twice
+(`engine.send_requests` sends, then marks); "Autopilot is off" is lost if Stealth is
+closed before the setting is saved. Moderate: switching Autopilot back on can freeze the
+window; skipping several letters stops at the first already gone; two waiting forms, one
+lost; queued letters still read "Approved" after Off. A fresh worker is fixing all of
+them on `busy-051` (from 7ac6167); it needs a second review before it counts.
+
 **Small queue items.** 31 done (c1d9005: the daily summary calls only letters the person
 approved "approved"). 25 is in round two of the link fixes. 30 (a reply that arrives for
 a case already at "Ready for the ICO" isn't shown under Needs you) is NOT quick: it needs
