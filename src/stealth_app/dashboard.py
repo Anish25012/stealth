@@ -392,7 +392,7 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     """Save Autopilot on or off. Off works at once, always: whatever is being sent for them
     stops before its next email, whether or not the setting can be saved this instant, and it
     stays off if Stealth is closed the next moment. That goes for emails the person approved
-    too: they stay approved, and go at the next check. Returns what there is to say about it,
+    too: they stay approved, and go from the next check. Returns what there is to say about it,
     for `stopped_note`: something is stopping, or an email had already left."""
     ws = state.workspace
     profile_id = ws.store.active_id()
@@ -408,9 +408,10 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     sending = ws.lock.sending_for(profile_id)
     ws.switched_off.press(profile_id)
 
-    durable, was_on = _hold_off(state)
+    durable, was_on, last = _hold_off(state)
     if was_on:
         ws.switched_off.stop_work(profile_id)
+        ws.lock.stopping(profile_id)
 
     def save_this_one() -> None:  # the person on show may have changed by the time it runs
         with ws.store.open(profile_id) as profile:
@@ -433,9 +434,12 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     # only then asks whether it still may (`engine._go`), so one that isn't noted by now doesn't go.
     with ws.store.open(profile_id) as profile:
         going = unsure.on_its_way(profile) if was_on else []
+        if was_on:  # and any that the mail server has said yes to since: they had left too
+            going += engine.written_to_since(profile, last)
     _stand_down(ws, profile_id)
     if going:
-        return urlencode([("autopilot", "going"), *(("to", case.broker_id) for case in going)])
+        to = dict.fromkeys(case.broker_id for case in going)
+        return urlencode([("autopilot", "going"), *(("to", each) for each in to)])
     return "autopilot=stopped" if was_on and sending else ""
 
 
@@ -452,7 +456,8 @@ def stopped_note(profile: Profile, request: Request) -> str:
     if len(names) == 1:
         going = f"Autopilot is off. One email to {names[0]} was already on its way."
     else:
-        going = f"Autopilot is off. Emails to {_names(names)} were already on their way."
+        them = f"{_names(names[:-1])} and {names[-1]}"
+        going = f"Autopilot is off. Emails to {them} were already on their way."
     return f"{going} {waiting}".strip()
 
 
@@ -471,20 +476,21 @@ def approved_and_waiting(profile: Profile) -> str:
     if not n:
         return ""
     them = "email you approved yourself is" if n == 1 else "emails you approved yourself are"
-    return f"{n} {them} still waiting, to go at the next check."
+    return f"{n} {them} still waiting, to go from the next check, within your daily limit."
 
 
-def _hold_off(state: State) -> tuple[bool, bool]:
-    """Autopilot is off on the disk from now on (False if the disk wouldn't take even that), and
-    whether it was on until then."""
+def _hold_off(state: State) -> tuple[bool, bool, int]:
+    """Autopilot is off on the disk from now on (False if the disk wouldn't take even that),
+    whether it was on until then, and the last email on file before any of it."""
     with the_profile(state) as profile:
+        last = engine.last_message(profile)
         was_on = autopilot.is_on(profile.settings())
         try:
             profile.hold_autopilot_off()
         except OSError:
             log.exception("couldn't note that Autopilot is off")
-            return False, was_on
-    return True, was_on
+            return False, was_on, last
+    return True, was_on, last
 
 
 def _stand_down(ws: Workspace, profile_id: str) -> None:
@@ -584,7 +590,9 @@ def saying_who_was_written_to(profile: Profile, job: Job) -> Iterator[None]:
     except Exception:
         try:
             if gone := engine.written_to_since(profile, last):
-                job.lines.append(f"Before it stopped, emails went to: {_names(gone)}.")
+                job.lines.append(
+                    f"Before it stopped, emails went to: {_names([c.broker_name for c in gone])}."
+                )
             if doubt := [c.broker_name for c in unsure.everywhere(profile) if c.id not in already]:
                 job.lines.append(MAY_HAVE_GONE_TO.format(_names(doubt)))
         except sqlcipher3.Error:

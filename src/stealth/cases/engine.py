@@ -367,14 +367,14 @@ def file_copy(profile: Profile, case: Case, kind: str, raw: bytes, at: datetime)
         )
 
 
-def written_to_since(profile: Profile, last_message: int) -> list[str]:
+def written_to_since(profile: Profile, last_message: int) -> list[Case]:
     """The companies an email has gone to since the message with this id was filed."""
     rows = profile.conn.execute(
-        "SELECT c.broker_name FROM message m JOIN cases c ON c.id = m.case_id "
-        "WHERE m.id > ? AND m.direction = 'out' ORDER BY m.id",
+        "SELECT case_id FROM message WHERE id > ? AND direction = 'out' AND case_id IS NOT NULL "
+        "ORDER BY id",
         (last_message,),
-    )
-    return list(dict.fromkeys(name for (name,) in rows))
+    ).fetchall()
+    return [get_case(profile.conn, id_) for id_ in dict.fromkeys(id_ for (id_,) in rows)]
 
 
 def last_message(profile: Profile) -> int:
