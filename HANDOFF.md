@@ -101,8 +101,25 @@ worktrees, not committed).
 - **"Fill them in and send" (automatic forms) stays off in 0.5.1** whatever the re-review
   says: it needs hand-checked form addresses first, as nobody is there to notice a wrong
   form.
-- Forms shown first, relays and pressing are switched on only if a fresh review of the
-  fixes passes. Otherwise that part stays off and the rest is released.
+- Relays and pressing are switched on only if a fresh review of the fixes passes.
+  Otherwise that part stays off and the rest is released.
+- **Web forms stay off in 0.5.1 altogether** (decided 25 December, after the survey below).
+  The safety fixes carry on in `forms-051` for a later release.
+
+**The survey of real form pages (25 December; opened only, nothing typed or sent).** 451 of
+the 585 listed companies with a form address were opened (all 184 core, 267 of 401
+extended; 134 extended not reached). **The form reader could complete none of them.**
+Of the core 184: 75 opened and were read, 50 were blocked by the site (403 or a robot
+wall; the survey browser was headless, so this may be overstated), 29 have a form address
+that isn't on the company's approved domains (15 are `suppression.peopleconnect.us`), 13
+are gone (404), 4 redirect off the site, 13 failed. Of the 75 read, 30 have no form on the
+page and 21 only a search box: **most listed addresses are privacy policies or home pages,
+not forms.** So the list needs hand-checked form addresses before the feature is of any
+use, and the reader has faults of its own (ordinary analytics trip "left the approved
+site"; a robot check's frame can never load; false robot checks from the Roboto font;
+`novalidate` forms, pages with a search box as well, and "Delete my information" not
+recognised). Tool: `stealth-051-survey\tools\forms_survey.py` (not committed; it cannot
+type or send by construction). Results: `stealth-051-survey\survey-results\results.jsonl`.
 
 **In progress (background workers on the laptop; Claude, as Codex is out until 27 Dec).**
 
