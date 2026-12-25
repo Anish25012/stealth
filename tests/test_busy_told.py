@@ -12,6 +12,7 @@ import time
 import webbrowser
 from dataclasses import replace
 from datetime import timedelta
+from email.message import EmailMessage
 
 import pytest
 
@@ -22,13 +23,15 @@ from stealth.cases import deliveries, engine
 from stealth.cases.state import Status, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import MailSendError, MayHaveGoneError
-from stealth.core.watch import READING, Watch
+from stealth.core.watch import READING, SENDING, Watch
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.inbox import responses
+from stealth.inbox.processor import Matcher
 from stealth.mail import google_oauth
 from stealth.profiles.models import PROVIDERS, provider_account
-from stealth_app import views
+from stealth.profiles.store import Profile
+from stealth_app import dashboard, views
 from stealth_app.turn import STUCK_AFTER, WANT_AT_MOST, Turn
 from tests.helpers import email_broker, registry
 from tests.test_busy import (
@@ -238,7 +241,10 @@ def test_off_stops_letters_the_person_is_sending(world):  # noqa: F811
     world.ws.go.set()
     job = job_of(world, sending)
     assert NOTHING_ELSE in page and len(world.sent_to()) == 1
-    assert any("still waiting, to go at the next check" in line for line in job.lines)
+    assert any(
+        "still waiting, to go from the next check, within your daily limit" in line
+        for line in job.lines
+    )
 
 
 def test_off_says_that_a_hung_email_is_on_its_way(world, monkeypatch):  # noqa: F811
@@ -895,3 +901,370 @@ def test_the_note_is_put_back_when_the_page_changes_under_it(live):  # noqa: F81
         live.locator(".waiting-turn button").click()
     one_look(live)
     assert live.posts == []
+
+
+# 7. What the fourth look found --------------------------------------------------------------------
+
+
+def arrives_while_off_is_saved(world, monkeypatch, mail, n=1):  # noqa: F811
+    """The mail server says yes to the email it has as Off is being saved: by the time the page
+    looks for emails on their way, that one is on record as sent."""
+    really = Profile.save_settings
+
+    def save(profile, **changes):
+        if changes.get("autopilot") is False and not mail.wake.is_set():
+            before = profile.conn.execute("SELECT COUNT(*) FROM message").fetchone()[0]
+            mail.wake.set()
+            until = time.monotonic() + 20
+            while profile.conn.execute("SELECT COUNT(*) FROM message").fetchone()[0] < before + n:
+                assert time.monotonic() < until
+                time.sleep(0.02)
+        really(profile, **changes)
+
+    monkeypatch.setattr(Profile, "save_settings", save)
+
+
+@pytest.mark.parametrize("kind", ["letter", "extra address"])
+def test_off_names_an_email_that_arrives_as_off_is_saved(world, monkeypatch, kind):  # noqa: F811
+    if kind == "extra address":
+        tell_acme_about_another_address(world)
+    letters = HungOnce()
+    hang(world, monkeypatch, letters)
+    world.save(autopilot=True)
+    world.check()
+    assert letters.inside.wait(30)
+    arrives_while_off_is_saved(world, monkeypatch, letters)
+    page = off_page(world)
+    world.finish()
+    assert "One email to acme Ltd was already on its way." in page and NOTHING_ELSE not in page
+    assert letters.to == ["privacy@acme.example"]
+
+
+def test_off_names_every_email_that_arrives_as_off_is_saved(world, monkeypatch):  # noqa: F811
+    """Two had left: one the app's, and one the command line's."""
+    letters = HungOnce()
+    hang(world, monkeypatch, letters)
+    world.save(autopilot=True)
+    world.check()
+    assert letters.inside.wait(30)
+    really = Profile.hold_autopilot_off
+
+    def hold(profile):  # the first step of Off
+        with world.store.open(world.id) as other:
+            brokers = world.ws.brokers()
+            engine.send_requests(other, brokers, Letters(), sleep=NOTHING, only="bolt")
+        really(profile)
+
+    monkeypatch.setattr(Profile, "hold_autopilot_off", hold)
+    page = off_page(world)
+    letters.wake.set()
+    world.finish()
+    assert "Emails to acme Ltd and bolt Ltd were already on their way." in page
+
+
+@pytest.mark.parametrize("what", ["a letter", "a complaint"])
+def test_a_question_that_goes_keeps_its_place_in_the_day(four, what):  # noqa: F811
+    profile = four.profile
+    profile.save_settings(autopilot=False)
+    go_to(START + timedelta(days=50))
+    if what == "a letter":
+        profile.conn.execute("UPDATE cases SET status = 'queued' WHERE broker_id = 'acme'")
+        with pytest.raises(PowerCut):
+            engine.send_requests(profile, four.brokers, CutOff(), sleep=NOTHING, only="acme")
+    else:
+        with pytest.raises(PowerCut):
+            engine.send_complaint(profile, four.case("acme"), CutOff())
+    clock.set_time(clock.now() + LATER)
+    assert used(profile) == 1
+    if what == "a letter":
+        transition(profile.conn, four.case("acme"), Status.SKIPPED, reason="made up")
+    else:
+        engine.confirm(profile, "acme", "removed")
+    assert unsure.every(profile) == [] and used(profile) == 1
+
+
+def test_an_email_that_went_as_its_case_moved_on_takes_one_place(four):  # noqa: F811
+    """Its question went with the case, and then the mail server said yes: that is one email."""
+    profile = four.profile
+    go_to(START + timedelta(days=50))
+
+    class Settled(Letters):
+        def send(self, message, bcc=None):
+            super().send(message, bcc)
+            engine.confirm(profile, "acme", "removed")
+
+    engine.send_complaint(profile, four.case("acme"), Settled())
+    assert used(profile) == 1
+
+
+class DropsOnce(Letters):
+    """The line drops during the first email, and is fine from then on."""
+
+    def send(self, message, bcc=None):
+        super().send(message, bcc)
+        if len(self.to) == 1:
+            raise ConnectionResetError("the line dropped")
+
+
+def test_after_an_email_in_doubt_nothing_of_any_kind_goes(four):  # noqa: F811
+    """An answer in doubt: the email about another address waits for the next check."""
+    profile = four.profile
+    profile.save_person(replace(profile.person(), emails=[*profile.person().emails, OTHER]))
+    emails.queue_pairs(profile, [(four.case("bolt").id, OTHER)], actor="you")
+    four.reply("acme", MORE_DETAILS)
+    real, four.transport = four.transport, DropsOnce()
+    report = four.cycle()
+    assert report.in_doubt and report.may_have_gone == ["acme Ltd"] and report.stopped is None
+    assert four.transport.to == ["privacy@acme.example"]
+    four.transport = real
+    assert not four.cycle().in_doubt and emails.queued(profile) == []
+
+
+def test_after_a_request_from_another_address_in_doubt_nothing_goes(
+    from_another_address,  # noqa: F811
+):
+    """One in doubt ends that run of them, and the check."""
+    profile, _case = from_another_address
+    watch, mail = Watch(NOTHING), Drops()
+    brokers = registry(email_broker(), email_broker("bolt"))
+    engine.send_requests(profile, brokers, Letters(), sleep=NOTHING, only="bolt")
+    bolt = find_case(profile.conn, "bolt")
+    cycle.process_inbox(profile, inbox(reply(bolt)), brokers)
+    senders.queue(profile, [(bolt.id, ADDRESS)], actor="you")
+    assert senders.send_queued(profile, lambda _a: mail, NOTHING, watch) == ([], [], 1)
+    assert len(mail.to) == 1 and watch.in_doubt
+
+
+def test_a_daily_check_with_an_email_in_doubt_looks_again_soon(world, monkeypatch):  # noqa: F811
+    """What was due stays due: today's check isn't done."""
+    tell_acme_about_another_address(world)
+    mail = DropsOnce()
+    monkeypatch.setattr(world.ws, "mail", lambda _p: (mail, Quiet()))
+    world.save(autopilot=True)
+    for minutes in (0, 5, 30):
+        clock.set_time(clock.now() + timedelta(minutes=minutes))
+        world.check()
+        world.finish()
+        assert len(mail.to) == (4 if minutes == 30 else 1)  # and the other three companies'
+
+
+def in_doubt_with_a_reply(w, quoting, sender="privacy@acme.example"):
+    """The first letter to acme is in doubt, and then an email comes."""
+    w.profile.conn.execute("DELETE FROM message")
+    w.profile.conn.execute(
+        "UPDATE cases SET status = 'queued', last_request_on = NULL WHERE broker_id = 'acme'"
+    )
+    with pytest.raises(MayHaveGoneError):
+        engine.send_requests(w.profile, w.brokers, Drops(), sleep=NOTHING, only="acme")
+    clock.set_time(clock.now() + LATER)
+    assert [u.kind for u in unsure.every(w.profile)] == [unsure.REQUEST]
+    message = EmailMessage()
+    message["From"], message["To"] = sender, "sam@example.org"
+    message["Subject"] = quoting
+    message["Message-ID"] = "<helpdesk-1@acme.example>"
+    message["Date"] = clock.now()
+    message.set_content("We have your request and will answer it soon.")
+    w.imap.add(message.as_bytes())
+    w.cycle()
+
+
+def test_a_reply_that_quotes_the_reference_shows_the_first_letter_went(auto):
+    in_doubt_with_a_reply(auto, f"Your request [Ref {auto.case('acme').ref}]")
+    assert unsure.every(auto.profile) == []
+    assert find_case(auto.profile.conn, "acme").last_request_on is not None
+
+
+def test_a_reply_without_it_or_from_the_person_shows_nothing(auto):
+    in_doubt_with_a_reply(auto, "Your request")
+    assert len(unsure.every(auto.profile)) == 1
+    person = auto.profile.person()
+    auto.profile.save_person(replace(person, emails=[*person.emails, OTHER]))
+    unsure_still = f"Fwd: your letter [Ref {auto.case('acme').ref}]"
+    message = EmailMessage()
+    message["From"], message["Subject"], message["Date"] = OTHER, unsure_still, clock.now()
+    auto.imap.add(message.as_bytes())
+    auto.cycle()
+    assert len(unsure.every(auto.profile)) == 1
+
+
+def test_a_late_answer_to_the_first_letter_says_nothing_of_a_complaint(four):  # noqa: F811
+    """It quotes the same reference, whether or not the complaint reached them."""
+    profile = four.profile
+    profile.save_settings(autopilot=False)
+    go_to(START + timedelta(days=50))
+    with pytest.raises(PowerCut):
+        engine.send_complaint(profile, four.case("acme"), CutOff())
+    clock.set_time(clock.now() + LATER)
+    raw = f"Subject: Yours [Ref {four.case('acme').ref}]\n\nHello".encode()
+    matcher = Matcher(profile, four.brokers)
+    unsure.shown_to_have_gone(profile, matcher, raw, "privacy@acme.example")
+    assert [u.kind for u in unsure.every(profile)] == [deliveries.COMPLAINT]
+
+
+# What is still waiting after Off, and what the top bar says
+
+
+def waiting(profile):
+    return dashboard.approved_and_waiting(profile).split(" email")[0]
+
+
+def test_an_email_in_doubt_isnt_still_waiting(profile):
+    queued(profile)
+    assert waiting(profile) == "1"
+    with pytest.raises(PowerCut):
+        engine.send_requests(profile, registry(email_broker()), CutOff(), sleep=NOTHING)
+    clock.set_time(clock.now() + LATER)
+    assert waiting(profile) == ""
+
+
+def test_a_request_from_another_address_is_still_waiting(from_another_address):  # noqa: F811
+    profile, _case = from_another_address
+    assert waiting(profile) == "1"
+
+
+@pytest.mark.parametrize("path", ["complain", "respond"])
+def test_a_button_press_that_off_stopped_isnt_still_waiting(world, monkeypatch, path):  # noqa: F811
+    """A complaint or an answer isn't kept for the next check, and its page says so."""
+    with world.store.open(world.id) as profile:
+        engine.approve(profile, ["acme"])
+        brokers = world.ws.brokers()
+        engine.send_requests(
+            profile, brokers, Letters(), sleep=NOTHING, only="acme", hold_for_approval=True
+        )
+        if path == "complain":
+            clock.set_time(clock.now() + timedelta(days=50))
+        else:
+            case = find_case(profile.conn, "acme")
+            transition(profile.conn, case, Status.ID_REQUESTED, reason="made up")
+    world.save(autopilot=True)
+    said = []
+    mail = Connects(lambda: said.append(off_page(world)))
+    monkeypatch.setattr(world.ws, "mail", lambda _p: (mail, Quiet()))
+    job = job_of(world, world.post(f"/cases/acme/{path}"))
+    assert mail.to == [] and job.state == "failed"
+    assert NOTHING_ELSE in said[0] and "still waiting" not in said[0]
+    assert "wasn't sent" in job.error and "won't go by itself" in job.hint
+
+
+def test_the_top_bar_says_stopping_once_off_is_pressed(world):  # noqa: F811
+    world.save(autopilot=True)
+    world.check_until_between_letters()
+    assert world.client.get("/status").json()["doing"] == SENDING
+    off_page(world)
+    assert world.client.get("/status").json()["doing"] == "Stopping"
+    world.finish()
+    assert world.client.get("/status").json()["doing"] is None
+
+
+# Small rules nothing noticed
+
+
+def two_from_another_address(profile, brokers):
+    engine.send_requests(profile, brokers, Letters(), sleep=NOTHING)
+    bolt = find_case(profile.conn, "bolt")
+    cycle.process_inbox(profile, inbox(reply(bolt)), brokers)
+    senders.queue(profile, [(bolt.id, ADDRESS)], actor="you")
+
+
+def test_the_last_place_can_go_while_a_request_from_another_address_connects(
+    from_another_address,  # noqa: F811
+):
+    profile, _case = from_another_address
+    brokers = registry(email_broker(), email_broker("bolt"))
+    engine.open_cases(profile, brokers, hold=False)
+    profile.save_settings(daily_send_limit=used(profile) + 1)
+    mail = Connects(lambda: engine.send_requests(profile, brokers, Letters(), sleep=NOTHING))
+    senders.send_queued(profile, lambda _a: mail, NOTHING)
+    assert mail.to == [] and used(profile) == profile.settings().daily_send_limit
+
+
+def test_a_refused_request_from_another_address_uses_a_place(from_another_address):  # noqa: F811
+    profile, _case = from_another_address
+    two_from_another_address(profile, registry(email_broker(), email_broker("bolt")))
+    profile.save_settings(daily_send_limit=used(profile) + 1)
+    mail = Refuses()
+    _sent, failed, left = senders.send_queued(profile, lambda _a: mail, NOTHING)
+    assert (len(mail.to), len(failed), left) == (1, 1, 2)
+
+
+def test_a_refused_answer_uses_a_place(four):  # noqa: F811
+    for company in COMPANIES:
+        four.reply(company, MORE_DETAILS)
+    go_to(START + timedelta(days=1))
+    cycle.process_inbox(four.profile, four.mailbox, four.brokers)
+    mail = Refuses()
+    smaller = InTheGap(lambda: four.profile.save_settings(daily_send_limit=1))
+    followups.send_due(four.profile, mail, NOTHING, smaller)
+    assert len(mail.to) == 1
+
+
+def texts(profile):
+    """The text of emails that are kept only while nobody can say whether they went."""
+    rows = profile.conn.execute(
+        "SELECT raw FROM email_followup UNION ALL SELECT raw FROM sender_request"
+    )
+    return [row[0] for row in rows if row[0] is not None]
+
+
+@pytest.mark.parametrize("settled", ["it went", "again"])
+@pytest.mark.parametrize("kind", ["extra address", "other address"])
+def test_an_emails_text_goes_with_its_question(from_another_address, kind, settled):  # noqa: F811
+    profile, case = from_another_address
+    if kind == "extra address":
+        case = transition(profile.conn, find_case(profile.conn, "acme"), Status.SENT, reason="t")
+        profile.conn.execute("DELETE FROM sender_request")
+        profile.save_person(replace(profile.person(), emails=[*profile.person().emails, OTHER]))
+        emails.queue_pairs(profile, [(case.id, OTHER)], actor="you")
+        emails.send_queued(profile, Drops(), NOTHING)
+    else:
+        senders.send_queued(profile, lambda _a: Drops(), NOTHING)
+    clock.set_time(clock.now() + LATER)
+    [email] = unsure.find(profile)
+    assert len(texts(profile)) == 1
+    if settled == "again":
+        assert unsure.send_again(profile, email)
+    else:
+        unsure.it_went(profile, email)
+    assert texts(profile) == []
+
+
+def test_ticks_and_choices_in_another_form_are_put_back(live):  # noqa: F811
+    live.goto(live.base + "/protect")
+    live.evaluate("document.querySelectorAll('details').forEach((d) => (d.open = true))")
+    every, on = live.locator("#breach-every"), live.locator("#breach-on")
+    was, other = every.input_value(), live.locator("[name=provider]:not(:checked)")
+    ticked, which = on.is_checked(), other.get_attribute("value")
+    chosen = next(
+        v for v in every.locator("option").evaluate_all("(all) => all.map((o) => o.value)")
+        if v != was
+    )  # fmt: skip
+    every.select_option(chosen)
+    on.set_checked(not ticked)
+    other.check()
+    live.evaluate("keepTyped(null)")
+    live.reload()
+    assert every.input_value() == chosen and on.is_checked() is not ticked
+    assert live.locator("[name=provider]:checked").get_attribute("value") == which
+    live.reload()
+    assert every.input_value() == was and on.is_checked() is ticked
+
+
+def test_a_code_a_sheet_and_an_im_sure_tick_are_never_kept(live):  # noqa: F811
+    live.goto(live.base + "/details")
+    kept = live.evaluate(
+        """() => {
+          const box = '<input name="NAME">';
+          const form = (inside) => `<form action="/made-up">${inside}</form>`;
+          document.querySelector("main").insertAdjacentHTML("beforeend",
+            form(box.replace("NAME", "street")) + form(box.replace("NAME", "code")) +
+            form('<input type="checkbox" name="confirm" value="yes">') +
+            `<dialog>${form(box.replace("NAME", "town"))}</dialog>`);
+          document.querySelectorAll('[action="/made-up"] input').forEach((input) => {
+            input.value = "x";
+            input.checked = true;
+          });
+          keepTyped(null);
+          return JSON.parse(sessionStorage.getItem("stealth-typed")).kept;
+        }"""
+    )
+    assert kept == [["/made-up street", "x"]]

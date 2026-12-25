@@ -1291,7 +1291,7 @@ def test_off_puts_off_a_letter_the_person_approved(world, monkeypatch):  # noqa:
     world.check()
     world.finish()
     assert NOTHING_ELSE in said[0] and world.sent_to() == []
-    assert "1 email you approved yourself is still waiting, to go at the next check." in said[0]
+    assert "1 email you approved yourself is still waiting, to go from the next check" in said[0]
     assert world.statuses()["acme"] is Status.QUEUED
     world.check()
     world.finish()
