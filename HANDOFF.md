@@ -121,6 +121,25 @@ site"; a robot check's frame can never load; false robot checks from the Roboto 
 recognised). Tool: `stealth-051-survey\tools\forms_survey.py` (not committed; it cannot
 type or send by construction). Results: `stealth-051-survey\survey-results\results.jsonl`.
 
+**Link fixes merged (cd3166b, 25 December).** `links-051` is in `release-0.5.1`: all twelve
+link faults, with tests; ruff, format and mypy pass. Checked by reading `follow`, `_visit`,
+`_check_page` and by running the link, lifecycle, tasks and held-back tests: one failure,
+`tests/test_reply_types.py::test_a_very_long_reply_is_read_quickly`, a 2-second wall-clock
+limit on code the change didn't touch, on a machine at full load (it passed in the quiet
+baseline run: run it again when quiet before believing either way). Things to know:
+only a Gmail mailbox (`mx.google.com`) has confirmation links opened now, any other
+mailbox's go to the person, and README, getting-started and the Autopilot text say so; a
+page saying "will be deleted when you press the button" is now unfinished, and is pressed
+only if every press rule holds. The three switches are still `False`. A second review of
+the merged code by two fresh reviewers is running in `stealth-051-rev2-attacker` and
+`stealth-051-rev2-safety` (probe files `tests/test_attack2_*.py`, `tests/test_safety2_*.py`).
+Not yet done from the queue: item 25 (`&amp;` in the form link).
+
+**Speed groundwork done (e43c956 on `speed-052`).** `tools/big_profile.py`,
+`tools/page_timer.py`, `tests/test_query_growth.py`; counts checked at 50 companies. The
+query reduction is being built on the same branch (read paths only, pages byte for byte
+the same). Page-change work in `app.js` waits for `busy-051` to be merged.
+
 **In progress (background workers on the laptop; Claude, as Codex is out until 27 Dec).**
 
 | Worktree | Branch | For |
