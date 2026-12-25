@@ -1,12 +1,18 @@
 """Hints for grouping forms in the app. No case is closed or skipped."""
 
+from collections.abc import Mapping
+
 from stealth.cases.state import Case, Status
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 from stealth.scan import results
 
+# What the person has said about each company's captures (`results.decided_by_company`). A caller
+# asking about many companies passes it, so that it's read once.
+Decided = Mapping[str, list[results.ScanResult]]
 
-def unlikely(profile: Profile, case: Case, broker: Broker) -> bool:
+
+def unlikely(profile: Profile, case: Case, broker: Broker, decided: Decided | None = None) -> bool:
     if (
         case.status is not Status.AWAITING_FORM
         or broker.category != "people-search"
@@ -15,12 +21,13 @@ def unlikely(profile: Profile, case: Case, broker: Broker) -> bool:
         or profile.person().country.upper() == "US"
     ):
         return False
-    last = results.status_of(profile, broker.id).last
-    return last is None or last.outcome != results.LISTED
+    decided = results.decided_by_company(profile) if decided is None else decided
+    found = decided.get(broker.id)
+    return not found or found[0].outcome != results.LISTED
 
 
-def reason(profile: Profile, case: Case, broker: Broker) -> str:
-    if not unlikely(profile, case, broker):
+def reason(profile: Profile, case: Case, broker: Broker, decided: Decided | None = None) -> str:
+    if not unlikely(profile, case, broker, decided):
         return ""
     return (
         "Nothing suggests this US-only people-search site lists you, "

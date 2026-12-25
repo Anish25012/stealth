@@ -13,7 +13,7 @@ from stealth.core import clock
 from stealth.core.errors import ProfileError, StealthError
 from stealth.db import events
 from stealth.inbox import classifier
-from stealth.inbox.responses import latest_reading
+from stealth.inbox.responses import LatestReplies, Reading, latest_reading
 from stealth.mail import providers
 from stealth.mail.base import Mailbox, Transport
 from stealth.mail.smtp_imap import ImapMailbox, SmtpTransport
@@ -92,32 +92,46 @@ class Wanted:
     missing: list[str]
 
 
-def _wanted(profile: Profile, case: Case) -> Wanted | None:
-    if not case.contact or case.status not in {Status.REPLIED, Status.SENT, Status.EXTENDED}:
-        return None
-    reading = latest_reading(profile, case)
-    if not (
+def _may_want(case: Case) -> bool:
+    return bool(case.contact) and case.status in {Status.REPLIED, Status.SENT, Status.EXTENDED}
+
+
+def _sender_only(reading: Reading | None) -> bool:
+    return bool(
         reading and reading.kind == classifier.SENDER_ONLY and reading.confident and reading.proven
-    ):
+    )
+
+
+def _wanted(profile: Profile, case: Case) -> Wanted | None:
+    if not _may_want(case) or not _sender_only(latest_reading(profile, case)):
         return None
     first = profile.conn.execute(
         "SELECT sender FROM message WHERE case_id = ? AND direction = 'out' "
         "AND kind = 'request' ORDER BY id LIMIT 1",
         (case.id,),
     ).fetchone()
-    if not first or not first["sender"]:
-        return None
-    excluded = {first["sender"].lower()}
-    excluded.update(
-        row["address"].lower()
-        for row in profile.conn.execute(
-            "SELECT address FROM sender_request WHERE case_id = ? AND state != 'queued'", (case.id,)
-        )
+    asked = profile.conn.execute(
+        "SELECT address FROM sender_request WHERE case_id = ? AND state != 'queued'", (case.id,)
     )
-    addresses = [a for a in profile.person().emails if a.lower() not in excluded]
+    return _left(
+        case,
+        first["sender"] if first else None,
+        {row["address"].lower() for row in asked},
+        profile.person().emails,
+        {a.address.lower() for a in connected(profile)},
+    )
+
+
+def _left(
+    case: Case, sender: str | None, asked: set[str], emails: list[str], available: set[str]
+) -> Wanted | None:
+    """What is still to be asked, given who sent the first letter, the addresses written from
+    since, the person's addresses and the ones with a mailbox connected."""
+    if not sender:
+        return None
+    addresses = [a for a in emails if a.lower() not in {sender.lower(), *asked}]
     if not addresses:
         return None
-    available = {a.address.lower() for a in connected(profile)}
     return Wanted(
         case,
         addresses,
@@ -126,8 +140,34 @@ def _wanted(profile: Profile, case: Case) -> Wanted | None:
     )
 
 
-def wanted(profile: Profile) -> list[Wanted]:
-    return [item for case in all_cases(profile.conn) if (item := _wanted(profile, case))]
+def wanted(
+    profile: Profile, cases: list[Case] | None = None, replies: LatestReplies | None = None
+) -> list[Wanted]:
+    """`_wanted` for every case, with the same few queries however many there are. A caller that
+    already has the cases and their latest replies can pass them."""
+    cases = all_cases(profile.conn) if cases is None else cases
+    replies = LatestReplies(profile) if replies is None else replies
+    chosen = [case for case in cases if _may_want(case) and _sender_only(replies.reading(case))]
+    if not chosen:
+        return []
+    conn = profile.conn
+    first = {
+        row["case_id"]: row["sender"]
+        for row in conn.execute(
+            "SELECT case_id, sender FROM message WHERE id IN (SELECT min(id) FROM message "
+            "WHERE direction = 'out' AND kind = 'request' GROUP BY case_id)"
+        )
+    }
+    asked: dict[int, set[str]] = {}
+    for row in conn.execute("SELECT case_id, address FROM sender_request WHERE state != 'queued'"):
+        asked.setdefault(row["case_id"], set()).add(row["address"].lower())
+    emails = profile.person().emails
+    available = {a.address.lower() for a in connected(profile)}
+    return [
+        item
+        for case in chosen
+        if (item := _left(case, first.get(case.id), asked.get(case.id, set()), emails, available))
+    ]
 
 
 Pairs = Iterable[tuple[int, str]]

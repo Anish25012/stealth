@@ -415,7 +415,11 @@ def approve(
 
 def _details(profile: Profile, broker_id: str, broker: Broker | None, tier: str) -> allowed.Details:
     """Every letter's details are chosen here, so one rule can't be skipped by another path."""
-    if custom.minimal_details(profile, broker_id):
+    return _details_given(custom.minimal_details(profile, broker_id), broker, tier)
+
+
+def _details_given(minimal: bool, broker: Broker | None, tier: str) -> allowed.Details:
+    if minimal:
         return allowed.NAME_EMAIL  # Stealth wrote to them by itself: the least it can send
     return allowed.for_broker(broker, tier)
 
@@ -430,20 +434,37 @@ def details_for(
 
 def draft_letter(profile: Profile, case: Case) -> EmailMessage:
     """The letter a case would send today, for the person to read before approving it."""
+    return draft_letters(profile, [case])[0]
+
+
+def draft_letters(profile: Profile, cases: list[Case]) -> list[EmailMessage]:
+    """The letter each case would send today. What they share is looked up once."""
+    if not cases:
+        return []
     person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
-    if not case.contact:
-        raise ProfileError(f"Stealth has no email address for {case.broker_name}.")
-    return request_message(
-        person,
-        account,
-        jurisdiction,
-        contact=case.contact,
-        tier=case.tier,
-        ref=case.ref,
-        today=clock.local_date(jurisdiction.tz),
-        details=details_for(profile, case),
-        listing=case.custom_url,
-    )
+    today = clock.local_date(jurisdiction.tz)
+    known = custom.with_custom(profile, load_registry())
+    by_itself = {company.id for company in custom.sent_automatically(profile)}
+    letters = []
+    for case in cases:
+        if not case.contact:
+            raise ProfileError(f"Stealth has no email address for {case.broker_name}.")
+        letters.append(
+            request_message(
+                person,
+                account,
+                jurisdiction,
+                contact=case.contact,
+                tier=case.tier,
+                ref=case.ref,
+                today=today,
+                details=_details_given(
+                    case.broker_id in by_itself, known.get(case.broker_id), case.tier
+                ),
+                listing=case.custom_url,
+            )
+        )
+    return letters
 
 
 # Decisions the person makes -----------------------------------------------------------------

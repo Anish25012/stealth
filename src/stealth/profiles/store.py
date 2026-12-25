@@ -14,7 +14,7 @@ import sys
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +66,8 @@ class Profile:
     folder: Path
     conn: Connection
     secrets: SecretStore
+    # Whose it was when it was opened, for whoever opened it. `person()` is how it is now.
+    person_at_opening: Person | None = field(default=None, repr=False, compare=False)
 
     @property
     def outbox(self) -> Path:
@@ -95,16 +97,18 @@ class Profile:
             dob_opt_in=bool(row["dob_opt_in"]),
         )
 
-    def keep_out_of_logs(self) -> None:
+    def keep_out_of_logs(self) -> Person | None:
         """Tell the log scrubber this person's names, addresses and date of birth, so nothing
-        that opens the profile (the app, the command line) can write them to the log."""
+        that opens the profile (the app, the command line) can write them to the log. Gives
+        back the person."""
         try:
             person = self.person()
         except ProfileError:
-            return  # no details yet: nothing to keep out
+            return None  # no details yet: nothing to keep out
         add_known_values(
             [*person.names, *person.addresses, person.display_name, person.date_of_birth or ""]
         )
+        return person
 
     def save_person(self, person: Person) -> None:
         """Replace the stored personal details."""
@@ -413,6 +417,10 @@ class ProfileStore:
         data: dict[str, Any] = json.loads(self.index_path.read_text("utf-8"))
         return data
 
+    def read_index(self) -> dict[str, Any]:
+        """The list of profiles as it is now, to look at and then give to `open`."""
+        return self._read_index()
+
     def _write_index(self, index: dict[str, Any]) -> None:
         paths.ensure_private_dir(self.home)
         temp = self.index_path.with_suffix(".tmp")
@@ -423,7 +431,10 @@ class ProfileStore:
         return list(self._read_index()["profiles"])
 
     def active_id(self) -> str:
-        index = self._read_index()
+        return self._active(self._read_index())
+
+    @staticmethod
+    def _active(index: dict[str, Any]) -> str:
         if not index["active"]:
             raise ProfileError("There's no profile yet.", hint="Run `stealth init` to create one.")
         return str(index["active"])
@@ -454,19 +465,23 @@ class ProfileStore:
         return profile_id, code
 
     @contextmanager
-    def open(self, profile_id: str | None = None) -> Iterator[Profile]:
-        """Open a profile (the active one by default), applying any pending migrations."""
-        pid = profile_id or self.active_id()
+    def open(
+        self, profile_id: str | None = None, *, index: dict[str, Any] | None = None
+    ) -> Iterator[Profile]:
+        """Open a profile (the active one by default), applying any pending migrations. A caller
+        that has just read the list of profiles can pass it as `index`."""
+        index = self._read_index() if index is None else index
+        pid = profile_id or self._active(index)
         folder = self.root / pid
-        if pid not in self.list_ids() or not folder.exists():
-            if pid in self.list_ids() and self.half_deleted(pid):
+        if pid not in index["profiles"] or not folder.exists():
+            if pid in index["profiles"] and self.half_deleted(pid):
                 raise ProfileError(HALF_DELETED, hint="Open People and delete them again.")
             raise ProfileError(f"No profile with id {pid}.")
         conn = self._unlock(pid, folder)
         try:
             migrate(conn)
             profile = Profile(id=pid, folder=folder, conn=conn, secrets=self.secrets)
-            profile.keep_out_of_logs()
+            profile.person_at_opening = profile.keep_out_of_logs()
             yield profile
         finally:
             conn.close()

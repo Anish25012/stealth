@@ -227,12 +227,16 @@ _OVER = {*_SETTLED, Status.SKIPPED, Status.BOUNCED, Status.REFUSED}
 def _told(profile: Profile, case: Case, addresses: list[str]) -> set[str] | None:
     """Which of these addresses (lower-cased) the letters already sent to this company name.
     None when a stored letter can't be read, so there's no telling."""
-    found: set[str] = set()
     rows = profile.conn.execute(
         "SELECT path FROM message WHERE case_id = ? AND direction = 'out'", (case.id,)
-    ).fetchall()
-    for row in rows:
-        path = profile.folder / row["path"]
+    )
+    return _named(profile, [row["path"] for row in rows], addresses)
+
+
+def _named(profile: Profile, letters: list[str], addresses: list[str]) -> set[str] | None:
+    found: set[str] = set()
+    for letter_path in letters:
+        path = profile.folder / letter_path
         if not path.is_file():
             return None
         letter = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
@@ -249,13 +253,14 @@ def _told(profile: Profile, case: Case, addresses: list[str]) -> set[str] | None
     return found
 
 
+def _can_tell(case: Case, states: set[Status]) -> bool:
+    return bool(
+        case.status in states and case.method != "form" and case.contact and case.last_request_on
+    )
+
+
 def _missing(profile: Profile, case: Case, states: set[Status], addresses: list[str]) -> list[str]:
-    if (
-        case.status not in states
-        or case.method == "form"
-        or not case.contact
-        or not case.last_request_on
-    ):
+    if not _can_tell(case, states):
         return []
     requests = profile.conn.execute(
         "SELECT 1 FROM message WHERE case_id = ? AND direction = 'out' AND kind = 'request'",
@@ -278,12 +283,31 @@ def _missing(profile: Profile, case: Case, states: set[Status], addresses: list[
 
 
 def _find(profile: Profile, states: set[Status]) -> list[Missing]:
-    addresses = profile.person().emails
-    return [
-        Missing(case, found)
-        for case in all_cases(profile.conn)
-        if (found := _missing(profile, case, states, addresses))
-    ]
+    """`_missing` for every case, with the same few queries however many there are."""
+    conn, addresses = profile.conn, profile.person().emails
+    cases = [case for case in all_cases(conn) if _can_tell(case, states)]
+    letters: dict[int, list[str]] = {}
+    requested: set[int] = set()
+    for row in conn.execute("SELECT case_id, kind, path FROM message WHERE direction = 'out'"):
+        letters.setdefault(row["case_id"], []).append(row["path"])
+        if row["kind"] == "request":
+            requested.add(row["case_id"])
+    excluded: dict[int, set[str]] = {}
+    for row in conn.execute(
+        "SELECT case_id, address FROM email_followup WHERE state IN ('sending', 'sent', 'skipped')"
+    ):
+        excluded.setdefault(row["case_id"], set()).add(row["address"].lower())
+    result = []
+    for case in cases:
+        if case.id not in requested:
+            continue
+        left = [a for a in addresses if a.lower() not in excluded.get(case.id, ())]
+        if not left:
+            continue  # nothing to ask about, so their letters needn't be read
+        told = _named(profile, letters[case.id], left)
+        if told is not None and (found := [a for a in left if a.lower() not in told]):
+            result.append(Missing(case, found))
+    return result
 
 
 def missing(profile: Profile) -> list[Missing]:

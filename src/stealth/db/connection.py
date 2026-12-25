@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -47,9 +48,20 @@ def available_migrations() -> list[tuple[int, str, str]]:
     return sorted(found)
 
 
+@functools.cache
+def newest_migration() -> int:
+    """The newest schema's version, from the migrations' names. They come with the app, so this
+    is looked up once."""
+    folder = resources.files("stealth.db") / "migrations"
+    names = [entry.name for entry in folder.iterdir()]
+    return max(int(name.split("_", 1)[0]) for name in names if name.endswith(".sql"))
+
+
 def migrate(conn: Connection) -> int:
     """Bring the database up to the newest schema. Returns the resulting version."""
     current: int = conn.execute("PRAGMA user_version").fetchone()[0]
+    if current >= newest_migration():
+        return current  # nearly always: this runs each time a profile is opened
     for version, _name, sql in available_migrations():
         if version <= current:
             continue

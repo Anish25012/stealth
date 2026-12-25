@@ -14,6 +14,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from email.message import EmailMessage
+from typing import Any
 
 from stealth.cases import deadlines
 from stealth.cases.engine import (
@@ -75,6 +76,33 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         "ORDER BY occurred_at DESC, id DESC LIMIT 1",
         (case.id,),
     ).fetchone()
+    return _reading(row)
+
+
+class LatestReplies:
+    """What `latest_reading` says for every case, with one query for all of them."""
+
+    def __init__(self, profile: Profile) -> None:
+        rows = profile.conn.execute(
+            "SELECT case_id, id, rfc_message_id, classification FROM ("
+            "SELECT case_id, id, rfc_message_id, classification, ROW_NUMBER() OVER "
+            "(PARTITION BY case_id ORDER BY occurred_at DESC, id DESC) AS place FROM message "
+            "WHERE case_id IS NOT NULL AND direction = 'in' AND kind = 'reply') WHERE place = 1"
+        )
+        self._rows = {row["case_id"]: row for row in rows}
+        self._read: dict[int, Reading | None] = {}
+
+    def reading(self, case: Case) -> Reading | None:
+        if case.id not in self._read:
+            self._read[case.id] = _reading(self._rows.get(case.id))
+        return self._read[case.id]
+
+    def any_from(self, case: Case) -> bool:
+        """Whether they have replied at all, read or not."""
+        return case.id in self._rows
+
+
+def _reading(row: Any) -> Reading | None:
     if row is None or not row["classification"]:
         return None
     data = json.loads(row["classification"])

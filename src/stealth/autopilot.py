@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from stealth.cases.state import Case, Status, find_case
+from stealth.cases.state import Case, Status, all_cases
 from stealth.db import events
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
@@ -112,13 +112,15 @@ def sent_automatically(profile: Profile, limit: int = 500) -> list[Done]:
         "WHERE e.type = ? ORDER BY e.id DESC LIMIT ?",
         (EVENT, limit),
     ).fetchall()
+    # Read after the events, so every company named there is among them.
+    cases = {case.broker_id: case for case in all_cases(profile.conn)}
     done = []
     for row in rows:
         payload: dict[str, Any] = json.loads(row["payload"])
         what = str(payload.get("what", ""))
         done.append(
             Done(
-                case=find_case(profile.conn, row["broker_id"]),
+                case=cases[row["broker_id"]],
                 what=what,
                 label=WHAT.get(what, what),
                 detail=str(payload.get("reason", "")),
