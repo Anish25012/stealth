@@ -416,6 +416,20 @@ letter already queued to a new address still goes while mail is unread), H (9 of
 waiting). Round six starts from `busy-051` 05ce2b8 on `links-051`. The fifth
 ordinary-use review is still running.
 
+**The update check would have failed on GitHub; fixed, and a dry run from source
+passes.** 0.5.1 reads an IMAP mailbox by UID (`UID SEARCH`, `UID FETCH`), and the update
+check's local mail servers were the released version's (`serve.py` runs with 0.5.0's
+source), which answer only the older commands: the new version's first day ended
+"Stealth couldn't reach your email provider (127.0.0.1)". Real IMAP servers all answer
+UID commands, so this was a fault in the check, not the app. Now `serve.py` loads this
+build's `src/stealth/devmail/servers.py` by its path, and that server answers both
+forms. The dry run on the laptop (made-up profiles, local servers only, no installers:
+`scratchpad\upg_dry.sh <worktree>`; 0.5.0's source from `git archive v0.5.0`) at the
+release tip: both versions sent the same 31 emails (2 for the three-month person, 29 for
+the one-month person), no company was left in a different state, the link through
+another site was left for the person as held back, "All checks passed". The real check
+with both installers still has to run on GitHub.
+
 **Fifth review of the links, ordinary use (25 December, at 64c4524): YES.** No wrong,
 doubled or mis-addressed email in the update runs (24, 77 and 231 made-up companies, a
 rebuilt profile, a second mailbox, automatic complaints without Autopilot; days 1 to

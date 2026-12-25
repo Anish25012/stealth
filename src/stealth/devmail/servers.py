@@ -145,6 +145,13 @@ class _ImapSession(socketserver.StreamRequestHandler):
                 self._search(tag, args)
             elif verb == "UID" and args.upper().startswith("FETCH "):
                 self._fetch(tag, args.partition(" ")[2])
+            # Stealth up to 0.5.0 asked by an email's place in the mailbox, not by its UID.
+            # Here the two are the same number, and the update check has both versions read
+            # from these servers (packaging/upgrade_check/serve.py).
+            elif verb == "SEARCH":
+                self._search(tag, args)
+            elif verb == "FETCH":
+                self._fetch(tag, args)
             elif verb == "LOGOUT":
                 self._line("* BYE")
                 self._line(f"{tag} OK bye")

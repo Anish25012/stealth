@@ -6,6 +6,9 @@ Run with the RELEASED version's source, before the installed app is started: it 
 made-up person's mailbox at the servers it has just started (their port numbers change every
 run), which means opening the profiles, and that must not be what updates them.
 
+The servers themselves are this build's (`src/stealth/devmail/servers.py`, loaded by its path),
+because they answer both the released version's way of reading a mailbox and the new one's.
+
 Puts the first day's new replies in each mailbox, writes `<run>/ready`, then records every
 email the servers are handed until `<run>/stop` appears. When `<run>/mark` appears it notes
 how many have come so far (`first.json`), so a second start of the app the same day can be
@@ -14,16 +17,30 @@ shown to send nothing more. Nothing is passed on: these servers keep what they a
 
 from __future__ import annotations
 
+import importlib.util
 import sys
 import time
 from dataclasses import replace
 from datetime import UTC, datetime
 from email import message_from_bytes, policy
 from pathlib import Path
+from typing import Any
 
 import common
 
-from stealth.devmail.servers import LocalImap, LocalSmtp, reply_to
+
+def _this_builds_servers() -> Any:
+    path = Path(__file__).resolve().parents[2] / "src" / "stealth" / "devmail" / "servers.py"
+    spec = importlib.util.spec_from_file_location("upgrade_check_servers", path)
+    assert spec is not None and spec.loader is not None, path
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # its dataclasses look their own module up
+    spec.loader.exec_module(module)
+    return module
+
+
+_servers = _this_builds_servers()
+LocalImap, LocalSmtp, reply_to = _servers.LocalImap, _servers.LocalSmtp, _servers.reply_to
 
 # The link goes through an email service's tracking address (HubSpot's): the kind this version
 # leaves for the person. If Stealth opened it, this check would see the case settled.
