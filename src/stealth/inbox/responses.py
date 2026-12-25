@@ -12,17 +12,19 @@ import email
 import email.policy
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from email.message import EmailMessage
 
 from stealth.cases import deadlines
 from stealth.cases.engine import (
     _account,
     _clock_restarted,
-    _deliver,
     apply_outcome,
     details_for,
     jurisdiction_of,
+    send_once,
 )
 from stealth.cases.state import TRANSITIONS, Case, Status, find_case, transition
 from stealth.core import clock
@@ -140,15 +142,45 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
     return message
 
 
+Also = Callable[[Case], None]  # something more to note in the step that records it went
+
+
+def _then(moved: Case, also: Also | None) -> Case:
+    if also is not None:
+        also(moved)
+    return moved
+
+
 def send_response(
-    profile: Profile, case: Case, transport: Transport, *, actor: str = "you"
+    profile: Profile,
+    case: Case,
+    transport: Transport,
+    *,
+    actor: str = "you",
+    also: Also | None = None,
 ) -> Case:
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never answer twice
     asked = what_they_asked(profile, case)
     if asked is None:
         raise ProfileError(f"{case.broker_name} hasn't asked for anything Stealth can answer.")
     message = response_message(profile, case, asked)
-    _deliver(profile, case, message, "response", transport, _account(profile))
+    return send_once(
+        profile,
+        case,
+        message,
+        transport,
+        kind="response",
+        what=asked,
+        actor=actor,
+        went=lambda now: _then(answered(profile, now, asked, actor=actor), also),
+    )
+
+
+def answered(
+    profile: Profile, case: Case, asked: str, *, actor: str, on: date | None = None
+) -> Case:
+    """The answer to what they asked has gone, today or `on` an earlier day: their clock
+    starts again from then."""
     if case.status is not Status.ID_REQUESTED and Status.ID_REQUESTED in TRANSITIONS[case.status]:
         case = apply_outcome(
             profile, case, "id_requested", actor=actor, reason="they asked for details"
@@ -161,22 +193,45 @@ def send_response(
         jurisdiction_of(profile),
         reason=f"{who} answered their request for {what}",
         actor=actor,
+        on=on,
     )
 
 
-def send_chase(profile: Profile, case: Case, transport: Transport, *, actor: str) -> Case:
+def send_chase(
+    profile: Profile, case: Case, transport: Transport, *, actor: str, also: Also | None = None
+) -> Case:
     """Ask a company whose reply was vague to confirm the erasure. Their deadline doesn't move."""
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never chase twice
     if case.status is not Status.REPLIED or not case.deadline_on:
         raise ProfileError(f"{case.broker_name} has no reply to chase.")
     message = response_message(profile, case, "chase")
-    _deliver(profile, case, message, "chase", transport, _account(profile))
-    return transition(
-        profile.conn,
+    return send_once(
+        profile,
         case,
-        Status.SENT,
+        message,
+        transport,
+        kind="chase",
+        what="chase",
         actor=actor,
-        reason=f"asked them to confirm the erasure, reply still due {case.deadline_on.isoformat()}",
+        went=lambda now: _then(followed_up(profile, now, "chase", actor=actor), also),
+    )
+
+
+# What the history says once each kind has gone. "phone" leaves the case where it is.
+FOLLOWED_UP = {
+    "chase": "asked them to confirm the erasure",
+    "form": "told them an email request is valid",
+    "relationship": "told them you know of no relationship, and asked them to search everything",
+}
+
+
+def followed_up(profile: Profile, case: Case, kind: str, *, actor: str) -> Case:
+    """An answer that doesn't restart their clock has gone: back to waiting for a reply."""
+    if kind == "phone" or Status.SENT not in TRANSITIONS[case.status]:
+        return case
+    due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
+    return transition(
+        profile.conn, case, Status.SENT, actor=actor, reason=f"{FOLLOWED_UP[kind]}{due}"
     )
 
 
@@ -280,7 +335,13 @@ def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
 
 
 def send_follow_up(
-    profile: Profile, case: Case, kind: str, transport: Transport, *, actor: str
+    profile: Profile,
+    case: Case,
+    kind: str,
+    transport: Transport,
+    *,
+    actor: str,
+    also: Also | None = None,
 ) -> Case:
     """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
     waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
@@ -292,26 +353,13 @@ def send_follow_up(
     if kind == "phone" and not phone_allowed(profile, case):
         raise ProfileError(f"Stealth doesn't send your phone number to {case.broker_name}.")
     message = follow_up_message(profile, case, kind)
-    _deliver(
+    return send_once(
         profile,
         case,
         message,
-        kind if kind != "phone" else "response",
         transport,
-        _account(profile),
-    )
-    if kind == "phone":
-        return case
-    assert case.deadline_on
-    what = (
-        "told them an email request is valid"
-        if kind == "form"
-        else "told them you know of no relationship, and asked them to search everything"
-    )
-    return transition(
-        profile.conn,
-        case,
-        Status.SENT,
+        kind=kind if kind != "phone" else "response",
+        what=kind,
         actor=actor,
-        reason=f"{what}, reply still due {case.deadline_on.isoformat()}",
+        went=lambda now: _then(followed_up(profile, now, kind, actor=actor), also),
     )

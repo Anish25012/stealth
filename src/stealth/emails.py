@@ -22,6 +22,7 @@ from stealth.core import clock
 from stealth.core.errors import MailSendError, ProfileError, StealthError
 from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
+from stealth.db.connection import one_step, patient
 from stealth.inbox.responses import latest_reading
 from stealth.mail.base import Transport, compose
 from stealth.profiles.store import Profile
@@ -140,45 +141,38 @@ def start_check(
         raise ProfileError("Check this email address in your profile.") from None
     now = (now or clock.now()).astimezone(UTC)
     conn = profile.conn
-    with conn:
-        conn.execute("BEGIN IMMEDIATE")
-        times = _recent(profile, address, now)
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    salt = secrets.token_hex(16)
+    letter = Letter(
+        "Your Stealth code",
+        f"{code}\n\nIt works for 30 minutes.\n"
+        "Enter it in Stealth to confirm this address is yours.\n"
+        "If you didn't ask for this, ignore this email: nothing happens.\n",
+    )
+    message = compose(letter, account.address, address)
+    with one_step(conn):
+        times = [*_recent(profile, address, now), now]
         mark_added(profile, [address])
         _clear(profile, address)
-        code = f"{secrets.randbelow(1_000_000):06d}"
-        salt = secrets.token_hex(16)
-        letter = Letter(
-            "Your Stealth code",
-            f"{code}\n\nIt works for 30 minutes.\n"
-            "Enter it in Stealth to confirm this address is yours.\n"
-            "If you didn't ask for this, ignore this email: nothing happens.\n",
-        )
-        message = compose(letter, account.address, address)
         # Counted before it goes: a send that may or may not have arrived still uses the limit.
-        times.append(now)
         conn.execute("INSERT INTO email_code_send VALUES (?, ?)", (address, now.isoformat()))
-        conn.commit()
-        conn.execute("BEGIN IMMEDIATE")
-        try:
-            transport.send(message)
-        except Exception:
-            # Commit the invalidation even on failure. Never echo a provider's message body.
-            conn.commit()
-            raise MailSendError("Stealth couldn't send your code. Please try again.") from None
-        else:
-            conn.execute(
-                "UPDATE email_check SET code_hash = ?, code_salt = ?, code_sent_at = ?, "
-                "sends_window_start = ?, sends_in_window = ? WHERE address = ?",
-                (
-                    _digest(salt, code),
-                    salt,
-                    now.isoformat(),
-                    times[0].isoformat(),
-                    len(times),
-                    address,
-                ),
-            )
-            events.append(conn, "email_code_sent", address=address)
+    try:
+        transport.send(message)
+    except Exception:
+        # Never echo a provider's message body.
+        raise MailSendError("Stealth couldn't send your code. Please try again.") from None
+    with patient(conn), one_step(conn):
+        newest = conn.execute(
+            "SELECT MAX(sent_at) FROM email_code_send WHERE address = ?", (address,)
+        ).fetchone()[0]
+        if newest != now.isoformat():
+            return  # this one took so long that a newer code was asked for: that one counts
+        conn.execute(
+            "UPDATE email_check SET code_hash = ?, code_salt = ?, code_sent_at = ?, "
+            "sends_window_start = ?, sends_in_window = ? WHERE address = ?",
+            (_digest(salt, code), salt, now.isoformat(), times[0].isoformat(), len(times), address),
+        )
+        events.append(conn, "email_code_sent", address=address)
 
 
 def confirm(profile: Profile, address: str, code: str, *, now: datetime | None = None) -> bool:
@@ -473,48 +467,43 @@ def send_queued(
     def room() -> bool:
         return engine.sent_today(profile, jurisdiction) < settings.daily_send_limit
 
-    attempted = False
     delay = settings.send_delay_seconds
     for number, item in enumerate(waiting):
         watch.progress(number, len(waiting), delay + SEND_SECONDS)
-        wait = attempted and room()
-        if not watch.step(delay if wait else None):
+        if not watch.next_email(delay, room=room()):
             break
-        attempted = attempted and not wait
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with one_step(conn):
             case, addresses = _ready(profile, item.case.id)
             if not addresses or not room():
-                continue
-            # Marked before it goes and saved at once: if Stealth stops between the send and
-            # the record of it, the follow-up is left as "may have gone" and never sent again
-            # unless the person says so.
-            _set(profile, case, addresses, "queued", "sending")
-            conn.commit()
-            # Saving let go of the database, so look again before anything leaves.
-            conn.execute("BEGIN IMMEDIATE")
-            _set(profile, case, addresses, "sending", "queued")  # nothing has gone yet
-            case, again = _ready(profile, item.case.id)
-            if sorted(again) != sorted(addresses) or not room():
                 continue
             try:
                 message = message_for(profile, case, addresses)
             except StealthError:
                 failed.append(case.broker_name)
                 continue
+            # Marked before it goes and saved at once: if Stealth stops between the send and
+            # the record of it, the follow-up is left as "may have gone" and never sent again
+            # unless the person says so.
             _set(profile, case, addresses, "queued", "sending")
-            conn.commit()
-            conn.execute("BEGIN IMMEDIATE")
-            attempted = True
-            try:
-                engine._deliver(
-                    profile, case, message, "extra_email", transport, engine._account(profile)
-                )
-            except StealthError:
-                # It may have left before the connection failed, so it stays "may have gone".
-                failed.append(case.broker_name)
-                continue
+        watch.sent()
+
+        def record(case: Case = case, addresses: list[str] = addresses) -> None:
             _set(profile, case, addresses, "sending", "sent")
             events.append(conn, "email_followup_sent", case_id=case.id, addresses=addresses)
-            sent.append(case.broker_name)
+
+        try:
+            engine._deliver(
+                profile,
+                case,
+                message,
+                "extra_email",
+                transport,
+                engine._account(profile),
+                record=record,
+            )
+        except StealthError:
+            # It may have left before the connection failed, so it stays "may have gone".
+            failed.append(case.broker_name)
+            continue
+        sent.append(case.broker_name)
     return sent, failed, len(queued(profile))

@@ -10,7 +10,7 @@ from typing import Any
 from stealth.core import clock
 from stealth.core.errors import InvalidTransitionError, ProfileError
 from stealth.db import events
-from stealth.db.connection import Connection
+from stealth.db.connection import Connection, one_step
 
 
 class Status(StrEnum):
@@ -191,8 +191,7 @@ def transition(
         raise ValueError(f"not case columns: {sorted(unknown)}")
     columns = {"status": to.value, **{k: _stored(v) for k, v in updates.items()}}
     assignments = ", ".join(f"{name} = ?" for name in columns)
-    conn.execute("BEGIN")
-    try:
+    with one_step(conn):
         conn.execute(
             f"UPDATE cases SET {assignments} WHERE id = ?",  # noqa: S608 - fixed column names
             (*columns.values(), case.id),
@@ -206,10 +205,6 @@ def transition(
             after=to.value,
             reason=reason,
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     return get_case(conn, case.id)
 
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,46 @@ def open_db(path: Path, key: bytes) -> Connection:
     conn.execute("PRAGMA foreign_keys = ON")
     conn.execute("PRAGMA journal_mode = WAL")
     return conn
+
+
+def is_locked(exc: BaseException) -> bool:
+    """Whether this failed only because something else is writing to the database right now."""
+    return isinstance(exc, sqlcipher3.OperationalError) and any(
+        word in str(exc).lower() for word in ("locked", "busy")
+    )
+
+
+@contextmanager
+def one_step(conn: Connection) -> Iterator[None]:
+    """Everything inside is saved together, or not at all. Inside another one, it's part of that.
+
+    Never send anything in here: nobody else can write to the database until it ends, and a
+    delivery can hang for as long as the mail server likes."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+RECORD_WITHIN = 30.0  # seconds to wait for a turn to write down that an email went
+
+
+@contextmanager
+def patient(conn: Connection) -> Iterator[None]:
+    """Wait longer than usual for whatever else is writing: for what mustn't be lost."""
+    usual = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout = {int(RECORD_WITHIN * 1000)}")
+    try:
+        yield
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {int(usual)}")
 
 
 def available_migrations() -> list[tuple[int, str, str]]:

@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from stealth import autopilot
+from stealth.cases import deliveries
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
@@ -230,8 +231,9 @@ def due(profile: Profile) -> list[FollowUp]:
         return []
     today = clock.local_date(jurisdiction_of(profile).tz)
     found = []
+    going = {d.case_id for d in deliveries.under_way(profile.conn)}  # or may have gone
     for case in all_cases(profile.conn):
-        if not case.contact or not case.last_request_on:
+        if not case.contact or not case.last_request_on or case.id in going:
             continue
         reading = responses.latest_reading(profile, case)
         if reading is None or not reading.proven:
@@ -287,12 +289,10 @@ def send_due(
     # that is down fails them all alike: so a check never tries more than the day has room for.
     room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
     planned = sorted(due(profile), key=_last_chance)[:room]
-    attempted = False
     for number, listed in enumerate(planned):
         watch.progress(number, len(planned), delay + SEND_SECONDS)
-        if not watch.step(delay if attempted else None):
+        if not watch.next_email(delay):
             break
-        attempted = False
         # The person may have dealt with it meanwhile: only what is due now, as it stands now.
         item = next(
             (f for f in due(profile) if (f.case.id, f.kind) == (listed.case.id, listed.kind)), None
@@ -302,25 +302,35 @@ def send_due(
         used = sent_today(profile, jurisdiction_of(profile)) + len(failed)
         if used >= profile.settings().daily_send_limit:
             break
-        attempted = True
-        round_ = item.case.round
+        watch.sent()
+
+        def also(case: Case, item: FollowUp = item) -> None:
+            note(profile, case, item.kind, item.reading, round_=item.case.round)
+
+        actor = autopilot.ACTOR
         try:
             if item.kind == "chase":
-                case = responses.send_chase(profile, item.case, transport, actor=autopilot.ACTOR)
+                responses.send_chase(profile, item.case, transport, actor=actor, also=also)
             elif item.kind in NEW_KINDS:
                 current = get_case(profile.conn, item.case.id)  # a phone answer may follow another
-                case = responses.send_follow_up(
-                    profile, current, item.kind, transport, actor=autopilot.ACTOR
+                responses.send_follow_up(
+                    profile, current, item.kind, transport, actor=actor, also=also
                 )
             else:
-                case = responses.send_response(profile, item.case, transport, actor=autopilot.ACTOR)
+                responses.send_response(profile, item.case, transport, actor=actor, also=also)
+        except deliveries.AlreadyGoingError:
+            continue  # somebody else got to it first
         except StealthError:
             failed.append(item.case.broker_name)
             continue
-        what = "chase" if item.kind == "chase" else "response"
-        reason = REASONS[item.kind]
-        if item.reading.kind == classifier.OPT_OUT_ONLY and item.kind == "chase":
-            reason = "they only listed opt-out choices so Stealth asked them to confirm erasure"
-        autopilot.record(profile, case, what, reason, round=round_, asked=item.kind)
-        sent.append(case.broker_name)
+        sent.append(item.case.broker_name)
     return sent, failed
+
+
+def note(profile: Profile, case: Case, kind: str, reading: Reading | None, *, round_: int) -> None:
+    """Autopilot's record of a follow-up that has gone, which is also what stops a second one."""
+    reason = REASONS[kind]
+    if kind == "chase" and reading is not None and reading.kind == classifier.OPT_OUT_ONLY:
+        reason = "they only listed opt-out choices so Stealth asked them to confirm erasure"
+    what = "chase" if kind == "chase" else "response"
+    autopilot.record(profile, case, what, reason, round=round_, asked=kind)
