@@ -118,6 +118,10 @@ def link_to_confirm(profile: Profile, case: Case) -> Reading | None:
     return _reading(profile, links[-1].message_id) if links else None
 
 
+def reading_of_message(profile: Profile, message_id: int) -> Reading | None:
+    return _reading(profile, message_id)
+
+
 def _reading(profile: Profile, message_id: int | None) -> Reading | None:
     row = profile.conn.execute(
         "SELECT id, rfc_message_id, classification FROM message WHERE id = ?", (message_id,)

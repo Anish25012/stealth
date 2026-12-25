@@ -76,6 +76,16 @@ def _tried(profile: Profile, case: Case, event_type: str, key: str, value: str) 
     )
 
 
+def looked_for(profile: Profile, case: Case) -> str | None:
+    """What came of Autopilot's look for another address than the one that bounced, in words
+    ("" if it found one), or None if it hasn't looked."""
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        payload = event["payload"]
+        if event["type"] == SEARCH_EVENT and payload.get("contact") == (case.contact or "").lower():
+            return str(payload.get("reason") or "")
+    return None
+
+
 def bounced_before(profile: Profile, case: Case) -> set[str]:
     """Every address of this company's that has bounced: the flag keeps only the latest, so the
     earlier ones come from Autopilot's own searches."""

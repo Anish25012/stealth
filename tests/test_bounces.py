@@ -356,7 +356,8 @@ def test_nothing_is_said_or_sent_about_them_while_the_question_waits(world, page
         assert not (report.complaints or report.complaints_waiting or report.ico_ready)
         assert cycle.complaints_awaiting_approval(world.profile) == []
         page = text_of(pages.get("/cases/acme"))
-        assert SAYS in page and "Nothing has changed." in page and "formal complaint" not in page
+        assert SAYS in page and "formal complaint" not in page
+        assert "Nothing has changed." not in page  # their time to answer is on hold
     assert len(asked_about_it(world)) == 1
     assert (world.case().status, world.case().deadline_on) == (Status.SENT, due)
     with pytest.raises(engine.ComplaintNotDueError):

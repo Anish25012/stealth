@@ -745,6 +745,24 @@ def confirm(profile: Profile, broker: str, outcome: str) -> Case:
         return _clock_restarted(profile, case, jurisdiction_of(profile))
     if outcome == "link_confirmed":
         return link_confirmed(profile, case)
+    if case.status is Status.BOUNCED and case.id in waiting.later_replies(profile.conn):
+        with one_step(profile.conn):  # it says something, so the letter it answers arrived
+            return _said(profile, arrived_after_all(profile, case, actor="you"), outcome)
+    return _said(profile, case, outcome)
+
+
+def arrived_after_all(profile: Profile, case: Case, *, actor: str = "stealth") -> Case:
+    """The company answered the letter that was said not to have reached it: the case is waiting
+    for a reply again, with the deadline it had."""
+    with one_step(profile.conn):
+        profile.conn.execute(
+            "DELETE FROM broker_contact_flag WHERE broker_id = ?", (case.broker_id,)
+        )
+        reason = "they answered, so your letter arrived"
+        return transition(profile.conn, case, Status.SENT, actor=actor, reason=reason)
+
+
+def _said(profile: Profile, case: Case, outcome: str) -> Case:
     if outcome not in OUTCOMES:
         choices = ", ".join([*OUTCOMES, "info_supplied", "link_confirmed"])
         raise ProfileError(f"Unknown outcome '{outcome}'.", hint=f"Choose from: {choices}.")
