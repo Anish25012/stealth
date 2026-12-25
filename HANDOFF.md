@@ -378,6 +378,50 @@ fresh review is running at 64c4524: attacker in `stealth-051-rev5-attacker`
 `scratchpad\rev5-safety`. The busy worker was told to merge `links-051` (e5eb540) into
 `busy-051` before going further with round three.
 
+**Busy fixes, round three (25 December): merged, release tip dbe0b8f; fourth review
+started.** `busy-051` 9765c55..05ce2b8 (it merged `links-051` e5eb540 first, 4cb319b;
+clashes only in `cycle.py` and `followups.py`). Every finding of the third review is
+fixed (most in ddd545a; tests in `tests/test_busy_told.py`). Pressing Off while
+Autopilot is on now stops everything not yet handed to the mail server, emails the
+person approved included; those stay approved, the page says how many wait, and they go
+at the next check. "It went" files the copy as of when it was sent (migration
+`0014_sending_copies.sql` keeps an extra-address or other-address email while it is
+being sent). The first email that may have gone ends that run of emails. Left: a thread
+stays behind for each check that never returns (it sends nothing if it wakes);
+extra-address and other-address emails already in doubt before migration 0014 have no
+stored text, so "It went" files no copy and frees the day's place for those. My checks
+on 05ce2b8: ruff, format, mypy clean; the third reviewer's probes (`probes8`, run from
+inside `tests/`) all pass except `test_threads_after_fifty_stuck_checks` (the thread
+leftover); **whole suite exit 0** (`scratchpad\suite-05ce2b8.txt`); the merge into
+release was clean. The fourth fresh review runs at dbe0b8f in `stealth-051-rev4-busy`
+(`tests/test_busy4_probe_*.py`, scratch `scratchpad\rev4-busy`).
+
+**Fifth review of the links, attacker (25 December, at 64c4524): NOT YET, two blockers;
+round six started.** Probes in `stealth-051\stealth-051-rev5-attacker\tests\
+test_attack5_*.py` (copied to `stealth-051-links\probes9\`); I reran them and they fail
+as reported. A (serious, also 0.5.0): an email whose body says `charset=utf-7` or
+`unicode_escape` with half a character makes the company's page and the email's page a
+500 every time, and `charset=punycode` makes the page take time that grows with the
+square of the length (`views._words` uses the email's own charset). B (serious, NEW): a
+reply that couldn't be matched is remembered by fingerprint and never read again, so if
+its domain is learnt later (a broker-list update) the reply stays hidden and a "no
+reply" complaint goes (`processor.handle`, `_remember`, `_to_read`). Sent to the link
+worker as round six, with C (a real reply from the company's `postmaster@` taken for a
+bounce and dropped; also 0.5.0), D (IMAP `NO` to a FETCH taken for silence; also 0.5.0),
+F (a plain-words non-delivery notice that threads to our letter undoes a real bounce;
+new) and I (`policy_fetch._ask` decodes with the website's charset). Left for 0.5.2: E
+(a flood bigger than one check, every day, holds every complaint; fails safe), G (a
+letter already queued to a new address still goes while mail is unread), H (9 of 36
+"no" pages such as "Decision: not upheld" read as confirmed; the case only goes back to
+waiting). Round six starts from `busy-051` 05ce2b8 on `links-051`. The fifth
+ordinary-use review is still running.
+
+**My slip with the fifth review's worktrees.** I made them with a relative path, so
+they are INSIDE the release worktree: `stealth-051\stealth-051-rev5-attacker` and
+`stealth-051\stealth-051-rev5-safety` (untracked there; never `git add -A` in
+`stealth-051`, and pass `--exclude` for both to ruff). Move them out with
+`git worktree move` once the ordinary-use reviewer has finished.
+
 **Third review of the busy fixes (25 December, at 9765c55): NOT YET; round three
 started.** Probes in `stealth-051-rev3-busy\tests\test_busy3_probe_*.py` (copied to
 `stealth-051-busy\probes8\`); I reran them: 27 fail, as reported. Serious: (1) the
