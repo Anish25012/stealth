@@ -470,8 +470,8 @@ def test_saying_the_form_went_keeps_the_email_listed_and_opens_nothing(gmail, mo
         report = process_inbox(world.profile, world.mailbox, world.brokers, follow_links=True)
         assert report.verified == [] and _about(world, "link_opening") == []
         assert "formco Ltd" in [t.company for t in tasks.for_profile(world.profile)]
-    assert "can't tell which request" in _about(world, "verify_skipped")[-1]["reason"]
-    assert len(_about(world, "verify_skipped")) == 2  # said once more, not every day
+    assert "couldn't match this email" in _about(world, "verify_skipped")[-1]["reason"]
+    assert len(_about(world, "verify_skipped")) == 1  # said once, not every day
 
 
 @pytest.mark.parametrize("answers_us", [True, False])

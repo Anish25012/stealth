@@ -8,13 +8,22 @@
     <p class="task-text">{{ task.text }}</p>
     <p class="task-time">{{ icon("clock", "s") }} {{ task.time }}</p>
   </div>
-  <div class="task-do">
+  <div class="{{ "button-row" if task.other else "task-do" }}">
     {% if task.post %}
     <form method="post" action="{{ task.href }}">
       {{ csrf_field(csrf) }}
       {% for name, value in task.post.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      {% if task.other %}<input type="hidden" name="from" value="{{ origin }}">{% endif %}
       <button class="{{ style }}" type="submit">{{ task.button }}</button>
     </form>
+    {% if task.other %}
+    <form method="post" action="{{ task.href }}">
+      {{ csrf_field(csrf) }}
+      {% for name, value in task.other_post.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+      <input type="hidden" name="from" value="{{ origin }}">
+      <button class="button secondary" type="submit">{{ task.other }}</button>
+    </form>
+    {% endif %}
     {% elif task.external %}
     <a class="{{ style }}" href="{{ task.href }}" target="_blank" rel="noopener noreferrer">{{ task.button }}<span class="visually-hidden"> (opens in your web browser)</span></a>
     {% else %}

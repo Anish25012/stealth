@@ -319,14 +319,14 @@ def test_the_person_can_say_so_on_the_companys_page(world, pages):  # noqa: F811
     assert last["actor"] == "you"
 
 
-def test_it_is_offered_only_beside_an_email_that_could_be_one(world, pages):  # noqa: F811
+def test_it_is_offered_only_while_a_link_is_waiting(world, pages):  # noqa: F811
     answers(world, "Please send a copy of your passport so we can find you.")
     read(world)
     assert "link_confirmed" not in pages.get("/cases/acme").text
     go_to(START + timedelta(days=1))
     answers(world, "Hello, can you call us?", day=START + timedelta(days=1))
     read(world)
-    assert "link_confirmed" in pages.get("/cases/acme").text  # Stealth can't read that one
+    assert "link_confirmed" not in pages.get("/cases/acme").text
     refused = transition(world.profile.conn, world.case(), Status.REFUSED, reason="test")
     assert "link_confirmed" not in dict(views.outcomes_for(refused))
 

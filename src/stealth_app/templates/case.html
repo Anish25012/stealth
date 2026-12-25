@@ -65,7 +65,7 @@
       {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <fieldset class="choices tiles">
         <legend class="visually-hidden">Their answer</legend>
-        {% for value, label in outcomes if value != "link_confirmed" or not suggestion or suggestion.kind == "verify_link" %}
+        {% for value, label in outcomes %}
         <div class="choice">
           <input type="radio" id="o-{{ value }}" name="outcome" value="{{ value }}" required{{ " checked" if suggestion and suggestion.outcome == value }}>
           <label for="o-{{ value }}">{{ label }}</label>
@@ -150,6 +150,17 @@
       <p><strong>An email says your letter to {{ case.broker_name }} didn't arrive, but Stealth couldn't match it to your letter.</strong>
       Nothing has changed. <a href="/cases/{{ case.broker_id|urlencode }}/messages/{{ step.message_id }}">Read the email</a></p>
     </div>
+    {% if arrived_unsure %}
+    <p>Is that right? Stealth does nothing more about this company until you answer.</p>
+    <div class="button-row">
+    {% for value, label in [("yes", "Yes, it bounced"), ("no", "No, ignore it")] %}
+    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/bounce">
+      {{ csrf_field(csrf) }}<input type="hidden" name="bounced" value="{{ value }}">
+      <button class="button{{ " secondary" if value == "no" }}" type="submit">{{ label }}</button>
+    </form>
+    {% endfor %}
+    </div>
+    {% endif %}
     {% with reply = step.doubtful %}{% include "_email_notes.html" %}{% endwith %}
     {% endfor %}
     {% if dead_contact %}

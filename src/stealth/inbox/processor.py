@@ -34,12 +34,12 @@ from pathlib import Path
 import sqlcipher3
 
 from stealth import autopilot, followups
+from stealth.cases import waiting
 from stealth.cases.engine import (
-    LINK_WAITS,
     OUTCOMES,
     apply_outcome,
     jurisdiction_of,
-    link_confirmed,
+    link_dealt_with,
     mark_sent,
     save_message,
 )
@@ -48,19 +48,20 @@ from stealth.cases.state import (
     Case,
     Status,
     all_cases,
+    find_case,
     get_case,
     put_back,
     set_aside,
     transition,
 )
 from stealth.core import clock
+from stealth.core.errors import ProfileError
 from stealth.core.watch import Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import is_locked, one_step
-from stealth.inbox import classifier, parsing, responses, verify
+from stealth.inbox import classifier, parsing, verify
 from stealth.inbox import sender as senders
 from stealth.inbox.classifier import Classification
-from stealth.inbox.responses import Reading
 from stealth.inbox.sender import Origin
 from stealth.mail import providers
 from stealth.mail.base import Mailbox
@@ -72,7 +73,10 @@ log = logging.getLogger(__name__)
 REF_RE = re.compile(r"STL-[0-9A-F]{8}")
 BOUNCE_SENDERS = re.compile(r"^(mailer-daemon|postmaster|mail-daemon)@", re.IGNORECASE)
 # A DSN status of 5.x.x is permanent. 4.x.x is "still trying", which is not a dead contact.
-PERMANENT_STATUS = re.compile(r"^Status:\s*5\.\d+\.\d+", re.IGNORECASE | re.MULTILINE)
+# "Action: failed" is final whatever the status: Gmail gives up after days of 4.x.x.
+PERMANENT_STATUS = re.compile(
+    r"^(?:Status:\s*5\.\d+\.\d+|Action:[ \t]*failed\b)", re.IGNORECASE | re.MULTILINE
+)
 # One that isn't a report for machines says it in the other server's words: "550 5.1.1 ...".
 PERMANENT_WORDS = re.compile(r"\b5\d\d[ -]#?5\.\d{1,3}\.\d{1,3}\b|This is a permanent error", re.I)
 FINAL_RECIPIENT = re.compile(
@@ -81,7 +85,6 @@ FINAL_RECIPIENT = re.compile(
 )
 
 AWAITING_REPLY = {Status.SENT, Status.EXTENDED, Status.ID_REQUESTED, Status.COMPLAINT_SENT}
-CAN_BOUNCE = {Status.SENT, Status.COMPLAINT_SENT}
 # Where a "click to confirm" link may be followed: waiting on a reply, or on a web form.
 CAN_VERIFY = AWAITING_REPLY | {Status.AWAITING_FORM, Status.REPLIED}
 # How long after a web form was sent, or may have been, a "confirm your request" email from that
@@ -300,10 +303,6 @@ def process_inbox(
                 raise
             log.warning("An email couldn't be dealt with: %s", type(exc).__name__)
             report.unfinished += 1
-    account = profile.mail_account()
-    if follow_links and account and own in (None, account.address):
-        authserv = providers.authserv_ids(account)
-        _try_again(profile, matcher, report, get, account.address, authserv, watch)
     return report
 
 
@@ -474,7 +473,7 @@ def _handle(
             raise
         log.warning("An email couldn't be read: %s", type(exc).__name__)
         found = replace(found, case=case, proven=proven, known=senders.UNCONFIRMED)
-        if senders.checks_failed(message):
+        if senders.checks_failed(message, matcher.domains[case.id], authserv):
             found = replace(found, known=senders.FAILED)
 
     if found.bounced:
@@ -579,18 +578,62 @@ def _bounced(
         if case.last_request_on is not None:
             with one_step(profile.conn):
                 _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
+                failed = FINAL_RECIPIENT.search(text)
+                if _names((failed.group(1) if failed else text).lower(), contact):
+                    events.append(
+                        profile.conn,
+                        waiting.BOUNCE_UNSURE,
+                        case_id=case.id,
+                        contact=contact,
+                        message=_newest_message(profile, case),
+                    )
                 old = _drop_old_doubtful(profile, case)
+                filed = _said_it_arrived(profile, case)
             for path in old:
                 with suppress(OSError):  # still in use: a stray file, and nothing points to it
                     path.unlink(missing_ok=True)
-            report.doubtful.append(case.broker_name)
+            if not filed and case.broker_name not in report.doubtful:
+                report.doubtful.append(case.broker_name)
         return
     with one_step(profile.conn):
         _record(profile, case, raw, found, "bounce")
         _flag_contact(profile, case)
-        if case.status in CAN_BOUNCE:
+        if case.status in waiting.CAN_BOUNCE:
             transition(profile.conn, case, Status.BOUNCED, reason="email bounced")
     report.bounces.append(case.broker_name)
+
+
+def _newest_message(profile: Profile, case: Case) -> int:
+    row = profile.conn.execute("SELECT max(id) AS id FROM message WHERE case_id = ?", (case.id,))
+    return int(row.fetchone()["id"])
+
+
+def _said_it_arrived(profile: Profile, case: Case) -> bool:
+    """The person has answered "no, ignore it" to such an email, and it stands for this one."""
+    answered = any(
+        event["type"] == waiting.BOUNCE_ANSWERED for event in events.for_case(profile.conn, case.id)
+    )
+    return answered and waiting.unsure_bounce(profile.conn, case) is None
+
+
+def answer_bounce(profile: Profile, broker: str, *, bounced: bool) -> Case:
+    """The person's answer about an email that says their letter didn't arrive. "Yes" does what
+    a bounce that Stealth can match does. "No" leaves the case as it was."""
+    case = find_case(profile.conn, broker)
+    message = waiting.unsure_bounce(profile.conn, case)
+    if message is None:
+        raise ProfileError(f"There is nothing to answer about your letter to {case.broker_name}.")
+    with one_step(profile.conn):
+        events.append(
+            profile.conn, waiting.BOUNCE_ANSWERED, case_id=case.id, actor="you", bounced=bounced
+        )
+        if not bounced:
+            return case  # on file, and nothing changes
+        profile.conn.execute("UPDATE message SET kind = 'bounce' WHERE id = ?", (message,))
+        _flag_contact(profile, case)
+        return transition(
+            profile.conn, case, Status.BOUNCED, actor="you", reason="you said the email bounced"
+        )
 
 
 def _letter_to(profile: Profile, message_id: str) -> str:
@@ -821,8 +864,8 @@ def _follow(
                 put_back(conn, case)
             elif case.status is Status.AWAITING_FORM and result.done:
                 mark_sent(profile, case, jurisdiction_of(profile), actor=autopilot.ACTOR)
-            elif case.status is Status.REPLIED and _only_links_wait(profile, case):
-                link_confirmed(profile, case, actor=autopilot.ACTOR)
+            elif case.status is Status.REPLIED:
+                link_dealt_with(profile, case, actor=autopilot.ACTOR)
             return True
         why = result.why
         if result.repeat in links.replayed:
@@ -848,123 +891,6 @@ def _follow(
                 reason="reply received",
             )
     return not untouched  # the person gets it, with the reason on the case
-
-
-def _replies_since(profile: Profile, case: Case) -> list[tuple[int, str, str, Reading]]:
-    """Each reply to the current request, oldest first: its row, file, checksum and reading."""
-    rows = profile.conn.execute(
-        "SELECT id, path, sha256, classification, rfc_message_id FROM message WHERE case_id = ? "
-        "AND direction = 'in' AND kind = 'reply' AND occurred_at >= ? ORDER BY id",
-        (case.id, _request_began(profile, case)[1]),
-    ).fetchall()
-    return [
-        (row["id"], row["path"], row["sha256"], responses.reading_of(row))
-        for row in rows
-        if row["classification"]
-    ]
-
-
-def _files_itself(reading: Reading) -> bool:
-    return reading.confident and reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
-
-
-def _only_links_wait(profile: Profile, case: Case) -> bool:
-    """All the person has to read is a "click to confirm" email or two, now confirmed. The
-    newest is the one that did it."""
-    move = next(
-        (
-            e
-            for e in reversed(events.for_case(profile.conn, case.id))
-            if e["type"] == "status_changed"
-        ),
-        None,
-    )
-    if move is None or move["payload"].get("reason") not in ("reply received", LINK_WAITS):
-        return False  # somebody else's move: not Stealth's to undo
-    readings = [reading for *_rest, reading in _replies_since(profile, case)]
-    return all(
-        _files_itself(r) or (r.kind == classifier.VERIFY_LINK and r.confident) for r in readings
-    )
-
-
-def _try_again(
-    profile: Profile,
-    matcher: Matcher,
-    report: InboxReport,
-    get: verify.Get | None,
-    own: str,
-    authserv: Iterable[str],
-    watch: Watch,
-) -> None:
-    """A confirmation email that came before Stealth knew the form had been sent was left for
-    the person. Now that it knows, the link gets its one try, from the copy on file and under
-    the same rules as any other."""
-    earliest = clock.now() - timedelta(days=FORM_DAYS)
-    for listed in all_cases(profile.conn):
-        if listed.method != "form" or listed.status is not Status.REPLIED:
-            continue
-        since = _last_event(profile, listed, "verify_skipped", autopilot.EVENT, "link_repeated")
-        if _form_recorded(profile, listed) <= since:
-            continue
-        waiting = [r for r in _replies_since(profile, listed) if not _files_itself(r[3])]
-        if not waiting:
-            continue
-        row_id, path, sha256, reading = waiting[-1]
-        when = profile.conn.execute("SELECT occurred_at FROM message WHERE id = ?", (row_id,))
-        if (
-            reading.kind != classifier.VERIFY_LINK
-            or not reading.confident
-            # As it was judged when it arrived, in the mailbox it was read from.
-            or reading.origin.sender != senders.CONFIRMED
-            or datetime.fromisoformat(when.fetchone()["occurred_at"]) < earliest
-        ):
-            continue
-        if not watch.step():
-            return
-        addresses = _own_addresses(profile, own)
-        try:
-            raw = (profile.folder / path).read_bytes()
-            if hashlib.sha256(raw).hexdigest() != sha256:
-                continue
-            message = parsing.parse(raw)
-            sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
-            found = Found(message, reading.rfc_message_id or "", sender)
-            found = _read(matcher, found, addresses, authserv)
-        except Exception as exc:
-            log.warning("A stored email couldn't be read: %s", type(exc).__name__)
-            continue
-        if found.reading.kind != classifier.VERIFY_LINK or not found.reading.confident:
-            continue
-        case = get_case(profile.conn, listed.id)
-        if case.status is not Status.REPLIED or case.id not in matcher.domains:
-            continue
-        origin = Origin(found.proven, _tied(profile, case, found.proven), found.known)
-        try:
-            _follow(profile, case, found, origin, matcher, get, report, authserv, addresses)
-        except NOT_THE_EMAILS_FAULT:
-            raise
-        except Exception as exc:  # it stays with the person, and the other companies' go on
-            log.warning("A stored email's link couldn't be dealt with: %s", type(exc).__name__)
-
-
-def _last_event(profile: Profile, case: Case, *kinds: str) -> int:
-    return max(
-        (e["id"] for e in events.for_case(profile.conn, case.id) if e["type"] in kinds), default=0
-    )
-
-
-def _form_recorded(profile: Profile, case: Case) -> int:
-    """The event that recorded this company's web form as sent, or 0."""
-    return max(
-        (
-            e["id"]
-            for e in events.for_case(profile.conn, case.id)
-            if e["type"] == "status_changed"
-            and e["payload"].get("before") == Status.AWAITING_FORM.value
-            and e["payload"].get("after") == Status.SENT.value
-        ),
-        default=0,
-    )
 
 
 def _act_on(

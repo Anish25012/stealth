@@ -35,7 +35,7 @@ from dataclasses import dataclass
 from datetime import date
 
 from stealth import autopilot
-from stealth.cases import deliveries
+from stealth.cases import deliveries, waiting
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
@@ -236,6 +236,8 @@ def due(profile: Profile) -> list[FollowUp]:
     for case in all_cases(profile.conn):
         if not case.contact or not case.last_request_on or case.id in going:
             continue
+        if waiting.unsure_bounce(profile.conn, case) is not None:
+            continue  # the letter may never have arrived
         reading = responses.latest_reading(profile, case)
         if reading is None or not reading.origin.counts:
             continue

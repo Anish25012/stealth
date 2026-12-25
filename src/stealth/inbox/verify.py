@@ -777,13 +777,14 @@ def follow(
     `opened`: the `fingerprint` of each link opened before; `opening` is told each new one just
     before it is visited, so it can be put on record first.
     """
-    if checks_failed(headers):
+    if checks_failed(headers, domains, authserv):
         return Result(False, None, "the email failed its sender checks, so Stealth didn't open it")
     if not proven:
         return Result(
             False,
             None,
-            "Stealth couldn't match this email to our letter, or to a web form sent lately",
+            "Stealth couldn't match this email to our letter"
+            + (", or to a web form sent lately" if FORM_TIE_ALLOWED else ""),
         )
     authserv = frozenset(authserv)
     domains = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}

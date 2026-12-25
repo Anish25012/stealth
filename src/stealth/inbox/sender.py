@@ -126,11 +126,58 @@ def _results(value: str) -> str:
     return results if re.fullmatch(r"[\w.-]+(?:\s+\d+)?", server.strip(), re.ASCII) else ""
 
 
-def checks_failed(headers: Message | None) -> bool:
-    return headers is not None and any(
-        FAILED_CHECK.search(_results(value))
-        for value in raw_headers(headers, "Authentication-Results")
-    )
+def checks_failed(
+    headers: Message | None, domains: Iterable[str] = (), authserv: Iterable[str] = ()
+) -> bool:
+    """Whether a check says this email isn't from the company.
+
+    `authserv`: the names the provider signs its own checks with. With one, only its header is
+    read, the top one, as the sender may have written the rest. SPF fails for any email that was
+    forwarded, and a mailing service's own signature may be broken: neither says anything about
+    the company. So it's a failure when DMARC fails, or when the company's own signature does and
+    no other of its signatures passes.
+    With none, there is nothing better to go by, and a failure in any header counts."""
+    if headers is None:
+        return False
+    if not frozenset(authserv):
+        return any(
+            FAILED_CHECK.search(_results(value))
+            for value in raw_headers(headers, "Authentication-Results")
+        )
+    results = _top_results(headers, authserv)
+    if re.search(r"\bdmarc\s*=\s*fail\b", results):
+        return True
+    names = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
+    signed = [
+        (fields[0][1], on(domain, names))
+        for fields in _clauses(results) or []
+        if fields and fields[0][0] == "dkim" and (domain := _signer(fields))
+    ]
+    broken = any(verdict in ("fail", "permerror") and theirs for verdict, theirs in signed)
+    return broken and ("pass", True) not in signed
+
+
+def _top_results(headers: Message, authserv: Iterable[str]) -> str:
+    """The person's own provider's results, in lower case, or nothing if its header isn't on top
+    or isn't plain text."""
+    value = raw_header(headers, "Authentication-Results").lower()
+    if len(value) > MAX_HEADER or not (value.isascii() and value.isprintable()):
+        return ""
+    if "=?" in value:  # an encoded word: only ever the sender's doing
+        return ""
+    server, _, results = value.partition(";")
+    name = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", server.strip(), re.ASCII)
+    return results if name and name.group(1) in {a.lower() for a in authserv} else ""
+
+
+def _signer(fields: list[tuple[str, str]]) -> str | None:
+    """The domain a DKIM result is about ("" if it names none), or None if it names two. Gmail
+    writes the identity (header.i); if the signing domain (header.d) is there too, they agree."""
+    said = dict(fields[1:])
+    identity, domain = said.get("header.i", "").rpartition("@")[2], said.get("header.d", "")
+    if identity and domain and not under(identity, [domain]):
+        return None
+    return identity or domain
 
 
 _ADDRESS = re.compile(r"[a-z0-9._+=@-]{1,254}")
@@ -157,7 +204,11 @@ def _clauses(results: str) -> list[list[tuple[str, str]]] | None:
     word, depth = "", 0
     quoted: str | None = None  # the value being read, inside its quotes
     closed = False  # a quote has just ended: only a space, comment or semicolon may follow
+    ended = False  # a semicolon has just gone: a provider always puts a space after one
     for char in results + " ":
+        if ended and char != " ":
+            return None
+        ended = False
         if depth:
             if char in '"\\':
                 return None
@@ -181,6 +232,7 @@ def _clauses(results: str) -> list[list[tuple[str, str]]] | None:
             depth = int(char == "(")
             if char == ";":
                 clauses.append([])
+                ended = True
         elif closed or char in ")\\":
             return None
         elif char == '"':
@@ -227,15 +279,7 @@ def vouched_for(
     domains = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
     if not on(from_address(headers).rpartition("@")[2], domains):
         return False
-    value = raw_header(headers, "Authentication-Results").lower()
-    if len(value) > MAX_HEADER or not (value.isascii() and value.isprintable()):
-        return False
-    if "=?" in value:  # an encoded word: only ever the sender's doing
-        return False
-    server = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", value.partition(";")[0].strip(), re.ASCII)
-    if server is None or server.group(1) not in {a.lower() for a in authserv}:
-        return False
-    clauses = _clauses(value.partition(";")[2])
+    clauses = _clauses(_top_results(headers, authserv))
     if clauses is None:
         return False
     if not clauses[-1]:
@@ -246,6 +290,8 @@ def vouched_for(
         if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", "=".join(fields[0])):
             return False
         method, verdict = fields[0]
+        if method == "dkim" and ("spf" in methods or _signer(fields) is None):
+            return False  # signatures come first: one after the sender's own words is theirs
         methods.append(method)
         seen = set()
         for key, value in fields[1:]:
@@ -277,7 +323,7 @@ def sent_to(message: Message, own: Iterable[str]) -> bool:
 def check(message: Message, domains: Iterable[str], authserv: Iterable[str]) -> str:
     """What is known about who sent this: one of the four words above."""
     authserv = frozenset(authserv)
-    if checks_failed(message):
+    if checks_failed(message, domains, authserv):
         return FAILED
     if not authserv:
         return UNCHECKED

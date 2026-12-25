@@ -21,6 +21,7 @@ from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
 
 from stealth import autopilot, relevance, senders, unsure
+from stealth.cases import waiting
 from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
@@ -51,6 +52,8 @@ class Task:
     external: bool = False  # the button opens a website in the person's browser
     why: list[str] = field(default_factory=list)  # behind "Why am I seeing this?"
     more: str = ""  # a second, quieter link: the company's page
+    other: str = ""  # a second button, for the other answer to a question...
+    other_post: dict[str, str] = field(default_factory=dict)  # ...posted to the same place
 
     @property
     def time(self) -> str:
@@ -105,24 +108,12 @@ def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) 
     return links[0] if parts.scheme == "https" and parts.hostname else None
 
 
-def _asked_to_confirm(profile: Profile, case: Case) -> bool:
-    """A "click to confirm" email has come since the case began waiting for its web form."""
-    for event in reversed(events.for_case(profile.conn, case.id)):
-        if event["type"] == "status_changed":
-            return False
-        reading = event["payload"].get("reading")
-        if event["type"] == "reply_received" and reading == classifier.VERIFY_LINK:
-            return True
-    return False
-
-
-def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
-    """The web-form task once such an email is waiting. It never carries the email's link."""
-    name, reading = case.broker_name, responses.latest_reading(profile, case)
-    latest = reading if reading and reading.kind == classifier.VERIFY_LINK else None
-    if latest and latest.origin.trusted:
+def _confirm_form(profile: Profile, case: Case, latest: responses.Reading, why: list[str]) -> Task:
+    """The web-form task once a "click to confirm" email is waiting. It never carries its link."""
+    name = case.broker_name
+    if latest.origin.trusted:
         text = f"{name} emailed you a link to confirm its web form. Read the email and decide."
-    elif latest and latest.origin.sender == sender.CONFIRMED:
+    elif latest.origin.sender == sender.CONFIRMED:
         text = f"{name} emailed you a link to confirm its web form. Read it before you use it."
     else:
         text = (
@@ -130,9 +121,8 @@ def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
             "Read it before you do anything."
         )
         why = [*why, "Stealth couldn't confirm who sent the email."]
-    if latest:
-        text = _warned(text, latest)
-        why = [*why, *_link_notes(profile, case, latest)]
+    text = _warned(text, latest)
+    why = [*why, *_link_notes(profile, case, latest)]
     return Task(
         f"form-{case.id}",
         name,
@@ -140,7 +130,7 @@ def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
         text,
         2,
         "Read the email",
-        f"{_case_url(case)}/messages/{latest.message_id}" if latest else _case_url(case),
+        f"{_case_url(case)}/messages/{latest.message_id}",
         more=_case_url(case),
         why=why,
     )
@@ -179,8 +169,12 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
 
 
 def _reply(profile: Profile, row: views.Row) -> Task:
-    reading = responses.latest_reading(profile, row.case)
+    reading = responses.reading_to_show(profile, row.case)
     task = _about(profile, row, reading)
+    link = responses.link_to_confirm(profile, row.case)
+    if link and reading and reading.kind != classifier.VERIFY_LINK:
+        also = "An earlier email of theirs asks you to click a link, and is waiting too."
+        task = replace(task, why=[*task.why, also])
     if reading is None:
         return task
     notes = (
@@ -267,11 +261,14 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
     if reading is None and views.latest_reply(profile, case) is None:
         # Nothing arrived: it is here for another reason (a missed deadline with no address
         # to chase, say), so don't send the person looking for a reply.
+        silent = waiting.silent(profile.conn, case)
         return Task(
             f"stuck-{case.id}",
             name,
             DECISION,
-            f"{name} needs you: {row.explanation[0].lower()}{row.explanation[1:]}",
+            f"{name} hasn't answered in time."
+            if silent
+            else f"{name} needs you: {row.explanation[0].lower()}{row.explanation[1:]}",
             3,
             "See what to do",
             _case_url(case),
@@ -319,6 +316,22 @@ def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
 def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: set[int]) -> Task:
     case, name, status = row.case, row.case.broker_name, row.case.status
     plain = [f"Status: {row.info.label}.", row.explanation]
+    if row.info is views.MAY_NOT_HAVE_ARRIVED:
+        return Task(
+            f"arrived-{case.id}",
+            name,
+            DECISION,
+            f"An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
+            "to your letter. Is that right?",
+            1,
+            "Yes, it bounced",
+            f"{_case_url(case)}/bounce",
+            {"bounced": "yes"},
+            why=plain,
+            more=_case_url(case),
+            other="No, ignore it",
+            other_post={"bounced": "no"},
+        )
     if row.info is views.COMPLAINT_WAITING:
         return Task(
             f"late-{case.id}",
@@ -331,8 +344,9 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
             why=plain,
         )
     if status is Status.AWAITING_FORM:
-        if _asked_to_confirm(profile, case):
-            return _confirm_form(profile, case, plain)
+        link = responses.link_to_confirm(profile, case)
+        if link:
+            return _confirm_form(profile, case, link, plain)
         reason = unlikely(case) if unlikely else None
         if reason:
             return Task(
@@ -390,7 +404,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
     if status in views.READS_REPLIES:
         return _reply(profile, row)
     if status is Status.ID_REQUESTED:
-        reading = responses.latest_reading(profile, case)
+        reading = responses.reading_to_show(profile, case)
         task = _identity(row, reading)
         return replace(task, text=_warned(task.text, reading))
     if status is Status.BOUNCED:

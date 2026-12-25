@@ -422,6 +422,8 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         parts.append(f"{n} new repl{'y' if n == 1 else 'ies'} to read")
     if report.inbox.bounces:
         parts.append(views.plural(len(report.inbox.bounces), "email") + " didn't arrive")
+    if report.inbox.doubtful:
+        parts.append(views.plural(len(report.inbox.doubtful), "email") + " may not have arrived")
     if report.inbox.unreadable:
         parts.append(views.plural(report.inbox.unreadable, "email") + " couldn't be read")
     if report.inbox.unfinished:

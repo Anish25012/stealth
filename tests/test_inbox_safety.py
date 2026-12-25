@@ -352,55 +352,22 @@ def test_quoting_the_reference_doesnt_start_a_form_companys_clock(world):  # noq
     assert formco(world).status is Status.AWAITING_FORM and world.asked == []
 
 
-def test_a_confirmation_email_waits_until_the_person_says_the_form_went(world):  # noqa: F811
-    """The usual order: fill the form in, the email comes, then tell Stealth. The email stays in
-    front of the person, and its link gets its one try at the next check."""
+@pytest.mark.parametrize("late", [0, 14, 15, 200])
+def test_a_confirmation_email_waits_for_the_person_whatever_its_age(world, late):  # noqa: F811
+    """The usual order: fill the form in, the email comes, then tell Stealth. The person may have
+    used its link by then, so Stealth never opens it: it stays in front of them until they say."""
     form_email(world)
     read(world)
     assert world.asked == [] and formco(world).status is Status.AWAITING_FORM
+    go_to(START + timedelta(days=late))
     engine.form_done(world.profile, "formco")
-    assert "formco Ltd" in waiting_on_the_person(world)
     due = formco(world).deadline_on
-    world.answers = [OK]
-    assert read(world).verified == ["formco Ltd"]
-    assert formco(world).status is Status.SENT and formco(world).deadline_on == due
-    assert read(world).verified == [] and len(world.asked) == 1
-
-
-def test_that_try_is_the_only_one(world):  # noqa: F811
-    form_email(world)
-    read(world)
-    engine.form_done(world.profile, "formco")
-    world.answers = [Response(500)]
     for _day in range(3):
-        assert read(world).verified == []
-    assert len(world.asked) == 1 and formco(world).status is Status.REPLIED
-
-
-@pytest.mark.parametrize("why", ["late", "unvouched", "changed", "autopilot off", "answered"])
-def test_the_try_follows_the_same_rules(world, why):  # noqa: F811
-    form_email(world)
-    read(world)
-    engine.form_done(world.profile, "formco")
-    conn = world.profile.conn
-    row = conn.execute("SELECT id, path FROM message WHERE direction = 'in'").fetchone()
-    if why == "late":
-        go_to(START + timedelta(days=15))
-    if why == "unvouched":
-        conn.execute(
-            "UPDATE message SET classification = "
-            "json_set(classification, '$.sender', 'unconfirmed') WHERE id = ?",
-            (row["id"],),
-        )
-    if why == "changed":
-        path = world.profile.folder / row["path"]
-        path.write_bytes(path.read_bytes().replace(b"secret=abc", b"secret=xyz"))
-    if why == "answered":
-        engine.confirm(world.profile, "formco", "no_data")
-    processor.process_inbox(
-        world.profile, world.mailbox, world.brokers, follow_links=why != "autopilot off"
-    )
+        assert read(world).verified == [] and "formco Ltd" in waiting_on_the_person(world)
     assert world.asked == []
+    engine.confirm(world.profile, "formco", "link_confirmed")
+    assert formco(world).status is Status.SENT and formco(world).deadline_on == due
+    assert "formco Ltd" not in waiting_on_the_person(world)
 
 
 def test_only_a_link_email_keeps_a_form_company_in_needs_you(world):  # noqa: F811

@@ -15,7 +15,7 @@ from stealth.cases import engine
 from stealth.cases.state import Status, find_case, transition
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, reply_to
-from stealth.inbox import verify
+from stealth.inbox import sender, verify
 from stealth.inbox.processor import process_inbox
 from stealth.mail import providers
 from stealth.profiles.models import MailAccount, google_account
@@ -212,6 +212,66 @@ def test_nothing_hidden_in_an_encoded_word_is_believed(results):
     assert not verify.vouched_for(message, DOMAINS, GMAIL)
 
 
+CHECKS = {
+    "usual": ("{own}; {spf}; dmarc=pass (p=REJECT) header.from=acme.example", "confirmed"),
+    "forwarded": ("{own}; spf=softfail (nobody) smtp.mailfrom=x@acme.example", "confirmed"),
+    "SPF fails": ("{own}; spf=fail (nobody) smtp.mailfrom=x@acme.example", "confirmed"),
+    "SPF has a mistake": ("{own}; spf=permerror (no) smtp.mailfrom=x@acme.example", "confirmed"),
+    "the mailing service's own signature fails": (
+        "{own}; dkim=fail header.i=@mailer.example header.b=ZZ11; {spf}",
+        "confirmed",
+    ),
+    "an old signature of theirs fails too": (
+        "{own}; dkim=permerror header.i=@acme.example header.s=old; {spf}",
+        "confirmed",
+    ),
+    "unsigned, SPF fails": ("spf=softfail (no) smtp.mailfrom=x@acme.example", "unconfirmed"),
+    "only another domain's fails": ("dkim=fail header.i=@mailer.example; {spf}", "unconfirmed"),
+    "their signature fails": ("dkim=fail header.i=@acme.example; {spf}", "failed"),
+    "their key is wrong": ("dkim=permerror header.i=@mail.acme.example; {spf}", "failed"),
+    "DMARC fails": ("{own}; {spf}; dmarc=fail (p=NONE) header.from=acme.example", "failed"),
+    "DMARC fails, oddly written": ('x="; dmarc=fail header.from=acme.example', "failed"),
+}
+
+
+@pytest.mark.parametrize("name", CHECKS)
+def test_failed_means_the_companys_own_checks_failed(name):
+    """In a Gmail mailbox. Forwarding breaks SPF, and a mailing service signs too."""
+    results, known = CHECKS[name]
+    spf = "spf=pass (google.com: ok) smtp.mailfrom=bounce@acme.example"
+    own = "dkim=pass header.i=@acme.example header.s=s1 header.b=AbC1dE2f"
+    message = sent_by("privacy@acme.example", f"mx.google.com; {results.format(own=own, spf=spf)}")
+    message["Authentication-Results"] = "mx.evil.example; dmarc=fail header.from=acme.example"
+    assert sender.check(message, DOMAINS, GMAIL) == known
+
+
+def test_any_failure_in_any_header_counts_where_no_provider_is_known():
+    own = "mx.example.org; dkim=pass header.i=@acme.example"
+    message = sent_by("privacy@acme.example", own)
+    assert sender.check(message, DOMAINS, ()) == sender.UNCHECKED
+    message["Authentication-Results"] = "relay.example; spf=softfail smtp.mailfrom=acme.example"
+    assert sender.check(message, DOMAINS, ()) == sender.FAILED
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        "dkim=pass header.i=@evil.example header.d=acme.example",
+        "dkim=pass header.i=@evil.example header.s=x header.d=acme.example header.b=a",
+        "dkim=pass header.i=@evil.example; spf=pass smtp.helo=x;dkim=pass header.i=@acme.example",
+        "dkim=pass header.i=@evil.example; spf=pass smtp.helo=x ;dkim=pass header.i=@acme.example",
+        "dkim=pass header.i=@evil.example; spf=pass smtp.helo=x; dkim=pass header.i=@acme.example",
+    ],
+)
+def test_words_the_sender_chose_never_name_the_signer(results):
+    assert not vouched(results)
+
+
+def test_the_signer_may_be_named_twice_if_both_agree():
+    assert vouched("dkim=pass header.i=@mail.acme.example header.d=acme.example")
+    assert vouched("dkim=pass header.d=acme.example")
+
+
 def vouched(results):
     """`results` in Gmail's own header, on an email that says it's from the company."""
     message = sent_by("privacy@acme.example", f"mx.google.com; {results}")
@@ -232,9 +292,9 @@ PASS = "dkim=pass header.i=@acme.example"
         f'{PASS}; spf=none (nobody) smtp.helo="mail.acme.example"',
         f'{PASS}\theader.b="b/VhAh3a"\t;\tdmarc=none',
         f'{PASS}\r\n header.b="b/VhAh3a"\r\n (as\r\n folded);\r\n\tdmarc=none',
-        f'{PASS} header.b="b/VhAh3a"(right behind);dmarc=none',
+        f'{PASS} header.b="b/VhAh3a"(right behind); dmarc=none',
         f"{PASS} header.b={'a' * 16}",
-        f'spf=pass smtp.mailfrom="{"a" * 254}"; {PASS}',
+        f'{PASS}; spf=pass smtp.mailfrom="{"a" * 254}"',
     ],
 )
 def test_a_value_in_quotes_is_only_that_value(results):
