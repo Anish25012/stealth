@@ -416,11 +416,35 @@ letter already queued to a new address still goes while mail is unread), H (9 of
 waiting). Round six starts from `busy-051` 05ce2b8 on `links-051`. The fifth
 ordinary-use review is still running.
 
-**My slip with the fifth review's worktrees.** I made them with a relative path, so
-they are INSIDE the release worktree: `stealth-051\stealth-051-rev5-attacker` and
-`stealth-051\stealth-051-rev5-safety` (untracked there; never `git add -A` in
-`stealth-051`, and pass `--exclude` for both to ruff). Move them out with
-`git worktree move` once the ordinary-use reviewer has finished.
+**Fifth review of the links, ordinary use (25 December, at 64c4524): YES.** No wrong,
+doubled or mis-addressed email in the update runs (24, 77 and 231 made-up companies, a
+rebuilt profile, a second mailbox, automatic complaints without Autopilot; days 1 to
+95) or in 33 life stories on Gmail and IMAP, Autopilot on and off. Every email that
+differs from 0.5.0 was judged right: a new letter after a real 4.4.7 "gave up" or a
+qmail bounce quoting our letter (0.5.0 complained to the dead address); a new request
+when the complaint itself gave up; replies with odd Message-IDs that 0.5.0 lost are now
+read, so details are sent and wrong complaints are withheld; with Autopilot off no email
+differs. The fix worker's "day 60: no emails" held only for its own profile: on the
+wider set a day-61 update sends one new request (the complaint gave up) and one answer
+with details, both right. Backlog: 3,000 emails take 2 checks and 10,000 take 6, no
+reply lost, due items up to 5 days late. Honest replies waiting for the person, of 170:
+Gmail 103 (0.5.0: 24), other mailboxes 33 (24). Probes in
+`stealth-051-rev5-safety\tests\test_safety5_*.py` (copied to
+`stealth-051-links\probes10\`); I reran the six failing proofs. Sent to the link worker
+as an addition to round six: an opt-out-only reply shown as the quick click "says it has
+deleted your data" (`tasks._about`; also 0.5.0); one email that can never be saved or
+fetched stops everything that rests on silence for good (set aside after three checks
+and tell the person); a refusal shown as "Deadline passed" with Autopilot off; "Check
+now" saying replies are under Needs you when Autopilot answered them; `stealth inbox`
+advice that always fails; three untrue sentences in CLAUDE.md and README; tests for nine
+rules no test noticed. I corrected three release-note sentences myself. Left for 0.5.2:
+at "Ready for the ICO" a reply that asks something shows only as an Optional item.
+
+**My slip with the fifth review's worktrees, put right.** I made them with a relative
+path, so they were inside the release worktree; both reviewers worked there. Once they
+had finished I moved them out with `git worktree move`: they are now
+`C:\Users\anish\projects\stealth-051-rev5-attacker` and `...-rev5-safety`. Nothing
+from them was ever committed.
 
 **Third review of the busy fixes (25 December, at 9765c55): NOT YET; round three
 started.** Probes in `stealth-051-rev3-busy\tests\test_busy3_probe_*.py` (copied to
