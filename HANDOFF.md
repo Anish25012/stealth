@@ -289,6 +289,41 @@ myself" keeps the old deadline, so the next check may send the complaint.
 ordinary use (`stealth-051-rev4-safety`), both fresh. The whole suite is running on
 2602a0d. Busy round two must use migration 0014 or higher.
 
+**Whole suite on 2602a0d:** three failures. One real, fixed in f5e8bcd
+(`settings.html` printed `hasn&#39;t`; `tests/test_setup.py::
+test_daily_checks_can_be_turned_off_and_moved`). Two flaky under load, to watch on
+GitHub: `tests/test_polish.py::test_chart_numbers_sit_on_their_lines` (passed 3 of 3
+alone) and `tests/test_busy.py::test_closing_the_delete_sheet_calls_the_delete_off
+[outside]` (busy round two is fixing it).
+
+**Query reduction goes in 0.5.2, not 0.5.1.** A trial merge of release (2602a0d) into
+`speed-052` conflicts in 8 files, 17 hunks (`autopilot.py`, `db/connection.py`,
+`inbox/responses.py`, `senders.py`, `dashboard.py`, `monthly.py`, `tasks.py`,
+`views.py`); the merge was undone, `speed-052` is still 333501e.
+
+**Fourth review of the links, attacker (25 December, at 2602a0d): NOT YET.** Probes
+`stealth-051-rev4-attacker\tests\test_attack4_*.py` (copies in
+`stealth-051-links\probes6\`; I reran reply/site/shown/bounce: they fail as reported).
+Held: 32 of 32 odd link shapes, 10 of 10 redirects, about 650 odd header values, 28
+Message-ID injections, floods of 1,000 forged emails, all six switches. Findings:
+F1 SERIOUS (also 0.5.0): an odd Message-ID (form feed, U+2028, lone surrogate) breaks
+the company page (500) and can stop every daily check (`responses.response_message`,
+`follow_up_message`, `emails.message_for` raise ValueError; callers catch only
+StealthError). F8 SERIOUS (also 0.5.0): one unparseable link or redirect on a
+company's site stops every daily check (`custom/policy_fetch.py`; `reach.run` catches
+only StealthError; repeats each check). F9: `policy_fetch` patterns are worse than
+linear (20 KB page: 50 s) and there is no overall deadline. F5 SERIOUS, NEW in 0.5.1:
+`views.link_to_use` shows an address to copy from any email whose sender is confirmed,
+even if not tied to the request or not addressed to the person. F2 SERIOUS (also
+0.5.0): Gmail search stops silently at the newest 2,000, so a flood hides a real reply
+and a wrong complaint follows. F10: BOUNCED has no route to a reply state, so a real
+answer after "Yes, it bounced" is only filed. F6: Rebuild trusts From alone for "sent
+letters". F4: bounce-shaped and from-self slow emails are re-read every check. F11:
+pages that say "denied"/"unsuccessful"/"retain" read as confirmed. F7: quadratic
+`_form_sent_lately`. F3: whole mailbox in memory. Unproven: dedupe by Message-ID alone.
+Round five of fixes is under way on `links-051` (from f5e8bcd). The ordinary-use
+reviewer (`stealth-051-rev4-safety`) has not reported yet.
+
 **Second review of the busy fixes (25 December, at 2c190e4): NOT YET.** Probes
 `stealth-051-rev2-busy\tests\test_busy2_probe_*.py` (copies in
 `stealth-051-busy\probes5\`; I reran the twice/told files: 30 fail as reported). Held
