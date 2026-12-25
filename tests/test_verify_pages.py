@@ -515,6 +515,11 @@ def test_judging_the_longest_page_and_address_is_quick(visit):  # noqa: F811
             v._hiding_rules("<style>" + piece * (200_000 // len(piece)) + "{display:none}")
         assert time.process_time() - began < 2, piece
     began = time.process_time()
+    with suppress(v._Stop):
+        many = ",".join(f":a{n}" for n in range(30_000))
+        v._hiding_rules(f"<style>{many}{{display:none}}")
+    assert time.process_time() - began < 2
+    began = time.process_time()
     v._wrong_address("https://a.test/?" + "aB3" * 30_000, {"a.test"})
     v._wrong_address("https://a.test/" + "%25" * 30_000, {"a.test"})
     assert time.process_time() - began < 2

@@ -1258,6 +1258,7 @@ _CUT_AWAY = re.compile(
     r"margin-(?:left|top):-\d{3,}|transform:(?:translate(?:x|y|3d)?\(-\d{3,}|scale\(0\)))"
 )
 MAX_RULES = 300
+MAX_SELECTORS = 5_000  # in one rule
 
 
 @dataclass(frozen=True)
@@ -1336,7 +1337,10 @@ def _hiding_rules(page: str) -> frozenset[_Rule]:
                 continue
             selectors = before.rpartition("{")[2].rpartition(";")[2]
             selectors = _ATTRIBUTE.sub(_only_equals, re.sub(r"\([^()]*\)", "", selectors))
-            for selector in selectors.split(","):
+            each = dict.fromkeys(selectors.split(","))
+            if len(each) > MAX_SELECTORS:
+                raise _Stop("the page was too large to check")
+            for selector in each:
                 names = re.split(r"[\s>+~]+", selector.strip())
                 last = names[-1]
                 if re.search(r"::|:(?:before|after|first-l|empty)", last, re.I):
