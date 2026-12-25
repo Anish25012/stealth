@@ -190,7 +190,7 @@ async function waitForTurn(form, button) {
   turnTaken.delete(form); // still there if the browser found a field to put right
 }
 // What was typed in another box while a form waited: the page is about to go, so it is put back in
-// the same box when this page next opens. Never a password or a code.
+// the same box when this page next opens. Never a password or a code, or what a sheet asked for.
 const boxes = "input:not([type=hidden], [type=password], [type=radio], [type=checkbox]), textarea";
 const TYPED = "stealth-typed";
 const nameOf = (box) => {
@@ -201,7 +201,7 @@ const nameOf = (box) => {
 function keepTyped(going) {
   const typed = [...document.querySelectorAll(`main form :is(${boxes})`)].filter(
     (box) =>
-      box.form && box.form !== going && box.value !== box.defaultValue &&
+      box.form && box.form !== going && box.value !== box.defaultValue && !box.closest("dialog") &&
       !/passw|secret|token|code|key|pin/i.test(box.name),
   );
   if (typed.length === 0) return;

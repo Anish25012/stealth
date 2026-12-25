@@ -17,6 +17,7 @@ proper mobile app is Phase 4.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import logging
@@ -388,7 +389,7 @@ def install(app: FastAPI, state: State) -> None:
     @app.post("/phone/start")
     async def phone_start(request: Request) -> Response:
         await read_form(request)
-        start(state)
+        await asyncio.to_thread(start, state)
         return redirect("/settings#phone-h")
 
     @app.post("/phone/stop")
