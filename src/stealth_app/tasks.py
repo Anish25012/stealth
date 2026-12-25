@@ -280,10 +280,8 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
     if reading and reading.unreadable:
         text = f"{name} replied, but Stealth couldn't read the email."
     elif reading and reading.kind != classifier.UNKNOWN:
-        # Sure of the words, and of who wrote them.
-        sure = reading.confident and reading.origin.sender == sender.CONFIRMED
         text = f"{name} replied. Stealth's reading: {reading.label.lower()}"
-        text += "." if sure else ", but it isn't sure."
+        text += "." if reading.confident else ", but it isn't sure."
     else:
         text = f"{name} replied and Stealth couldn't tell what it means."
     return Task(

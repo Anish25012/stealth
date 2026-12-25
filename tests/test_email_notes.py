@@ -125,7 +125,10 @@ def test_a_vouched_form_email_isnt_said_to_be_from_who_knows(world, sent):  # no
 
 
 @pytest.mark.parametrize("sure", [True, False])
-def test_needs_you_says_it_is_unsure_only_when_it_is(world, sure):  # noqa: F811
+@pytest.mark.parametrize("gmail", [True, False])
+def test_needs_you_says_it_is_unsure_only_when_it_is(world, monkeypatch, sure, gmail):  # noqa: F811
+    if not gmail:
+        monkeypatch.setattr(providers, "authserv_ids", lambda _account: frozenset())
     world.answers = [Response(500)]
     answers(world, CLICK.format(ACME) if sure else "Please click the link below.")
     read(world)

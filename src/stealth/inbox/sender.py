@@ -128,21 +128,63 @@ def checks_failed(headers: Message | None) -> bool:
     )
 
 
-def _bare(results: str) -> str | None:
-    """The results with comments dropped. None if a bracket is left open, or closes nothing."""
-    kept: list[str] = []
-    depth = 0
-    for char in results:
-        if char == "(":
-            depth += 1
-            kept.append(" ")
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
+_ADDRESS = re.compile(r"[a-z0-9._+=@-]{1,254}")
+# The values a provider puts in quotes, and all that may be inside: a signature's tag, with a "/"
+# or "+" in it, and an address. No quote, backslash, bracket, semicolon or space can be.
+_QUOTED = {
+    "header.b": re.compile(r"[a-z0-9+/=]{1,16}"),
+    "smtp.mailfrom": _ADDRESS,
+    "smtp.helo": _ADDRESS,
+    "header.from": _ADDRESS,
+    "header.i": _ADDRESS,
+}
+
+
+def _clauses(results: str) -> list[list[tuple[str, str]]] | None:
+    """The results (in lower case, folds undone) as the (name, value) pairs between semicolons,
+    read once from start to end. None if anything in them isn't exactly as a provider writes it.
+
+    A quote is allowed only right after the "=" of a value listed in `_QUOTED`, and what it
+    holds is that value and nothing else. Comments count as a space. A quote or a backslash in
+    one means no: brackets inside quotes still close a comment, which is how a sender's own
+    address, repeated there, could end it early and write a verdict."""
+    clauses: list[list[tuple[str, str]]] = [[]]
+    word, depth = "", 0
+    quoted: str | None = None  # the value being read, inside its quotes
+    closed = False  # a quote has just ended: only a space, comment or semicolon may follow
+    for char in results + " ":
+        if depth:
+            if char in '"\\':
                 return None
-        elif not depth:
-            kept.append(char)
-    return None if depth else "".join(kept)
+            depth += (char == "(") - (char == ")")
+        elif quoted is not None:
+            if char != '"':
+                quoted += char
+                continue
+            allowed = _QUOTED.get(word[:-1])
+            if allowed is None or not allowed.fullmatch(quoted):
+                return None
+            clauses[-1].append((word[:-1], quoted))
+            word, quoted, closed = "", None, True
+        elif char in " (;":
+            if word:
+                name, _, value = word.partition("=")
+                if not name or not value:
+                    return None
+                clauses[-1].append((name, value))
+            word, closed = "", False
+            depth = int(char == "(")
+            if char == ";":
+                clauses.append([])
+        elif closed or char in ")\\":
+            return None
+        elif char == '"':
+            if word.find("=") != len(word) - 1:
+                return None
+            quoted = ""
+        else:
+            word += char
+    return None if depth or quoted is not None else clauses
 
 
 def from_address(message: Message) -> str:
@@ -181,36 +223,32 @@ def vouched_for(
     if not on(from_address(headers).rpartition("@")[2], domains):
         return False
     value = raw_header(headers, "Authentication-Results").lower()
-    # Quotes, backslashes and encoded words only ever come from the sender's own address, or
-    # from a signature with a "+" or "/" in it. Which of the two isn't worth guessing.
     if len(value) > MAX_HEADER or not (value.isascii() and value.isprintable()):
         return False
-    if re.search(r'=\?|"|\\', value):
+    if "=?" in value:  # an encoded word: only ever the sender's doing
         return False
     server = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", value.partition(";")[0].strip(), re.ASCII)
     if server is None or server.group(1) not in {a.lower() for a in authserv}:
         return False
-    results = _bare(value.partition(";")[2])
-    if results is None:
+    clauses = _clauses(value.partition(";")[2])
+    if clauses is None:
         return False
+    if not clauses[-1]:
+        clauses.pop()  # a semicolon at the end
     matched = False
     methods = []
-    for clause in results.strip().removesuffix(";").split(";"):
-        fields = re.sub(r"\s*=\s*", "=", clause).split()
-        if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", fields[0]):
+    for fields in clauses:
+        if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", "=".join(fields[0])):
             return False
-        method, verdict = fields[0].split("=")
+        method, verdict = fields[0]
         methods.append(method)
         seen = set()
-        for field in fields[1:]:
-            if not re.fullmatch(r"(?:reason|[\w-]+\.[\w-]+)=[^\s;]+", field):
-                return False
-            key, value = field.split("=", 1)
-            if key in seen:
+        for key, value in fields[1:]:
+            if key in seen or not re.fullmatch(r"reason|[\w-]+\.[\w-]+", key):
                 return False
             seen.add(key)
             if verdict == "pass" and key in _PROPERTIES.get(method, set()):
-                if value.count("@") > int(key == "header.i"):
+                if not _ADDRESS.fullmatch(value) or value.count("@") > int(key == "header.i"):
                     return False
                 domain = value.rsplit("@", 1)[-1]
                 if not re.fullmatch(r"[\w-]+(?:\.[\w-]+)*", domain, re.ASCII):

@@ -47,14 +47,23 @@ def registry(*brokers):
     return {b.id: b for b in brokers}
 
 
-def gmail_checks(domain, result="pass"):
+def gmail_checks(domain, result="pass", *, quoted=True):
     """The header Gmail puts on top of a message, as it lays one out: folded over several lines,
-    with its comments."""
+    with its comments. `quoted`: as it is when the signature's tag has a "/" or "+" in it and
+    the bounce address an "=", which Gmail puts in quotes."""
+    if quoted:
+        return (
+            f"Authentication-Results: mx.google.com;\r\n"
+            f'       dkim={result} header.i=@{domain} header.s=s1 header.b="b/VhAh3a";\r\n'
+            f"       spf={result} (google.com: domain of bounce=1@{domain} designates 192.0.2.7 "
+            f'as permitted sender) smtp.mailfrom="bounce=1@{domain}";\r\n'
+            f"       dmarc={result} (p=REJECT sp=REJECT dis=NONE) header.from={domain}\r\n"
+        )
     return (
         f"Authentication-Results: mx.google.com;\r\n"
         f"       dkim={result} header.i=@{domain} header.s=s1 header.b=bVhAh3a1;\r\n"
-        f"       spf={result} (google.com: domain of bounce=1@{domain} designates 192.0.2.7 as "
-        f"permitted sender) smtp.mailfrom=bounce=1@{domain};\r\n"
+        f"       spf={result} (google.com: domain of bounce@{domain} designates 192.0.2.7 as "
+        f"permitted sender) smtp.mailfrom=bounce@{domain};\r\n"
         f"       dmarc={result} (p=REJECT sp=REJECT dis=NONE) header.from={domain}\r\n"
     )
 

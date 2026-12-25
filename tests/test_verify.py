@@ -141,8 +141,12 @@ def test_only_the_top_authentication_header_counts():
     assert not verify.vouched_for(headers, DOMAINS, GMAIL)
 
 
-def test_gmails_own_header_is_read_as_gmail_writes_it():
-    raw = gmail_checks("mail.acme.example").encode() + b"From: x@acme.example\r\n\r\nHello"
+@pytest.mark.parametrize("quoted", [True, False])
+def test_gmails_own_header_is_read_as_gmail_writes_it(quoted):
+    raw = (
+        gmail_checks("mail.acme.example", quoted=quoted).encode()
+        + b"From: x@acme.example\r\n\r\nHello"
+    )
     headers = email.message_from_bytes(raw, policy=email.policy.default)
     assert verify.vouched_for(headers, DOMAINS, GMAIL)
     assert not verify.vouched_for(headers, DOMAINS)  # nothing said about the mailbox: no
@@ -200,11 +204,126 @@ def test_nothing_hidden_in_an_encoded_word_is_believed(results):
     assert not verify.vouched_for(message, DOMAINS, GMAIL)
 
 
-@pytest.mark.parametrize("value", ['header.b="b/VhAh3a"', 'smtp.mailfrom="a=b@acme.example"'])
-def test_a_quote_anywhere_in_the_header_means_no(value):
-    """Gmail quotes some honest values as well. Those emails go to the person."""
-    top = f"mx.google.com; dkim=pass header.i=@acme.example {value}"
-    assert not verify.vouched_for(sent_by("privacy@acme.example", top), DOMAINS, GMAIL)
+def vouched(results):
+    """`results` in Gmail's own header, on an email that says it's from the company."""
+    message = sent_by("privacy@acme.example", f"mx.google.com; {results}")
+    return verify.vouched_for(message, DOMAINS, GMAIL)
+
+
+PASS = "dkim=pass header.i=@acme.example"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        f'{PASS} header.s=s1 header.b="b/VhAh3a"',
+        f'{PASS} header.b="kU/1x+2A"; spf=pass smtp.mailfrom="1axc-me=example.org@bf03x.test"',
+        'dkim=pass header.i="@acme.example"',
+        'dkim=pass header.i="privacy+a=b@acme.example"',
+        'dmarc=pass (p=NONE (sp=NONE)) header.from="acme.example";',
+        f'{PASS}; spf=none (nobody) smtp.helo="mail.acme.example"',
+        f'{PASS}\theader.b="b/VhAh3a"\t;\tdmarc=none',
+        f'{PASS}\r\n header.b="b/VhAh3a"\r\n (as\r\n folded);\r\n\tdmarc=none',
+        f'{PASS} header.b="b/VhAh3a"(right behind);dmarc=none',
+        f"{PASS} header.b={'a' * 16}",
+        f'spf=pass smtp.mailfrom="{"a" * 254}"; {PASS}',
+    ],
+)
+def test_a_value_in_quotes_is_only_that_value(results):
+    assert vouched(results)
+
+
+FORGED_PASS = "dkim=pass header.i=@acme.example"
+EVIL = "dmarc=pass header.from=evil.example"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        # Quotes that open in a value and close in a comment, or the other way round.
+        f'spf=pass smtp.mailfrom="a (b"; {FORGED_PASS}; x=none ()',
+        f'spf=pass smtp.mailfrom="a (";{FORGED_PASS};x=none ")@evil.example"; {EVIL}',
+        f'spf=pass (domain of "a); {FORGED_PASS}; x=none ("@evil.example) smtp.helo=b; {EVIL}',
+        f'spf=pass (domain of a") smtp.mailfrom=b; {FORGED_PASS}',
+        # A verdict inside quotes.
+        f'spf=pass smtp.mailfrom=";{FORGED_PASS}"; {EVIL}',
+        f'spf=pass smtp.mailfrom="a@evil.example;{FORGED_PASS}"; {EVIL}',
+        'spf=pass smtp.mailfrom="a dkim=pass header.i=@acme.example"',
+        'dkim=pass header.b="dkim=pass" reason="header.i=@acme.example"',
+        # Comments: nested, unbalanced, inside a quoted value, with a quote or a backslash.
+        f"spf=pass (a (b) ; {FORGED_PASS}",
+        f"spf=pass (a)) ; {FORGED_PASS}",
+        f"spf=pass (a (b)); x=none (c; {FORGED_PASS}",
+        f'spf=pass smtp.mailfrom="a(b)c@evil.example"; {FORGED_PASS}',
+        f'spf=pass (a "quoted" word); {FORGED_PASS}',
+        f"spf=pass (a \\) b); {FORGED_PASS}",
+        f'spf=pass (a "(" b); {FORGED_PASS}',
+        # Escapes and quotes in the wrong place, or none at the end.
+        f'spf=pass smtp.mailfrom="a\\"b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\\\\"; {FORGED_PASS}',
+        f"spf=pass smtp.mailfrom=a\\b; {FORGED_PASS}",
+        f'spf=pass smtp.mailfrom=a"b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom=a="b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a""b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a"b; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom= "a"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom=(c)"a"; {FORGED_PASS}',
+        f'spf=pass "smtp.mailfrom"=a; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom"a"; {FORGED_PASS}',
+        f'spf=pass "a"; {FORGED_PASS}',
+        f'spf=pass ="a"; {FORGED_PASS}',
+        f'{FORGED_PASS} header.b="b/VhAh3a',
+        f'{FORGED_PASS} header.b="',
+        # Values that aren't what that property holds.
+        f'{FORGED_PASS} header.b=""',
+        f'{FORGED_PASS} header.b="{"a" * 17}"',
+        f'{FORGED_PASS} header.b="a@b"',
+        f'spf=pass smtp.mailfrom="{"a" * 255}"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom=""; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\tb"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\r\n b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\u00e9"; {FORGED_PASS}',
+        f"spf=pass (a\u00e9) smtp.mailfrom=a; {FORGED_PASS}",
+        f'spf=pass smtp.mailfrom="a\x00"; {FORGED_PASS}',
+        # Only the listed properties, and the verdict itself, are ever in quotes.
+        'dkim="pass" header.i=@acme.example',
+        'dkim=pass header.d="acme.example"',
+        f'{FORGED_PASS} reason="ok"',
+        f'{FORGED_PASS} header.s="s1"',
+        # A property twice, quoted or not; two verdicts of a kind that comes once.
+        'dkim=pass header.i="@evil.example" header.i="@acme.example"',
+        'dkim=pass header.i=@evil.example header.i="@acme.example"',
+        'dmarc=pass header.from="evil.example"; dmarc=pass header.from="acme.example"',
+        # The value compared is the whole of what is in the quotes.
+        'dkim=pass header.i="@acme.example@evil.example"',
+        'dkim=pass header.i="acme.example@evil.example"',
+        'dkim=pass header.i="@acme.example=evil"',
+        'dkim=pass header.i="@acme.example."',
+        'dkim=pass header.i="@evil.example=@acme.example"',
+        'dmarc=pass header.from="x@acme.example"',
+        "dkim=pass header.i=a!b@acme.example",
+        # An encoded word, wherever it is.
+        f'spf=pass smtp.mailfrom="=?u8?q?a?="; {FORGED_PASS}',
+        f"spf=pass (domain of =?u8?q?a?=) smtp.mailfrom=a; {FORGED_PASS}",
+    ],
+)
+def test_nothing_can_be_written_through_quotes(results):
+    assert not vouched(results)
+
+
+def test_bytes_that_are_no_letters_vouch_for_nobody():
+    for place in (b'smtp.mailfrom="a\xff"', b"(a\xff) smtp.mailfrom=a"):
+        raw = b"Authentication-Results: mx.google.com; spf=pass " + place + b"; "
+        raw += PASS.encode() + b"\r\nFrom: privacy@acme.example\r\n\r\nHello"
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        assert not verify.vouched_for(message, DOMAINS, GMAIL)
+
+
+def test_reading_a_hostile_header_is_quick():
+    began = time.process_time()
+    for piece in ("(", ")", '"', "a=", 'header.b="a" ', "a", ";", "( )"):
+        assert not vouched(piece * (9_000 // len(piece)))
+    assert time.process_time() - began < 1
 
 
 @pytest.mark.parametrize(

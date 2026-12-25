@@ -174,8 +174,8 @@ def _the_steps(world):
     task = _task(world)
     assert task.key == f"read-{case.id}" and task.group == tasks.DECISION
     assert task.text == (
-        "acme Ltd replied. Stealth's reading: they want you to click a link to confirm, but it "
-        "isn't sure. Read it and say what happened."
+        "acme Ltd replied. Stealth's reading: they want you to click a link to confirm. "
+        "Read it and say what happened."
     )
     assert (task.button, task.href, task.external) == ("Read the reply", "/cases/acme", False)
     _no_button_leaves_the_app(world)
