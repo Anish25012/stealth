@@ -12,6 +12,7 @@ from stealth.cases import engine
 from stealth.cases.state import Status, find_case, transition
 from stealth.db import events
 from stealth.devmail.servers import reply_to
+from stealth.inbox import reread, responses
 from stealth.inbox import verify as v
 from stealth.inbox.verify import Response
 from stealth.mail import providers
@@ -160,6 +161,17 @@ def test_the_link_behind_the_words_of_an_html_email_is_found(world, plain):  # n
     world.answers = [OK]
     html_email(world, plain=plain)
     assert read(world).verified == ["formco Ltd"] and world.asked == [("GET", FORMCO)]
+
+
+def test_reading_it_again_keeps_the_link(world):  # noqa: F811
+    engine.form_done(world.profile, "formco")
+    world.answers = [Response(500)]
+    html_email(world)
+    read(world)
+    before = responses.latest_reading(world.profile, find_case(world.profile.conn, "formco"))
+    reread.reread(world.profile, live=True)
+    after = responses.latest_reading(world.profile, find_case(world.profile.conn, "formco"))
+    assert after.urls == before.urls == (FORMCO,) and after.confident
 
 
 def test_a_link_in_what_an_html_email_quotes_is_not_the_one(world):  # noqa: F811

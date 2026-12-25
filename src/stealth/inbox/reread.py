@@ -45,6 +45,7 @@ from stealth.inbox.processor import (
     Matcher,
     _body_text,
     _can_apply,
+    _html_links,
     _own_addresses,
     _sent_on,
     _stored,
@@ -184,7 +185,9 @@ def _finish_bringing_back(
 def _read(raw: bytes) -> tuple[EmailMessage, classifier.Classification]:
     message = email.message_from_bytes(raw, policy=email.policy.default)
     try:
-        return message, classifier.classify(subject(message), _body_text(message), message)
+        return message, classifier.classify(
+            subject(message), _body_text(message), message, _html_links(message)
+        )
     except Exception as exc:  # as when it arrived: it's the person's to read
         log.warning("A stored email couldn't be read: %s", type(exc).__name__)
         return message, classifier.UNREAD

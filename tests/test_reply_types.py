@@ -1631,9 +1631,9 @@ def test_a_very_long_reply_is_read_quickly():
     import time
 
     for words in ("we don't really have ", "we we we we ", "there is nothing else that you "):
-        started = time.perf_counter()
+        started = time.process_time()  # the work itself, however busy the computer is
         classifier.WHAT_THEY_HAVE.search(words * 20000 + "x")
-        assert time.perf_counter() - started < 2
+        assert time.process_time() - started < 2
 
 
 @pytest.mark.parametrize("text", DELETED_WITH_A_DOUBT + SAYS_MORE_THAN_MARKETING)
