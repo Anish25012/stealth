@@ -17,7 +17,7 @@ from pathlib import Path
 import sqlcipher3
 
 from stealth import addresses, autopilot, emails, followups, reach, relevance, senders
-from stealth.cases import deadlines, engine
+from stealth.cases import deadlines, engine, waiting
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
 from stealth.core import clock
@@ -88,7 +88,13 @@ def _complaint_has_had_its_time(case: Case, today: date, settings: Settings) -> 
 def complaints_awaiting_approval(profile: Profile) -> list[Case]:
     """Companies past their deadline that a complaint can go to, oldest deadline first."""
     today = clock.local_date(jurisdiction_of(profile).tz)
-    due = [c for c in all_cases(profile.conn) if _complaint_due(c, today) and c.contact]
+    due = [
+        c
+        for c in all_cases(profile.conn)
+        if _complaint_due(c, today)
+        and c.contact
+        and waiting.unsure_bounce(profile.conn, c) is None  # the letter may never have arrived
+    ]
     return sorted(due, key=lambda c: (c.deadline_on or today, c.broker_name))
 
 
@@ -104,6 +110,8 @@ def _update_states(
     conn = profile.conn
     settings = profile.settings()
     for case in all_cases(conn):
+        if waiting.unsure_bounce(conn, case) is not None:
+            continue  # its letter may never have arrived: the person says first
         if case.status is Status.REPLIED and _overdue(case, today):
             # They answered, but nobody has said what it meant. A complaint might be wrong.
             transition(conn, case, Status.NEEDS_YOU, reason="reply needs reading, deadline passed")
@@ -155,6 +163,8 @@ def _retry_if_contact_fixed(
 def _still_due(profile: Profile, case: Case, on_autopilot: bool) -> bool:
     if case.status is Status.REFUSED:  # only Autopilot complains about a refusal by itself
         return on_autopilot and not case.complained
+    if waiting.unsure_bounce(profile.conn, case) is not None:
+        return False
     return _complaint_due(case, clock.local_date(jurisdiction_of(profile).tz))
 
 
@@ -263,7 +273,11 @@ def _extra_mail(
         working.append(account.address.lower())
         report.inbox.replies.extend(inbox.replies)
         report.inbox.bounces.extend(inbox.bounces)
+        report.inbox.doubtful.extend(inbox.doubtful)
+        report.inbox.repeated.extend(inbox.repeated)
         report.inbox.unmatched += inbox.unmatched
+        report.inbox.unreadable += inbox.unreadable
+        report.inbox.unfinished += inbox.unfinished
         report.inbox.resolved.extend(inbox.resolved)
         report.inbox.acknowledged.extend(inbox.acknowledged)
         report.inbox.verified.extend(inbox.verified)

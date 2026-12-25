@@ -1,6 +1,7 @@
 """Reading the inbox when something goes wrong: forged, odd and enormous emails, being stopped
 half-way, and a person who answers at the same moment. Made-up companies, no network."""
 
+import json
 import logging
 import time
 from contextlib import suppress
@@ -31,6 +32,10 @@ from tests.test_verify_relay import (  # noqa: F401
     read,
     world,
 )
+
+# Links in emails tied to the person by a web form alone are held back: see `form_links_on`. With
+# them on, each "not opened" below is for its own reason. tests/test_held_back.py has them off.
+pytestmark = pytest.mark.usefixtures("form_links_on")
 
 ME = "test.person@example.org"
 DELETED = "We have deleted all of your personal data."
@@ -154,7 +159,13 @@ def test_a_bounce_takes_time_in_proportion_too():
 def test_an_email_too_long_to_read_to_the_end_settles_nothing(world):  # noqa: F811
     """The whole of it is kept. What wasn't read might say the opposite."""
     assert classifier.classify("Re", DELETED).confident
-    for filler in ("Our office is in London. " * 3_000, "<p>x</p>" * 70_000):
+    fillers = (
+        "Our office is in London. " * 3_000,  # too many sentences
+        "<p>x</p>" * 70_000,
+        f"Our office is {'very ' * 20}big. " * 600,  # too many words
+        f"<p title='{'x' * 1_000}'>Hello.</p>" * 600,  # too much of what isn't words
+    )
+    for filler in fillers:
         reading = classifier.classify("Re", f"{DELETED}\n\n{filler}")
         assert reading.kind == classifier.REMOVED
         assert reading.cut and not reading.confident and not reading.marketing_only
@@ -262,6 +273,23 @@ def test_an_answer_given_while_the_link_is_open_is_kept(world, monkeypatch, answ
     assert of_type(world, "status_changed")[-1]["after"] == "removed"
 
 
+def test_an_answer_given_during_a_visit_is_kept_when_another_reply_waited(world, monkeypatch):  # noqa: F811
+    world.answers = [Response(500)]
+    add_reply(world, ACME)
+    read(world)
+    assert world.case().status is Status.REPLIED
+    add_reply(world, ACME + "&step=two")
+
+    def fetch(_request):
+        engine.confirm(world.profile, "acme", "removed")
+        return OK
+
+    monkeypatch.setattr(v, "_fetch", fetch)
+    monkeypatch.setattr(v, "_bounded", lambda call, _deadline: call())
+    assert read(world).verified == ["acme Ltd"]
+    assert world.case().status is Status.REMOVED
+
+
 # Links, once each ---------------------------------------------------------------------------------
 
 
@@ -332,7 +360,9 @@ def test_a_link_replayed_by_a_rebuild_is_never_opened(world):  # noqa: F811
     raw = reply_to(letter, "privacy@acme.example", CLICK.format(ACME), day=at(START))
     raw = checked_by_gmail(raw, "acme.example")
     report = InboxReport()
-    handle(world.profile, Matcher(world.profile, world.brokers), raw, report, replayed=True)
+    matcher = Matcher(world.profile, world.brokers)
+    handle(world.profile, matcher, raw, report, replayed=True, follow_links=True)
+    assert world.asked == [] and of_type(world, "link_opening") == []
     add_reply(world, ACME)  # the reminder, in the daily check
     assert read(world).replies == ["acme Ltd"] and world.asked == []
     assert "before Stealth was rebuilt" in of_type(world, "verify_skipped")[0]["reason"]
@@ -347,55 +377,22 @@ def test_quoting_the_reference_doesnt_start_a_form_companys_clock(world):  # noq
     assert formco(world).status is Status.AWAITING_FORM and world.asked == []
 
 
-def test_a_confirmation_email_waits_until_the_person_says_the_form_went(world):  # noqa: F811
-    """The usual order: fill the form in, the email comes, then tell Stealth. The email stays in
-    front of the person, and its link gets its one try at the next check."""
+@pytest.mark.parametrize("late", [0, 14, 15, 200])
+def test_a_confirmation_email_waits_for_the_person_whatever_its_age(world, late):  # noqa: F811
+    """The usual order: fill the form in, the email comes, then tell Stealth. The person may have
+    used its link by then, so Stealth never opens it: it stays in front of them until they say."""
     form_email(world)
     read(world)
     assert world.asked == [] and formco(world).status is Status.AWAITING_FORM
+    go_to(START + timedelta(days=late))
     engine.form_done(world.profile, "formco")
-    assert "formco Ltd" in waiting_on_the_person(world)
     due = formco(world).deadline_on
-    world.answers = [OK]
-    assert read(world).verified == ["formco Ltd"]
-    assert formco(world).status is Status.SENT and formco(world).deadline_on == due
-    assert read(world).verified == [] and len(world.asked) == 1
-
-
-def test_that_try_is_the_only_one(world):  # noqa: F811
-    form_email(world)
-    read(world)
-    engine.form_done(world.profile, "formco")
-    world.answers = [Response(500)]
     for _day in range(3):
-        assert read(world).verified == []
-    assert len(world.asked) == 1 and formco(world).status is Status.REPLIED
-
-
-@pytest.mark.parametrize("why", ["late", "unvouched", "changed", "autopilot off", "answered"])
-def test_the_try_follows_the_same_rules(world, why):  # noqa: F811
-    form_email(world)
-    read(world)
-    engine.form_done(world.profile, "formco")
-    conn = world.profile.conn
-    row = conn.execute("SELECT id, path FROM message WHERE direction = 'in'").fetchone()
-    if why == "late":
-        go_to(START + timedelta(days=15))
-    if why == "unvouched":
-        conn.execute(
-            "UPDATE message SET classification = "
-            "json_set(classification, '$.sender', 'unconfirmed') WHERE id = ?",
-            (row["id"],),
-        )
-    if why == "changed":
-        path = world.profile.folder / row["path"]
-        path.write_bytes(path.read_bytes().replace(b"secret=abc", b"secret=xyz"))
-    if why == "answered":
-        engine.confirm(world.profile, "formco", "no_data")
-    processor.process_inbox(
-        world.profile, world.mailbox, world.brokers, follow_links=why != "autopilot off"
-    )
+        assert read(world).verified == [] and "formco Ltd" in waiting_on_the_person(world)
     assert world.asked == []
+    engine.confirm(world.profile, "formco", "link_confirmed")
+    assert formco(world).status is Status.SENT and formco(world).deadline_on == due
+    assert "formco Ltd" not in waiting_on_the_person(world)
 
 
 def test_only_a_link_email_keeps_a_form_company_in_needs_you(world):  # noqa: F811
@@ -414,3 +411,80 @@ def test_an_email_nobody_can_read_can_still_be_shown(world, body):  # noqa: F811
     world.imap.add(checked_by_gmail(message.as_bytes(), "acme.example"))
     read(world)
     assert "Hello" in views.latest_reply(world.profile, world.case()).body
+
+
+# What the pages let the person do with it ---------------------------------------------------------
+
+THEIRS = "https://acme.example/your-privacy-choices"
+
+
+@pytest.mark.parametrize(
+    ("origin", "link", "clickable"),
+    [
+        ({}, THEIRS, True),
+        ({"tied": True, "proven": False}, THEIRS, False),  # only a web form sent lately
+        ({"sender": "unconfirmed"}, THEIRS, False),
+        ({"sender": "unchecked"}, THEIRS, False),
+        ({"sender": "failed"}, THEIRS, False),
+        ({"addressed": False}, THEIRS, False),
+        ({}, "https://acme.example.evil.example/form", False),
+        ({}, "https://evil.example\\@acme.example/form", False),
+        ({}, "http://acme.example/form", False),
+        ({}, "https://forms.elsewhere.example/acme", False),
+    ],
+)
+def test_their_form_is_a_link_only_in_an_email_that_is_surely_theirs(
+    world,  # noqa: F811
+    origin,
+    link,
+    clickable,
+):
+    answers(world, "Please use our web form to make your request: https://acme.example/form")
+    read(world)
+    conn = world.profile.conn
+    row = conn.execute("SELECT id, classification FROM message WHERE direction = 'in'").fetchone()
+    stored = json.loads(row["classification"])
+    assert stored["kind"] == "form_required" and stored["proven"] and stored["addressed"]
+    stored |= {"urls": [link], **origin}
+    conn.execute(
+        "UPDATE message SET classification = ? WHERE id = ?", (json.dumps(stored), row["id"])
+    )
+    suggested = views.suggestion(world.profile, world.case(), {"acme.example"})
+    assert suggested.link == (link if clickable else None)
+    assert suggested.address == (link if origin else None)
+
+
+@pytest.mark.parametrize("gmail", [True, False])
+@pytest.mark.parametrize("forged", [True, False])
+def test_a_quick_click_is_only_for_an_email_that_is_surely_theirs(world, gmail, forged):  # noqa: F811
+    if not gmail:
+        account = replace(world.profile.mail_account(), provider="smtp")
+        world.profile.save_mail_account(account, password="pw")
+    text = "We hold no personal data about you. Please provide us with more details."
+    if forged:
+        message = EmailMessage()
+        message["From"], message["To"], message["Date"] = "privacy@acme.example", ME, at(START)
+        message["Message-ID"], message["Subject"] = "<1@evil.example>", "Your data"
+        message.set_content(DELETED)
+        world.imap.add(checked_by_gmail(message.as_bytes(), "evil.example"))
+    else:
+        answers(world, "We may have deleted some of your data. " + text)
+    read(world)
+    conn = world.profile.conn
+    conn.execute(
+        "UPDATE message SET classification = json_set(classification, '$.kind', 'removed') "
+        "WHERE direction = 'in'"
+    )
+    (task,) = [
+        t
+        for t in tasks.for_profile(world.profile, brokers=world.brokers)
+        if t.company == "acme Ltd"
+    ]
+    if not forged:
+        assert task.group == tasks.QUICK and task.post == {"outcome": "removed"}
+        return
+    assert task.group == tasks.DECISION and task.post == {}
+    assert task.button == "Read the reply"
+    assert (
+        "couldn't confirm who sent this" if gmail else "can't tell whether this is"
+    ) in task.text

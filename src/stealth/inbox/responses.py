@@ -18,7 +18,7 @@ from datetime import date
 from email.message import EmailMessage
 from typing import Any
 
-from stealth.cases import deadlines
+from stealth.cases import deadlines, waiting
 from stealth.cases.engine import (
     _account,
     _clock_restarted,
@@ -84,6 +84,45 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
     return reading_of(row) if row is not None and row["classification"] else None
 
 
+def message_to_read(profile: Profile, case: Case) -> int | None:
+    """The reply to put in front of the person: the newest that nobody has dealt with, or, when
+    none is waiting, the newest. None if the case is theirs because nobody answered in time."""
+    unread = waiting.replies(profile.conn, case)
+    if unread:
+        return unread[-1].message_id
+    if waiting.silent(profile.conn, case):
+        return None
+    rows = profile.conn.execute(
+        "SELECT id, rfc_message_id, classification FROM message "
+        "WHERE case_id = ? AND direction = 'in' AND kind = 'reply' "
+        "ORDER BY occurred_at DESC, id DESC",
+        (case.id,),
+    ).fetchall()
+    if case.status is Status.ID_REQUESTED:  # what they asked for, not a link that came later
+        for row in rows:
+            if row["classification"] and reading_of(row).kind in ASKS:
+                return int(row["id"])
+    return int(rows[0]["id"]) if rows else None
+
+
+def reading_to_show(profile: Profile, case: Case) -> Reading | None:
+    """The reading of `message_to_read`."""
+    return _reading(profile, message_to_read(profile, case))
+
+
+def link_to_confirm(profile: Profile, case: Case) -> Reading | None:
+    """The newest "click to confirm" email that nobody has dealt with."""
+    links = [email for email in waiting.replies(profile.conn, case) if email.link]
+    return _reading(profile, links[-1].message_id) if links else None
+
+
+def _reading(profile: Profile, message_id: int | None) -> Reading | None:
+    row = profile.conn.execute(
+        "SELECT id, rfc_message_id, classification FROM message WHERE id = ?", (message_id,)
+    ).fetchone()
+    return reading_of(row) if row is not None and row["classification"] else None
+
+
 def reading_of(row: Any) -> Reading:
     """The reading kept with a stored reply."""
     data = json.loads(row["classification"])
@@ -111,7 +150,7 @@ def what_they_asked(profile: Profile, case: Case) -> str | None:
     """ "id" or "info" when a drafted answer fits this case right now, otherwise None."""
     if not case.contact or not case.last_request_on:
         return None
-    reading = latest_reading(profile, case)
+    reading = reading_to_show(profile, case)
     if reading and reading.kind in ASKS and case.status in (Status.REPLIED, Status.ID_REQUESTED):
         return ASKS[reading.kind]
     if case.status is Status.ID_REQUESTED:
@@ -142,7 +181,7 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
         ),
     )
     message = compose(letter, account.address, case.contact)
-    reading = latest_reading(profile, case)
+    reading = reading_to_show(profile, case)
     if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
         message["In-Reply-To"] = reading.rfc_message_id  # threads under their email
         message["References"] = reading.rfc_message_id

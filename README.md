@@ -159,7 +159,9 @@ and does more of the work for you.
   excessive under Article 12(5), so the intervals can be changed.
 - **Your data does leave your computer when you choose to send it.** Each letter goes to the company
   it's addressed to, through your email provider.
-- **Some contacts will be out of date.** Bounces are flagged so they can be fixed.
+- **Some contacts will be out of date.** When a letter bounces, Autopilot looks once for a new
+  address on the company's own website and writes again if it's surely theirs. If Stealth can't tell
+  whether an email about a bounce is real, it asks you, and does nothing more until you answer.
 - **The scan is assisted, not automatic.** People-search sites forbid programs from searching
   them, so you do the searching and Stealth keeps the evidence. Only you can say a listing is
   you, because many people share a name.
@@ -283,11 +285,12 @@ You can change the repeat intervals and the ICO wait.
 new replies, spam included. With **Autopilot** on (the default for new profiles), it also sends
 first letters to the companies on your list in daily batches, repeat requests, and formal
 complaints to companies that miss their deadline or refuse. It opens a company's "click to
-confirm your request" link too, but only when Gmail confirms the email is really theirs, it's about
-your request, it's addressed to you, and the link leads to their own website. A robot check, and
-anything else Stealth won't do or isn't sure about, comes to you, and so does every such link if
-your mailbox isn't Gmail. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits
-for you: Stealth does nothing about it by itself. Once per request, it
+confirm your request" link too, but only when Gmail confirms the email is really theirs, it answers
+Stealth's letter, it's addressed to you, and the link leads straight to their own website. A
+confirmation email for a web form you filled in yourself is always left for you. So is a robot
+check, anything else Stealth won't do or isn't sure about, and every such link if your mailbox
+isn't Gmail. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits for you,
+unless it only says they got your letter: that is filed. Once per request, it
 pushes back politely on an ID request that names no documents, sends your details when a company
 asks for more, and chases a reply that only says you've been unsubscribed. It never sends ID
 documents: a request for a passport, licence or bill comes to you. You can give it a start date,

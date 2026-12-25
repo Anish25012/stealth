@@ -9,13 +9,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from stealth import rebuild
+from stealth import cycle, rebuild
 from stealth.cases import engine
 from stealth.cases.state import Status, find_case
+from stealth.core.errors import ProfileError
+from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, bounce_of, reply_to
-from stealth.inbox.processor import Matcher, process_inbox
+from stealth.inbox.processor import Matcher, answer_bounce, process_inbox
 from stealth.mail.base import IncomingMail
 from stealth_app import tasks, views
+from stealth_app.scheduler import summary_line
 from tests.helpers import checked_by_gmail, read_with_gmail
 from tests.test_dashboard import app, client, demo, real  # noqa: F401
 from tests.test_email_notes import FAILED, email_page, pages, text_of  # noqa: F401
@@ -180,10 +183,19 @@ def test_a_folded_message_id_in_the_returned_letter_counts(world):
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_delay_is_no_bounce_whoever_it_is_from(world, shape):
     raw = shape(COMPANY, letter_to(world)).replace("5.1.1", "4.4.1").replace("550", "451")
+    raw = raw.replace("Action: failed", "Action: delayed")
     add(world, raw)
     report = process_inbox(world.profile, world.mailbox, world.brokers)
     assert report.bounces == [] and report.doubtful == []
     assert world.case().status is Status.SENT
+
+
+@pytest.mark.parametrize("shape", [s for s in SHAPES if "Action: failed" in s(COMPANY, "x")])
+def test_giving_up_after_days_of_trying_is_a_bounce(world, shape):
+    """The report still carries the last "try again later" (4.4.1), and says it has failed."""
+    add(world, shape(COMPANY, letter_to(world)).replace("5.1.1", "4.4.1").replace("550", "451"))
+    assert process_inbox(world.profile, world.mailbox, world.brokers).bounces == ["acme Ltd"]
+    assert world.case().status is Status.BOUNCED
 
 
 # Those that don't ----------------------------------------------------------------------------
@@ -287,16 +299,118 @@ def test_after_a_forged_bounce_a_real_answer_is_still_recorded(world):
     assert [t for t in tasks.for_profile(world.profile) if t.company == "acme Ltd"] == []
 
 
-def test_after_a_forged_bounce_a_missed_deadline_still_gets_its_complaint(world):
+def test_after_a_forged_bounce_a_missed_deadline_gets_its_complaint_once_answered(world):
     forge(world)
     world.cycle()
     world.profile.save_settings(auto_complaints=True)
     go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == []  # it may be true: the person says first
+    answer_bounce(world.profile, "acme", bounced=False)
     assert world.cycle().complaints == ["acme Ltd"]
-    # Nor does one stop the step after the complaint.
+    # Nor does one stop the step after the complaint, once answered.
     forge(world, number=2)
     world.cycle()
     assert world.case().status is Status.COMPLAINT_SENT
+    go_to(START + timedelta(days=80))
+    assert world.cycle().ico_ready == []
+    answer_bounce(world.profile, "acme", bounced=False)
+    assert world.cycle().ico_ready == ["acme Ltd"]
+
+
+# The question it leaves the person ------------------------------------------------------------
+
+
+def asked_about_it(world):
+    return [t for t in tasks.for_profile(world.profile) if t.key.startswith("arrived-")]
+
+
+def test_one_question_waits_for_the_person_however_many_come(world, pages):  # noqa: F811
+    for number in range(1, 9):
+        forge(world, number=number)
+    report = world.cycle()
+    assert report.inbox.doubtful == ["acme Ltd"]
+    assert "1 email may not have arrived" in summary_line(report, 1)
+    (task,) = asked_about_it(world)
+    assert task.group == tasks.DECISION and task.text.endswith("Is that right?")
+    assert (task.button, task.other) == ("Yes, it bounced", "No, ignore it")
+    page = text_of(pages.get("/needs"))
+    assert task.button in page and task.other in page
+    assert len(of_kind(world, "unmatched_bounce")) == 5
+
+
+def test_nothing_is_said_or_sent_about_them_while_the_question_waits(world, pages):  # noqa: F811
+    due = world.case().deadline_on
+    forge(world)
+    world.profile.save_settings(auto_complaints=True)
+    for day in (1, 32, 62, 95):
+        go_to(START + timedelta(days=day))
+        report = world.cycle()
+        assert not (report.complaints or report.complaints_waiting or report.ico_ready)
+        assert cycle.complaints_awaiting_approval(world.profile) == []
+        page = text_of(pages.get("/cases/acme"))
+        assert SAYS in page and "Nothing has changed." in page and "formal complaint" not in page
+    assert len(asked_about_it(world)) == 1
+    assert (world.case().status, world.case().deadline_on) == (Status.SENT, due)
+    with pytest.raises(engine.ComplaintNotDueError):
+        engine.send_complaint(world.profile, world.case(), world.transport)
+
+
+def answer_on_the_page(world, pages, value):  # noqa: F811
+    csrf = re.search(r'name="csrf" value="([^"]+)"', pages.get("/needs").text)[1]
+    sent = pages.post(
+        "/cases/acme/bounce",
+        data={"csrf": csrf, "bounced": value, "from": "needs"},
+        headers={"origin": str(pages.base_url)},
+    )
+    assert sent.status_code == 303 and sent.headers["location"] == "/needs"
+
+
+def test_yes_does_what_a_matched_bounce_does(world, pages):  # noqa: F811
+    forge(world)
+    world.cycle()
+    answer_on_the_page(world, pages, "yes")
+    assert world.case().status is Status.BOUNCED and flagged(world) == [COMPANY]
+    assert events.for_case(world.profile.conn, world.case().id)[-1]["actor"] == "you"
+    assert not asked_about_it(world)
+    world.cycle()  # Autopilot finds their new address, as after any bounce
+    assert world.case().contact == NEW
+
+
+def test_no_stands_until_another_letter_goes(world, pages):  # noqa: F811
+    forge(world)
+    world.cycle()
+    answer_on_the_page(world, pages, "no")
+    assert SAYS not in text_of(pages.get("/cases/acme"))
+    forge(world, number=2)
+    report = world.cycle()
+    assert report.inbox.doubtful == [] and not asked_about_it(world)
+    assert world.case().status is Status.SENT and flagged(world) == []
+    assert SAYS not in text_of(pages.get("/cases/acme"))
+    with pytest.raises(ProfileError):
+        answer_bounce(world.profile, "acme", bounced=True)
+    world.profile.save_settings(auto_complaints=True)
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == ["acme Ltd"]
+    forge(world, number=3)
+    assert world.cycle().inbox.doubtful == ["acme Ltd"] and asked_about_it(world)
+
+
+def test_a_reply_that_answers_our_letter_settles_the_question(world):
+    forge(world)
+    world.cycle()
+    assert asked_about_it(world)
+    answer(world, "Thank you. We have received your request and will respond within one month.")
+    world.cycle()
+    assert not asked_about_it(world) and world.case().status is Status.SENT
+
+
+def test_no_question_about_an_address_they_are_no_longer_written_to(moved):
+    forge(moved, COMPANY)
+    moved.cycle()
+    assert not asked_about_it(moved)
+    forge(moved, NEW, 2)
+    moved.cycle()
+    assert asked_about_it(moved)
 
 
 def test_a_forged_bounce_does_not_restart_the_deadline(world):
@@ -349,3 +463,74 @@ def test_the_stand_in_bounce_is_threaded_like_gmails():
         bounce_of(original, COMPANY, day=at(START)), policy=email.policy.default
     )
     assert made["In-Reply-To"] == made["References"] == "<a@example.org>"
+
+
+# A bounce of a letter that isn't the latest -------------------------------------------------------
+
+
+@pytest.fixture
+def moved(world):
+    """The first letter bounced, and Autopilot has written again to a new address."""
+    world.cycle()
+    world.first = world.sent_to(COMPANY).data
+    world.imap.add(bounce_of(world.first, COMPANY, day=at(START)))
+    world.cycle()
+    world.cycle()
+    assert world.case().status is Status.SENT and world.case().contact == NEW
+    return world
+
+
+def flagged(world):
+    rows = world.profile.conn.execute("SELECT contact FROM broker_contact_flag").fetchall()
+    return [row["contact"] for row in rows]
+
+
+def of_kind(world, kind):
+    rows = world.profile.conn.execute("SELECT path FROM message WHERE kind = ?", (kind,))
+    return [world.profile.folder / row["path"] for row in rows]
+
+
+def test_a_late_bounce_of_the_first_letter_leaves_the_new_address_alone(moved):
+    moved.imap.add(bounce_of(moved.first, COMPANY, day=at(START)))
+    report = process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    assert moved.case().status is Status.SENT and NEW not in flagged(moved)
+    assert report.bounces == report.doubtful == [] and len(of_kind(moved, "bounce")) == 2
+    raw = reply_to(moved.sent_to(NEW).data, NEW, "We have deleted all of your data.", day=at(START))
+    moved.imap.add(checked_by_gmail(raw, "acme.example"))
+    moved.cycle()
+    assert moved.case().status is Status.REMOVED
+
+
+def test_a_bounce_of_the_new_letter_still_counts(moved):
+    moved.imap.add(bounce_of(moved.sent_to(NEW).data, NEW, day=at(START)))
+    assert process_inbox(moved.profile, moved.mailbox, moved.brokers).bounces == ["acme Ltd"]
+    assert moved.case().status is Status.BOUNCED and NEW in flagged(moved)
+
+
+@pytest.mark.parametrize(("address", "counts"), [(NEW, True), (COMPANY, False)])
+def test_a_bounce_with_only_a_reference_goes_by_the_address_it_names(moved, address, counts):
+    raw = (
+        f"From: mailer-daemon@mx.example.test\nTo: me@example.org\nDate: {DAY}\n"
+        f"Message-ID: <late@mx.example.test>\nSubject: Undelivered [Ref {moved.case().ref}]\n\n"
+        f"<{address}>: 550 5.1.1 User unknown\n"
+    )
+    moved.imap.add(raw.encode())
+    report = process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    assert (report.bounces, report.doubtful) == (["acme Ltd"], []) if counts else ([], ["acme Ltd"])
+    assert moved.case().status is (Status.BOUNCED if counts else Status.SENT)
+
+
+def test_only_the_newest_few_that_nothing_matches_are_kept(moved):
+    for i in range(12):
+        moved.imap.add(
+            f"From: mailer-daemon@evil.example\nTo: x@y.example\nDate: {DAY}\n"
+            f"Message-ID: <{i}@evil.example>\n\n550 5.1.1 <{NEW}> no such user".encode()
+        )
+    process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    kept = of_kind(moved, "unmatched_bounce")
+    assert len(kept) == 5 and all(path.exists() for path in kept)
+    assert [f"<{i}@evil" in kept[i - 7].read_text() for i in range(7, 12)] == [True] * 5
+    folder = kept[0].parent
+    assert sum("evil.example" in p.read_text() for p in folder.iterdir()) == 5  # no stray files
+    again = process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    assert again.doubtful == [] and of_kind(moved, "unmatched_bounce") == kept

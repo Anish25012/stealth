@@ -19,6 +19,7 @@ from email.message import Message
 from email.utils import getaddresses
 from typing import Any
 
+from stealth.custom.email_extract import registrable
 from stealth.inbox.classifier import PUBLIC_MAIL
 
 # What is known about a reply's sender, kept with the reply.
@@ -58,6 +59,11 @@ SHARED = frozenset(
         "notion.site",
         "readthedocs.io",
         "zendesk.com",
+        "freshdesk.com",
+        "helpscoutapp.com",
+        "carrd.co",
+        "godaddysites.com",
+        "framer.website",
         "myshopify.com",
         "webflow.io",
         "windows.net",  # Azure's web and file hosting
@@ -82,6 +88,16 @@ def on(host: str, domains: Iterable[str]) -> bool:
     return any(host.endswith("." + d) for d in domains)
 
 
+def site_of(domain: str) -> str:
+    """The whole website a name belongs to, for matching: "acme.co.uk" for "privacy.acme.co.uk".
+    Where anyone can have a name of their own it is that name: the rest is their neighbours'."""
+    domain = domain.lower().strip(".")
+    shared = max((s for s in SHARED if domain.endswith("." + s)), key=len, default="")
+    if not shared:
+        return registrable(domain)
+    return domain.removesuffix("." + shared).rpartition(".")[2] + "." + shared
+
+
 def raw_headers(message: Message, name: str) -> list[str]:
     """Every header called `name`, top first, as it arrived: nothing decoded, folds undone."""
     return [
@@ -102,7 +118,12 @@ def _readable(value: str) -> str:
 
 def subject(message: Message) -> str:
     """The subject as a person reads it. Never raises: an odd one is shown as it arrived."""
-    value = raw_header(message, "Subject")[:MAX_HEADER]
+    return shown(message, "Subject")
+
+
+def shown(message: Message, name: str) -> str:
+    """The first header called `name`, only to show. Never raises, as `subject`."""
+    value = raw_header(message, name)[:MAX_HEADER]
     with suppress(HeaderParseError, LookupError, ValueError):
         value = _readable(str(make_header(decode_header(value))))
     return " ".join(value.split())
@@ -121,11 +142,58 @@ def _results(value: str) -> str:
     return results if re.fullmatch(r"[\w.-]+(?:\s+\d+)?", server.strip(), re.ASCII) else ""
 
 
-def checks_failed(headers: Message | None) -> bool:
-    return headers is not None and any(
-        FAILED_CHECK.search(_results(value))
-        for value in raw_headers(headers, "Authentication-Results")
-    )
+def checks_failed(
+    headers: Message | None, domains: Iterable[str] = (), authserv: Iterable[str] = ()
+) -> bool:
+    """Whether a check says this email isn't from the company.
+
+    `authserv`: the names the provider signs its own checks with. With one, only its header is
+    read, the top one, as the sender may have written the rest. SPF fails for any email that was
+    forwarded, and a mailing service's own signature may be broken: neither says anything about
+    the company. So it's a failure when DMARC fails, or when the company's own signature does and
+    no other of its signatures passes.
+    With none, there is nothing better to go by, and a failure in any header counts."""
+    if headers is None:
+        return False
+    if not frozenset(authserv):
+        return any(
+            FAILED_CHECK.search(_results(value))
+            for value in raw_headers(headers, "Authentication-Results")
+        )
+    results = _top_results(headers, authserv)
+    if re.search(r"\bdmarc\s*=\s*fail\b", results):
+        return True
+    names = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
+    signed = [
+        (fields[0][1], on(domain, names))
+        for fields in _clauses(results) or []
+        if fields and fields[0][0] == "dkim" and (domain := _signer(fields))
+    ]
+    broken = any(verdict in ("fail", "permerror") and theirs for verdict, theirs in signed)
+    return broken and ("pass", True) not in signed
+
+
+def _top_results(headers: Message, authserv: Iterable[str]) -> str:
+    """The person's own provider's results, in lower case, or nothing if its header isn't on top
+    or isn't plain text."""
+    value = raw_header(headers, "Authentication-Results").lower()
+    if len(value) > MAX_HEADER or not (value.isascii() and value.isprintable()):
+        return ""
+    if "=?" in value:  # an encoded word: only ever the sender's doing
+        return ""
+    server, _, results = value.partition(";")
+    name = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", server.strip(), re.ASCII)
+    return results if name and name.group(1) in {a.lower() for a in authserv} else ""
+
+
+def _signer(fields: list[tuple[str, str]]) -> str | None:
+    """The domain a DKIM result is about ("" if it names none), or None if it names two. Gmail
+    writes the identity (header.i); if the signing domain (header.d) is there too, they agree."""
+    said = dict(fields[1:])
+    identity, domain = said.get("header.i", "").rpartition("@")[2], said.get("header.d", "")
+    if identity and domain and not under(identity, [domain]):
+        return None
+    return identity or domain
 
 
 _ADDRESS = re.compile(r"[a-z0-9._+=@-]{1,254}")
@@ -152,7 +220,11 @@ def _clauses(results: str) -> list[list[tuple[str, str]]] | None:
     word, depth = "", 0
     quoted: str | None = None  # the value being read, inside its quotes
     closed = False  # a quote has just ended: only a space, comment or semicolon may follow
+    ended = False  # a semicolon has just gone: a provider always puts a space after one
     for char in results + " ":
+        if ended and char != " ":
+            return None
+        ended = False
         if depth:
             if char in '"\\':
                 return None
@@ -176,6 +248,7 @@ def _clauses(results: str) -> list[list[tuple[str, str]]] | None:
             depth = int(char == "(")
             if char == ";":
                 clauses.append([])
+                ended = True
         elif closed or char in ")\\":
             return None
         elif char == '"':
@@ -222,15 +295,7 @@ def vouched_for(
     domains = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
     if not on(from_address(headers).rpartition("@")[2], domains):
         return False
-    value = raw_header(headers, "Authentication-Results").lower()
-    if len(value) > MAX_HEADER or not (value.isascii() and value.isprintable()):
-        return False
-    if "=?" in value:  # an encoded word: only ever the sender's doing
-        return False
-    server = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", value.partition(";")[0].strip(), re.ASCII)
-    if server is None or server.group(1) not in {a.lower() for a in authserv}:
-        return False
-    clauses = _clauses(value.partition(";")[2])
+    clauses = _clauses(_top_results(headers, authserv))
     if clauses is None:
         return False
     if not clauses[-1]:
@@ -241,6 +306,8 @@ def vouched_for(
         if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", "=".join(fields[0])):
             return False
         method, verdict = fields[0]
+        if method == "dkim" and ("spf" in methods or _signer(fields) is None):
+            return False  # signatures come first: one after the sender's own words is theirs
         methods.append(method)
         seen = set()
         for key, value in fields[1:]:
@@ -259,10 +326,11 @@ def vouched_for(
 
 
 def sent_to(message: Message, own: Iterable[str]) -> bool:
-    """Whether To or Cc names one of the person's `own` addresses. A company's genuine, signed
-    email to somebody else can be sent on to them: its signature still holds."""
-    values = [*raw_headers(message, "To"), *raw_headers(message, "Cc")]
-    if sum(map(len, values)) > MAX_HEADER:
+    """Whether the one To header names one of the person's `own` addresses. A company's genuine,
+    signed email to somebody else can be sent on to them: its signature still holds, even with a
+    Cc or a second To added on the way, as a signature seldom covers a header that wasn't there."""
+    values = raw_headers(message, "To")
+    if len(values) != 1 or len(values[0]) > MAX_HEADER:
         return False
     named = {address.lower() for _name, address in getaddresses(values) if address}
     return not named.isdisjoint(a.strip().lower() for a in own if a.strip())
@@ -271,7 +339,7 @@ def sent_to(message: Message, own: Iterable[str]) -> bool:
 def check(message: Message, domains: Iterable[str], authserv: Iterable[str]) -> str:
     """What is known about who sent this: one of the four words above."""
     authserv = frozenset(authserv)
-    if checks_failed(message):
+    if checks_failed(message, domains, authserv):
         return FAILED
     if not authserv:
         return UNCHECKED
@@ -330,4 +398,6 @@ class Origin:
             return "This email wasn't addressed to you."
         if self.sender == CONFIRMED and not self.tied:
             return "Stealth couldn't match this to your request."
+        if self.sender in ("", UNCHECKED) and not self.proven:
+            return "Stealth can't tell whether this is from them."
         return ""

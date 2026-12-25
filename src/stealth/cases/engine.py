@@ -9,7 +9,6 @@ from __future__ import annotations
 import email
 import email.policy
 import hashlib
-import json
 import logging
 import secrets as pysecrets
 from collections.abc import Callable
@@ -20,7 +19,7 @@ from email.utils import parseaddr
 from pathlib import Path
 
 from stealth import autopilot
-from stealth.cases import deadlines, deliveries
+from stealth.cases import deadlines, deliveries, waiting
 from stealth.cases.state import (
     TRANSITIONS,
     Case,
@@ -394,7 +393,10 @@ def mark_sent(
     today = on or clock.local_date(jurisdiction.tz)
     deadline = deadlines.response_deadline(today, jurisdiction)
     sent = f"request sent on {today.isoformat()}" if on else "request sent"
-    waits = case.status is Status.AWAITING_FORM and _link_waits(profile, case)
+    # The form isn't confirmed until a "click to confirm" email that came first is dealt with.
+    waits = case.status is Status.AWAITING_FORM and any(
+        email.link for email in waiting.replies(profile.conn, case)
+    )
     with one_step(profile.conn):
         case = transition(
             profile.conn,
@@ -415,35 +417,45 @@ def mark_sent(
 
 
 LINK_WAITS = "their email with a link to confirm your request is still waiting"
-LINK_DAYS = 14
 
 
-def _link_waits(profile: Profile, case: Case) -> bool:
-    """A "click to confirm" email came before anybody told Stealth the form had been sent. The
-    request isn't confirmed until its link is opened, so it stays in front of the person."""
-    earliest = clock.now() - timedelta(days=LINK_DAYS)
-    return any(
-        json.loads(row["classification"]).get("kind") == "verify_link"
-        and datetime.fromisoformat(row["occurred_at"]) >= earliest
-        for row in profile.conn.execute(
-            "SELECT occurred_at, classification FROM message WHERE case_id = ? "
-            "AND direction = 'in' AND kind = 'reply' AND classification IS NOT NULL",
-            (case.id,),
-        )
-    )
+def link_confirmed(profile: Profile, case: Case) -> Case:
+    """The person used the link in a company's "click to confirm" email. That deals with such
+    emails and nothing else: see `link_dealt_with`."""
+    from stealth.inbox import verify
 
-
-def link_confirmed(profile: Profile, case: Case, *, actor: str) -> Case:
-    """The link in a company's email has been opened and the request confirmed, so there's
-    nothing left to read: back to waiting for their answer, with the deadline unchanged."""
-    if case.status is not Status.REPLIED or not case.last_request_on:
+    links = [email for email in waiting.replies(profile.conn, case) if email.link]
+    to_read = case.status in (Status.REPLIED, Status.NEEDS_YOU)
+    if not (to_read and case.last_request_on and links):
         raise ProfileError(f"{case.broker_name} has no link waiting to be confirmed.")
+    with one_step(profile.conn):
+        events.append(
+            profile.conn,
+            waiting.LINK_CONFIRMED,
+            case_id=case.id,
+            actor="you",
+            links=sorted(
+                {verify.fingerprint(url) for link in links for url in link.urls}
+            ),  # a copy may come later
+        )
+        return link_dealt_with(profile, case, actor="you")
+
+
+def link_dealt_with(profile: Profile, case: Case, *, actor: str) -> Case:
+    """A company's link has been used and the request confirmed. If another reply is waiting to
+    be read, the case stays with the person for that one. Otherwise it goes back to waiting for
+    whatever it was waiting for before, with the deadline unchanged."""
+    if waiting.replies(profile.conn, case):
+        return case
     who = "you" if actor == "you" else "Stealth"
     due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
+    back = Status.COMPLAINT_SENT if case.complained else Status.SENT
+    if waiting.before_reply(profile.conn, case) is Status.ID_REQUESTED:
+        back = Status.ID_REQUESTED
     return transition(
         profile.conn,
         case,
-        Status.COMPLAINT_SENT if case.complained else Status.SENT,
+        back,
         actor=actor,
         reason=f"{who} confirmed the request with the link they emailed{due}",
     )
@@ -632,7 +644,7 @@ def confirm(profile: Profile, broker: str, outcome: str) -> Case:
     if outcome == "info_supplied":
         return _clock_restarted(profile, case, jurisdiction_of(profile))
     if outcome == "link_confirmed":
-        return link_confirmed(profile, case, actor="you")
+        return link_confirmed(profile, case)
     if outcome not in OUTCOMES:
         choices = ", ".join([*OUTCOMES, "info_supplied", "link_confirmed"])
         raise ProfileError(f"Unknown outcome '{outcome}'.", hint=f"Choose from: {choices}.")
@@ -775,6 +787,11 @@ def send_complaint(
         raise ComplaintNotDueError(
             f"A formal complaint has already been sent to {case.broker_name}.",
             hint="Nothing more was sent. They have until the date on the company's page to answer.",
+        )
+    if waiting.unsure_bounce(profile.conn, case) is not None:
+        raise ComplaintNotDueError(
+            f"An email says your letter to {case.broker_name} didn't arrive. Nothing was sent.",
+            hint="Say whether that's right first, under Needs you.",
         )
     person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
     if not case.contact:

@@ -1268,8 +1268,15 @@ def classify(
     urls = tuple(dict.fromkeys(links_in(words)))
     auto = AUTO_SUBJECT.search(subject or "") is not None
     if headers is not None:
-        submitted = str(headers.get("Auto-Submitted", "")).lower()
-        auto = auto or submitted.startswith("auto-") or bool(headers.get("X-Autoreply"))
+        # As they arrived: having Python make sense of them can take it a while.
+        for name, value in headers.raw_items():
+            auto = auto or (
+                (
+                    name.lower() == "auto-submitted"
+                    and str(value).strip().lower().startswith("auto-")
+                )
+                or (name.lower() == "x-autoreply" and bool(str(value).strip()))
+            )
     scores: dict[str, float] = {}
     best: dict[str, tuple[float, str]] = {}
     sentences = _sentences(text)

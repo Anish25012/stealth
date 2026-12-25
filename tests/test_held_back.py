@@ -1,10 +1,11 @@
 """What this version holds back for everyone, exactly as it ships.
 
-Three things wait for a further safety review and are switched off in code, with nothing in
+Four things wait for a further safety review and are switched off in code, with nothing in
 the app that can switch them on: filling in a company's web form, opening a confirmation link
-that goes through another site (an email service's tracking address), and pressing a
-confirmation button on a page. Each is left for the person under Needs you.
-A fourth goes with them: no link from an email is ever put on a button (`tasks.LINK_BUTTON`).
+that goes through another site (an email service's tracking address), pressing a confirmation
+button on a page, and opening the link in an email that doesn't answer our letter, going by a
+web form sent lately. Each is left for the person under Needs you.
+A fifth goes with them: no link from an email is ever put on a button (`tasks.LINK_BUTTON`).
 
 The features' own tests (test_forms_*.py, test_verify_relay.py) switch them on with the
 `held_back_features_on` fixture. Nothing here does.
@@ -29,8 +30,8 @@ from stealth.forms.window import FormWindow
 from stealth.inbox import verify
 from stealth.inbox.processor import process_inbox
 from stealth.profiles.models import DEFAULT_SETTINGS, Settings
-from stealth_app import tasks
-from tests.helpers import email_broker, registry
+from stealth_app import tasks, views
+from tests.helpers import checked_by_gmail, email_broker, form_broker, registry
 from tests.test_dashboard import app, client, demo, post, real, wait_for_job  # noqa: F401
 from tests.test_forms_flow import setup, site  # noqa: F401
 from tests.test_lifecycle import START, World, at, go_to
@@ -49,6 +50,7 @@ ID = "orbit-data"
 def test_all_of_it_ships_switched_off():
     assert (flow.AVAILABLE, flow.AUTO_ALLOWED) == (False, False)
     assert (verify.RELAYS_ALLOWED, verify.PRESS_ALLOWED) == (False, False)
+    assert verify.FORM_TIE_ALLOWED is False
     assert tasks.LINK_BUTTON is False
 
 
@@ -59,7 +61,7 @@ def test_all_of_it_ships_switched_off():
 def visit(monkeypatch):
     monkeypatch.setattr(verify, "_NO_SITE", tuple(x for x in verify._NO_SITE if x != "test"))
 
-    def run(link, *answers):
+    def run(link, *answers, by_form=False):
         fetched, looked_up = [], []
 
         def fetch(request):
@@ -71,7 +73,14 @@ def visit(monkeypatch):
             return ["8.8.8.8"]
 
         result = verify.follow(
-            [link], DOMAINS, None, proven=True, confident=True, fetch=fetch, resolve=resolve
+            [link],
+            DOMAINS,
+            None,
+            proven=True,
+            by_form=by_form,
+            confident=True,
+            fetch=fetch,
+            resolve=resolve,
         )
         return result, fetched, looked_up
 
@@ -106,6 +115,12 @@ def test_a_link_stealth_would_refuse_anyway_is_not_called_held_back(visit):
     result = verify.follow([HUBSPOT], DOMAINS, vouched, confident=True, fetch=None, resolve=None)
     assert (result.done, result.held) == (False, False)
     assert "couldn't match this email to our letter" in result.why
+
+
+def test_a_web_form_sent_lately_is_not_enough_to_open_a_link(visit):
+    result, fetched, looked_up = visit(OWN, by_form=True)
+    assert not result.done and result.held and fetched == looked_up == []
+    assert "can't tell which request this link belongs to" in result.why
 
 
 def test_a_confirmation_button_is_not_pressed(visit):
@@ -374,3 +389,105 @@ def test_the_app_offers_no_form_filling_even_if_the_setting_is_stored(client, de
             e for e in events.for_case(profile.conn, case.id) if e["type"].startswith("form")
         ]
         assert engine.jurisdiction_of(profile) is not None  # the profile still opens
+
+
+# An email only a web form ties to the person ------------------------------------------------------
+
+
+@pytest.fixture
+def gmail(world):
+    """The one kind of mailbox where Stealth can tell who sent an email."""
+    account = replace(world.profile.mail_account(), provider="gmail-password")
+    world.profile.save_mail_account(account, password="pw")
+    return world
+
+
+@pytest.fixture
+def form(gmail, monkeypatch):
+    """A company with only a web form, which the person has filled in."""
+    world = gmail
+    world.brokers = registry(email_broker("acme"), form_broker("formco"))
+    world.cycle()
+    engine.form_done(world.profile, "formco")
+
+    def never(*args):
+        raise AssertionError("a website was visited")
+
+    monkeypatch.setattr(verify, "_fetch", never)
+    monkeypatch.setattr(verify, "_resolve", never)
+    return world
+
+
+FORM_LINK = "https://formco.example/verify?secret=abc"
+
+
+def _from_formco(text=TEXT, link=FORM_LINK):
+    message = EmailMessage(policy=email.policy.SMTP)
+    message["From"], message["To"] = "noreply@formco.example", "test.person@example.org"
+    message["Subject"], message["Date"] = "Confirm your removal request", at(START)
+    message["Message-ID"] = email.utils.make_msgid(domain="formco.example")
+    message.set_content(text.format(link))
+    return checked_by_gmail(message.as_bytes(), "formco.example")
+
+
+def _about(world, kind):
+    case = find_case(world.profile.conn, "formco")
+    return [e["payload"] for e in events.for_case(world.profile.conn, case.id) if e["type"] == kind]
+
+
+def test_a_forms_confirmation_email_is_kept_for_the_person_with_the_reason(form):
+    form.imap.add(_from_formco())
+    report = process_inbox(form.profile, form.mailbox, form.brokers, follow_links=True)
+    assert report.verified == [] and report.replies == ["formco Ltd"]
+    (skipped,) = _about(form, "verify_skipped")
+    assert skipped["reason"] == (
+        "Stealth can't tell which request this link belongs to, so it's left for you"
+    )
+    assert skipped["held"] and _about(form, "link_opening") == []
+    case = find_case(form.profile.conn, "formco")
+    assert case.status is Status.REPLIED and case.deadline_on
+    (task,) = [t for t in tasks.for_profile(form.profile) if t.company == "formco Ltd"]
+    assert (task.button, task.href) == ("Read the reply", "/cases/formco")
+    _no_button_leaves_the_app(form)
+    # The address is there to copy, and the person can say they have used it.
+    message = views.latest_reply(form.profile, case)
+    assert message.link == FORM_LINK
+    assert "link_confirmed" in dict(views.outcomes_for(case))
+    after = engine.confirm(form.profile, "formco", "link_confirmed")
+    assert after.status is Status.SENT and after.deadline_on == case.deadline_on
+
+
+def test_saying_the_form_went_keeps_the_email_listed_and_opens_nothing(gmail, monkeypatch):
+    """The usual order: the form, its email, and only then "I've filled in their form"."""
+    world = gmail
+    world.brokers = registry(email_broker("acme"), form_broker("formco"))
+    world.cycle()
+    monkeypatch.setattr(verify, "_fetch", None)
+    world.imap.add(_from_formco())
+    process_inbox(world.profile, world.mailbox, world.brokers, follow_links=True)
+    engine.form_done(world.profile, "formco")
+    for _day in range(3):
+        report = process_inbox(world.profile, world.mailbox, world.brokers, follow_links=True)
+        assert report.verified == [] and _about(world, "link_opening") == []
+        assert "formco Ltd" in [t.company for t in tasks.for_profile(world.profile)]
+    assert "couldn't match this email" in _about(world, "verify_skipped")[-1]["reason"]
+    assert len(_about(world, "verify_skipped")) == 1  # said once, not every day
+
+
+@pytest.mark.parametrize("answers_us", [True, False])
+def test_only_an_email_that_answers_our_letter_has_its_link_opened(gmail, monkeypatch, answers_us):
+    world, opened = gmail, []
+    page = verify.Response(200, "Your removal request has been confirmed.")
+    monkeypatch.setattr(verify, "_fetch", lambda request: opened.append(request.url) or page)
+    monkeypatch.setattr(verify, "_resolve", lambda host: ["8.8.8.8"])
+    world.cycle()
+    link, address = "https://acme.example/verify?secret=abc", "privacy@acme.example"
+    words = "To confirm your removal request, please click the link below:\n\n{}"
+    raw = reply_to(world.sent_to(address).data, address, words.format(link), day=at(START))
+    if not answers_us:
+        kept = (b"in-reply-to:", b"references:", b"subject:")
+        raw = b"\r\n".join(x for x in raw.split(b"\r\n") if not x.lower().startswith(kept))
+    world.imap.add(checked_by_gmail(raw, "acme.example"))
+    report = process_inbox(world.profile, world.mailbox, world.brokers, follow_links=True)
+    assert opened == ([link] if answers_us else [])
+    assert report.verified == (["acme Ltd"] if answers_us else [])
