@@ -243,6 +243,29 @@ are in 0.5.0 too). After it: merge, whole suite, one more focused review of the 
 state, then release. The release notes must be changed to match (form confirmations are
 always left to the person; relays stay off).
 
+**Third ordinary-use review of the links (25 December, at ddafd9b): NOT YET until five
+small things are fixed** (probes `stealth-051-rev3-safety\tests\test_safety3_*.py`,
+copies in `stealth-051-links\probes4\`; all added to round four): a REAL bounce that
+quotes nothing of our letter now loses the case (complaint to a dead address on day 32,
+"complain to the ICO" on day 62): it gets a Needs you item with "Yes, it bounced" / "No,
+ignore it" and holds the complaint meanwhile; a waiting confirmation email leaves Needs
+you if the form is recorded 15+ days later; "I've confirmed it myself" can discard an ID
+request or unread reply, and isn't offered after the deadline; honest signed mail with
+an SPF softfail (forwarded) or a mailing service's failing second signature is called
+"failed its sender checks"; pages such as "submitted: an email is on its way with a link
+to confirm" are read as confirmed (0.5.0 too). **Honest cost of the new sender rule, by
+its matrix (17 sender shapes x 10 reply texts, run against v0.5.0 too):** in a Gmail
+mailbox, replies now WAIT for the person when they come from the company's domain with
+SPF only and no DMARC, Microsoft 365 / Google Workspace default signing, a helpdesk
+(Zendesk, OneTrust), a parent company or another country's domain, or with the person in
+Bcc; on other mailboxes replies behave as in 0.5.0 but no confirmation link is opened.
+Its GUESS for 60 companies: about 5 to 10 more items under Needs you than 0.5.0 on Gmail,
+3 to 6 more on other mailboxes. Safest way to win some back later: fill in
+`reply_domains` (exact helpdesk hosts and parent domains) for the 197 core companies;
+only 4 of 612 have it. Left for later: a backup restored from before a visit reopens the
+link; OneTrust confirmation emails matched to no company are never shown (6+ form
+addresses are on onetrust.com).
+
 **Web-form safety fixes built (`forms-051`, 5a72a41..38bbae9, 25 December; NOT merged,
 NOT in 0.5.1, not reviewed).** `forms/gate.py` (a CONNECT-only proxy: the form window's
 only way out; shut from the first typed character until Send, then one connection for
