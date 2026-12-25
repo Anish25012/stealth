@@ -479,13 +479,16 @@ def inbox(profile_id: ProfileOption = None) -> None:
     for name in report.acknowledged:
         typer.echo(f"  {name}: acknowledged your request. The deadline still stands.")
     for name in report.replies:
+        case = cases.get(name)
         if (
-            cases[name].status is Status.BOUNCED
-            or Status.REMOVED in TRANSITIONS[cases[name].status]
+            case
+            and case.status is not Status.BOUNCED
+            and Status.REMOVED not in TRANSITIONS[case.status]
         ):
-            typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
-        else:  # settled, or not written to yet: `confirm` has nothing to record
+            # Settled, or not written to yet: `confirm` has nothing to record.
             typer.echo(f"  Reply from {name}: read it in your mailbox. There's nothing to confirm.")
+        else:
+            typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
     for name in report.bounces:
         typer.secho(f"  {name}: the address bounced.", fg=typer.colors.YELLOW)
     for name in report.doubtful:
