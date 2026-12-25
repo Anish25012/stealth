@@ -227,7 +227,7 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
         allowed = {value for value, _label in views.outcomes_for(case)}
         sure = reading.confident or reading.kind == classifier.REMOVED
         # One click is too easy an answer to an email that may not be from them.
-        if outcome in allowed and sure and reading.origin.sender != sender.FAILED:
+        if outcome in allowed and sure and reading.origin.counts:
             return Task(
                 f"confirm-{case.id}",
                 name,

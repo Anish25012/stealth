@@ -336,4 +336,6 @@ class Origin:
             return "This email wasn't addressed to you."
         if self.sender == CONFIRMED and not self.tied:
             return "Stealth couldn't match this to your request."
+        if self.sender in ("", UNCHECKED) and not self.proven:
+            return "Stealth can't tell whether this is from them."
         return ""

@@ -223,7 +223,10 @@ def test_a_forged_emails_link_is_never_clickable_on_the_company_page(
     page = client.get(f"/cases/{case.broker_id}").text
     links = re.findall(r"<a [^>]*evil\.example[^>]*>", page)
     assert bool(links) is vouched
-    warned = "Stealth couldn't confirm who sent the email, so the address isn't a link."
+    warned = (
+        "Stealth couldn't confirm that the email is theirs and answers your request, so the "
+        "address isn't a link."
+    )
     assert (warned in unescape(page)) is not vouched
     assert "redirect?to=https://evil.example/phish" in unescape(page)  # to read, either way
 

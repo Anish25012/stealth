@@ -1,6 +1,7 @@
 """Reading the inbox when something goes wrong: forged, odd and enormous emails, being stopped
 half-way, and a person who answers at the same moment. Made-up companies, no network."""
 
+import json
 import logging
 import time
 from contextlib import suppress
@@ -418,3 +419,80 @@ def test_an_email_nobody_can_read_can_still_be_shown(world, body):  # noqa: F811
     world.imap.add(checked_by_gmail(message.as_bytes(), "acme.example"))
     read(world)
     assert "Hello" in views.latest_reply(world.profile, world.case()).body
+
+
+# What the pages let the person do with it ---------------------------------------------------------
+
+THEIRS = "https://acme.example/your-privacy-choices"
+
+
+@pytest.mark.parametrize(
+    ("origin", "link", "clickable"),
+    [
+        ({}, THEIRS, True),
+        ({"tied": True, "proven": False}, THEIRS, False),  # only a web form sent lately
+        ({"sender": "unconfirmed"}, THEIRS, False),
+        ({"sender": "unchecked"}, THEIRS, False),
+        ({"sender": "failed"}, THEIRS, False),
+        ({"addressed": False}, THEIRS, False),
+        ({}, "https://acme.example.evil.example/form", False),
+        ({}, "https://evil.example\\@acme.example/form", False),
+        ({}, "http://acme.example/form", False),
+        ({}, "https://forms.elsewhere.example/acme", False),
+    ],
+)
+def test_their_form_is_a_link_only_in_an_email_that_is_surely_theirs(
+    world,  # noqa: F811
+    origin,
+    link,
+    clickable,
+):
+    answers(world, "Please use our web form to make your request: https://acme.example/form")
+    read(world)
+    conn = world.profile.conn
+    row = conn.execute("SELECT id, classification FROM message WHERE direction = 'in'").fetchone()
+    stored = json.loads(row["classification"])
+    assert stored["kind"] == "form_required" and stored["proven"] and stored["addressed"]
+    stored |= {"urls": [link], **origin}
+    conn.execute(
+        "UPDATE message SET classification = ? WHERE id = ?", (json.dumps(stored), row["id"])
+    )
+    suggested = views.suggestion(world.profile, world.case(), {"acme.example"})
+    assert suggested.link == (link if clickable else None)
+    assert suggested.address == (link if origin else None)
+
+
+@pytest.mark.parametrize("gmail", [True, False])
+@pytest.mark.parametrize("forged", [True, False])
+def test_a_quick_click_is_only_for_an_email_that_is_surely_theirs(world, gmail, forged):  # noqa: F811
+    if not gmail:
+        account = replace(world.profile.mail_account(), provider="smtp")
+        world.profile.save_mail_account(account, password="pw")
+    text = "We hold no personal data about you. Please provide us with more details."
+    if forged:
+        message = EmailMessage()
+        message["From"], message["To"], message["Date"] = "privacy@acme.example", ME, at(START)
+        message["Message-ID"], message["Subject"] = "<1@evil.example>", "Your data"
+        message.set_content(DELETED)
+        world.imap.add(checked_by_gmail(message.as_bytes(), "evil.example"))
+    else:
+        answers(world, "We may have deleted some of your data. " + text)
+    read(world)
+    conn = world.profile.conn
+    conn.execute(
+        "UPDATE message SET classification = json_set(classification, '$.kind', 'removed') "
+        "WHERE direction = 'in'"
+    )
+    (task,) = [
+        t
+        for t in tasks.for_profile(world.profile, brokers=world.brokers)
+        if t.company == "acme Ltd"
+    ]
+    if not forged:
+        assert task.group == tasks.QUICK and task.post == {"outcome": "removed"}
+        return
+    assert task.group == tasks.DECISION and task.post == {}
+    assert task.button == "Read the reply"
+    assert (
+        "couldn't confirm who sent this" if gmail else "can't tell whether this is"
+    ) in task.text

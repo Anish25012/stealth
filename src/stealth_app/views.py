@@ -415,8 +415,9 @@ class Suggestion:
     confident: bool
     outcome: str | None  # the answer to preselect, if it's one of the choices
     advice: str
-    # A web form's address, only when it's on the company's own website. `link` can be opened;
-    # `address` is only shown, because nothing proves who sent the email it came from.
+    # A web form's address, only when it's on the company's own website. `link` can be opened:
+    # the email is vouched for, addressed to the person and answers our letter. `address`, from
+    # any other email, is only shown.
     link: str | None
     address: str | None = None
 
@@ -433,12 +434,14 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
     domains = {d.lower() for d in domains} | {case.broker_domain.lower()}
     if case.contact:
         domains.add(case.contact.rsplit("@", 1)[-1].lower())
+    domains = {d for d in domains if not classifier.PUBLIC_MAIL.fullmatch(d)}
     # The same test the inbox makes before it opens a link itself: plain HTTPS on the
     # company's own name, with no sign-in part, odd port or backslash. A browser reads
     # "https://elsewhere.test\\@company.example/" as elsewhere.test.
     found = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
     if reading.kind != classifier.FORM_REQUIRED:
         found = None
+    openable = reading.origin.trusted and reading.origin.proven
     return Suggestion(
         kind=reading.kind,
         label=reading.label,
@@ -449,8 +452,8 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
         else ADVICE.get(reading.kind, ""),
-        link=found if reading.origin.trusted else None,
-        address=None if reading.origin.trusted else found,
+        link=found if openable else None,
+        address=None if openable else found,
     )
 
 
