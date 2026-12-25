@@ -644,6 +644,33 @@ def test_off_stops_the_complaints(four):
     assert report.complaints == [] and len(report.complaints_waiting) == 3
 
 
+class ToldToStop(Watch):
+    """Something else says stop in the first wait, such as a new sending mailbox: the settings
+    still allow everything that was going to be sent."""
+
+    told = False
+
+    def pause(self, seconds=None):
+        self.told = self.told or seconds is not None
+
+    def carry_on(self):
+        return not self.told
+
+
+@pytest.mark.parametrize("kind", ["follow-ups", "complaints"])
+def test_being_told_to_stop_is_enough(four, kind):
+    if kind == "follow-ups":
+        for company in COMPANIES:
+            four.reply(company, VERIFY_IDENTITY)
+    else:
+        four.profile.save_settings(auto_complaints=True)
+        go_to(date(2026, 2, 20))
+    before = len(four.smtp.delivered)
+    args = (four.profile, four.brokers, four.transport, four.mailbox)
+    cycle.run_cycle(*args, watch=ToldToStop())
+    assert len(four.smtp.delivered) - before == 1
+
+
 def test_off_stops_the_emails_about_an_extra_address(four):
     profile = four.profile
     profile.save_person(replace(profile.person(), emails=[*profile.person().emails, "x@y.example"]))
