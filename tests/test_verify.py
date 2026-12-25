@@ -274,6 +274,9 @@ EVIL = "dmarc=pass header.from=evil.example"
         f'spf=pass ="a"; {FORGED_PASS}',
         f'{FORGED_PASS} header.b="b/VhAh3a',
         f'{FORGED_PASS} header.b="',
+        # A quoted value that something follows straight away, and a name with no "=".
+        'dkim=pass header.b="a"header.i=@acme.example',
+        f'{FORGED_PASS} header.bx"aa"',
         # Values that aren't what that property holds.
         f'{FORGED_PASS} header.b=""',
         f'{FORGED_PASS} header.b="{"a" * 17}"',

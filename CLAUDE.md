@@ -161,10 +161,12 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   only if all of this holds; anything else goes to Needs you, without a clickable link.
   - The sender is vouched for (`inbox/sender.py`): the mailbox's own provider says DKIM or DMARC
     passed for the company's own domain, no check failed, and there is one From header, with one
-    address, on that domain. Headers are read raw: encoded words, quotes or backslashes in what is
-    checked mean "not confirmed". It's addressed (To or Cc) to one of the person's own addresses.
-    Only the top Authentication-Results header counts, and only under that provider's name (`providers.authserv_ids`). Only Gmail's is known for
-    certain, so with an iCloud, Yahoo or other mailbox no link is opened.
+    address, on that domain. Headers are read raw, once, by a strict tokenizer (`_clauses`): an
+    encoded word, a backslash, a quote in a comment or anywhere but round a listed value of the
+    right shape means "not confirmed". It's addressed (To or Cc) to one of the person's own
+    addresses. Only the top Authentication-Results header counts, and only under that provider's
+    name (`providers.authserv_ids`). Only Gmail's is known for certain, so with an iCloud, Yahoo
+    or other mailbox no link is opened.
   - The email is tied to the request: it answers our letter (thread or reference), or the
     company's web form was sent, or may have been, in the last 14 days
     (`processor._form_sent_lately`). An answer to our letter alone proves nothing about who sent it.
@@ -179,7 +181,8 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   - The page is confirmed only if a sentence in sight says so, plainly, about the request, with no
     "will", "if" or "once", and nothing on it, hidden parts included, refuses, asks for more
     (ID, a code, another email) or leaves a form or button (a site search and a cookie notice
-    don't count). When in doubt it isn't confirmed.
+    don't count). A sentence the page's own `<style>` block hides confirms nothing; external style
+    sheets and scripts aren't seen. When in doubt it isn't confirmed.
   - A button is pressed only on a page with one form, nothing in it but tokens, and a sentence that
     says it confirms the removal. Once pressed, every later message says so.
   - Each page of theirs is opened once for the whole profile: its address's SHA-256 is recorded
