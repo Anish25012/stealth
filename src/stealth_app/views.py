@@ -518,7 +518,7 @@ EVENT_TEXT = {
     "sender_request_skipped": "You chose not to write from your other address",
     "link_opening": "Autopilot went to open their confirmation link",
     "link_replayed": "Stealth left the link in this old email unopened",
-    "link_repeated": "They sent a confirmation link that Autopilot had already opened",
+    "link_repeated": "They sent a confirmation link that had already been used",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",

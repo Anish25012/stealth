@@ -35,6 +35,7 @@ class Email:
     confident: bool
     proven: bool  # it answers our letter
     sender: str
+    urls: tuple[str, ...] = ()
 
     @property
     def link(self) -> bool:
@@ -60,6 +61,7 @@ def _emails(conn: Connection, case: Case) -> list[Email]:
                 bool(data.get("confident")),
                 bool(data.get("proven")),
                 str(data.get("sender", "")),
+                tuple(data.get("urls", ())),
             )
         )
     return found

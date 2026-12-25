@@ -28,8 +28,8 @@ from stealth.cases import engine
 from stealth.cases.state import Case
 from stealth.custom import store as custom
 from stealth.custom.blocklist import Blocklist, BlocklistUnavailable
-from stealth.custom.email_extract import registrable
 from stealth.db import events
+from stealth.inbox.sender import site_of
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -70,7 +70,7 @@ def parent_groups(brokers: Iterable[Broker]) -> dict[str, frozenset[str]]:
     """Domains Stealth's list knows belong together, such as a brand and its parent company."""
     groups: dict[str, frozenset[str]] = {}
     for broker in brokers:
-        group = frozenset(registrable(d) for d in broker.all_domains if d)
+        group = frozenset(site_of(d) for d in broker.all_domains if d)
         if len(group) > 1:
             for domain in group:
                 groups[domain] = groups.get(domain, frozenset()) | group
@@ -81,7 +81,7 @@ def _page_check(candidate: dict[str, object], domain: str) -> Check:
     label = "Found on their own privacy or contact page"
     page = str(candidate.get("page") or "")
     parts = urlsplit(page)
-    if not page or registrable(parts.hostname or "") != registrable(domain):
+    if not page or site_of(parts.hostname or "") != site_of(domain):
         return Check(label, False, "The address wasn't found on the company's own website.")
     if not PRIVACY_PAGE.search(parts.path):
         return Check(
@@ -92,7 +92,7 @@ def _page_check(candidate: dict[str, object], domain: str) -> Check:
 
 def _domain_check(address: str, domain: str, parents: dict[str, frozenset[str]]) -> Check:
     label = "The address belongs to the company"
-    theirs, own = registrable(address.rsplit("@", 1)[1]), registrable(domain)
+    theirs, own = site_of(address.rsplit("@", 1)[1]), site_of(domain)
     if theirs == own:
         return Check(label, True, f"{theirs} is the company's own domain")
     if theirs in parents.get(own, frozenset()):

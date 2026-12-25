@@ -735,9 +735,9 @@ def link_to_copy(urls: Iterable[str], domains: set[str], *, vouched: bool) -> st
 _UNKNOWN_SENDER = "Stealth couldn't confirm the email really came from them"
 _NOT_TO_YOU = "this email wasn't addressed to you"
 _WHICH_REQUEST = "Stealth can't tell which request this link belongs to, so it's left for you"
-_CANT_CHECK = (
-    "Stealth can only check who sent an email in a Gmail mailbox, so this link is left for you"
-)
+_ONLY_GMAIL = "Stealth can only check who sent an email in a Gmail mailbox"
+_CANT_CHECK = f"{_ONLY_GMAIL}, so this link is left for you"
+_UNCLEAR = "the link's address doesn't show what it does, so it's left for you"
 _WRONG_ADDRESS = "the link's address suggests it does something else"
 
 
@@ -799,6 +799,9 @@ def follow(
         host = _hostname(links[0]) if links else ""
     except ValueError:
         return Result(False, None, "the link was not a valid web address")
+    if not vouched and not authserv and len(links) == 1 and fingerprint(links[0]) in set(opened):
+        # In a mailbox where nobody can be vouched for, the person needn't be asked again.
+        return Result(False, links[0], _REPEAT, repeat=fingerprint(links[0]))
     if not vouched:
         # Said together, so nobody takes "left for you to open" as "this one is fine".
         plain = len(links) == 1 and safe_url(links[0], set(known_relays))
@@ -806,7 +809,8 @@ def follow(
             return Result(
                 False,
                 links[0],
-                f"the link goes through another website ({host}), and {_UNKNOWN_SENDER}",
+                f"the link goes through another website ({host}), and "
+                + (_UNKNOWN_SENDER if authserv else _ONLY_GMAIL),
                 held=True,
             )
         return Result(False, None, _UNKNOWN_SENDER if authserv else _CANT_CHECK)
@@ -817,7 +821,10 @@ def follow(
     if not links:
         if get is not None and found:
             return Result(False, found[0], "the link isn't on the company's own website over HTTPS")
-        return Result(False, None, "Stealth couldn't find the confirmation link")
+        unclear = any(safe_url(u, domains, reserved=True) and _worth_a_look(u) for u in urls)
+        return Result(
+            False, None, _UNCLEAR if unclear else "Stealth couldn't find the confirmation link"
+        )
     link = links[0]
     # Before what the email says: a reminder may well warn of cancelling a request that is, by
     # now, confirmed.
@@ -942,12 +949,19 @@ def _hostname(url: str) -> str:
     return (urlsplit(url).hostname or "").lower()
 
 
+def _worth_a_look(url: str) -> bool:
+    """Not a picture, a policy, an unsubscribe link or a social network."""
+    decoded = unquote(url)
+    return not (
+        NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or under(_hostname(url), _SOCIAL)
+    )
+
+
 def _candidates(urls: Iterable[str], domains: set[str], confident: bool) -> list[str]:
     links = []
     for url in urls:
         host = _hostname(url)
-        decoded = unquote(url)
-        if NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or under(host, _SOCIAL):
+        if not _worth_a_look(url):
             continue
         if confirmation_links([url]) or (
             confident and urlsplit(url).scheme == "https" and not on(host, domains)

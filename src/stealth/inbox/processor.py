@@ -774,15 +774,21 @@ class Links:
     company: two of one group can send the same one."""
 
     opened: set[str] = field(default_factory=set)
-    confirmed: set[str] = field(default_factory=set)  # and the page said it was confirmed
+    confirmed: set[str] = field(default_factory=set)  # and the page, or the person, said so
     replayed: set[str] = field(default_factory=set)  # in an email read again for a rebuild
 
 
 def _links(profile: Profile, case: Case) -> Links:
     links = Links()
     for row in profile.conn.execute(
-        "SELECT type, payload FROM event WHERE id > ? AND type IN (?, ?, ?)",
-        (_request_began(profile, case)[0], "link_opening", "link_replayed", autopilot.EVENT),
+        "SELECT type, payload FROM event WHERE id > ? AND type IN (?, ?, ?, ?)",
+        (
+            _request_began(profile, case)[0],
+            "link_opening",
+            "link_replayed",
+            waiting.LINK_CONFIRMED,
+            autopilot.EVENT,
+        ),
     ):
         payload = json.loads(row["payload"])
         if row["type"] == "link_opening":
@@ -829,7 +835,7 @@ def _follow(
         below=found.below,
         letters=_letters(profile, case) if found.below else "",
         anchors=found.anchors,
-        opened=links.opened | links.replayed,
+        opened=links.opened | links.replayed | links.confirmed,
         opening=opening,
         own=own,
     )
@@ -855,7 +861,9 @@ def _follow(
                     "link_repeated",
                     case_id=case.id,
                     actor=autopilot.ACTOR,
-                    reason=result.why,
+                    reason=result.why
+                    if result.repeat in links.opened
+                    else "you had already used this link",
                 )
                 report.repeated.append(case.broker_name)
             if not untouched:

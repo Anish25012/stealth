@@ -19,6 +19,7 @@ from email.message import Message
 from email.utils import getaddresses
 from typing import Any
 
+from stealth.custom.email_extract import registrable
 from stealth.inbox.classifier import PUBLIC_MAIL
 
 # What is known about a reply's sender, kept with the reply.
@@ -58,6 +59,11 @@ SHARED = frozenset(
         "notion.site",
         "readthedocs.io",
         "zendesk.com",
+        "freshdesk.com",
+        "helpscoutapp.com",
+        "carrd.co",
+        "godaddysites.com",
+        "framer.website",
         "myshopify.com",
         "webflow.io",
         "windows.net",  # Azure's web and file hosting
@@ -80,6 +86,16 @@ def on(host: str, domains: Iterable[str]) -> bool:
     if "xn--" in host or under(host, SHARED) or PUBLIC_MAIL.fullmatch(host):
         return False
     return any(host.endswith("." + d) for d in domains)
+
+
+def site_of(domain: str) -> str:
+    """The whole website a name belongs to, for matching: "acme.co.uk" for "privacy.acme.co.uk".
+    Where anyone can have a name of their own it is that name: the rest is their neighbours'."""
+    domain = domain.lower().strip(".")
+    shared = max((s for s in SHARED if domain.endswith("." + s)), key=len, default="")
+    if not shared:
+        return registrable(domain)
+    return domain.removesuffix("." + shared).rpartition(".")[2] + "." + shared
 
 
 def raw_headers(message: Message, name: str) -> list[str]:

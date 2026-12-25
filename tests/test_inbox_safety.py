@@ -337,7 +337,9 @@ def test_a_link_replayed_by_a_rebuild_is_never_opened(world):  # noqa: F811
     raw = reply_to(letter, "privacy@acme.example", CLICK.format(ACME), day=at(START))
     raw = checked_by_gmail(raw, "acme.example")
     report = InboxReport()
-    handle(world.profile, Matcher(world.profile, world.brokers), raw, report, replayed=True)
+    matcher = Matcher(world.profile, world.brokers)
+    handle(world.profile, matcher, raw, report, replayed=True, follow_links=True)
+    assert world.asked == [] and of_type(world, "link_opening") == []
     add_reply(world, ACME)  # the reminder, in the daily check
     assert read(world).replies == ["acme Ltd"] and world.asked == []
     assert "before Stealth was rebuilt" in of_type(world, "verify_skipped")[0]["reason"]

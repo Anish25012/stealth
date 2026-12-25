@@ -422,14 +422,22 @@ LINK_WAITS = "their email with a link to confirm your request is still waiting"
 def link_confirmed(profile: Profile, case: Case) -> Case:
     """The person used the link in a company's "click to confirm" email. That deals with such
     emails and nothing else: see `link_dealt_with`."""
-    if (
-        case.status not in (Status.REPLIED, Status.NEEDS_YOU)
-        or not case.last_request_on
-        or not any(email.link for email in waiting.replies(profile.conn, case))
-    ):
+    from stealth.inbox import verify
+
+    links = [email for email in waiting.replies(profile.conn, case) if email.link]
+    to_read = case.status in (Status.REPLIED, Status.NEEDS_YOU)
+    if not (to_read and case.last_request_on and links):
         raise ProfileError(f"{case.broker_name} has no link waiting to be confirmed.")
     with one_step(profile.conn):
-        events.append(profile.conn, waiting.LINK_CONFIRMED, case_id=case.id, actor="you")
+        events.append(
+            profile.conn,
+            waiting.LINK_CONFIRMED,
+            case_id=case.id,
+            actor="you",
+            links=sorted(
+                {verify.fingerprint(url) for link in links for url in link.urls}
+            ),  # a copy may come later
+        )
         return link_dealt_with(profile, case, actor="you")
 
 

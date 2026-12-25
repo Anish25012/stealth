@@ -20,6 +20,7 @@ from stealth.cases.engine import jurisdiction_of
 from stealth.cases.state import Status, all_cases
 from stealth.core import clock
 from stealth.core.errors import ProfileError
+from stealth.inbox import sender
 from stealth.profiles.store import Profile
 from stealth_app.views import STATUS, StatusInfo, status_info
 
@@ -292,7 +293,7 @@ def build(profile: Profile, month: Month) -> Monthly:
 
     letters = complaints = replies = 0
     for row in profile.conn.execute(
-        "SELECT case_id, direction, kind, occurred_at FROM message ORDER BY id"
+        "SELECT case_id, direction, kind, occurred_at, classification FROM message ORDER BY id"
     ):
         at = _when(row["occurred_at"])
         if row["case_id"] not in news or not during(at):
@@ -300,6 +301,8 @@ def build(profile: Profile, month: Month) -> Monthly:
         if row["direction"] == "in":
             if row["kind"] in ("bounce", "unmatched_bounce"):
                 continue  # the status change says a letter didn't arrive; the other is no reply
+            if json.loads(row["classification"] or "{}").get("sender") == sender.FAILED:
+                continue  # it may not be from them
             replies += 1
             news[row["case_id"]].append((at, 1, "They replied"))
         elif row["kind"] in LETTERS:
