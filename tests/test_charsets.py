@@ -118,7 +118,7 @@ class Conn:
 def test_a_website_in_odd_letters_can_be_read_and_shown():
     title = b"<title>Acme " + HALF + b"</title>"
     for charset in ("utf-7", "unicode_escape"):
-        assert policy_fetch._ask(Conn(charset, title), "/").text == title.decode()
+        assert policy_fetch._ask(Conn(charset, title), "/").text.encode() == title
     assert policy_fetch._ask(Conn("iso-8859-1", b"caf\xe9"), "/").text == "café"
     began = time.process_time()  # nothing is left running after it is given up on
     policy_fetch._ask(Conn("punycode", b"a" * 400_000), "/")

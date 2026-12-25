@@ -29,7 +29,7 @@ LATE = START + timedelta(days=40)
 ODD = says("", b"<odd@x.test>", GROUP).replace(b"\r\n\r\n", b"\r\nContent-Type: a/b; c*\r\n\r\n")
 
 
-def from_the_group(text="Can you call us?"):
+def from_the_group(text="Can you call us? [Ref STL-0000AAAA]"):
     raw = says(text, b"<1@acme-group.example>", GROUP)
     return checked_by_gmail(raw, "acme-group.example")
 
@@ -61,7 +61,15 @@ def google(world):  # noqa: F811
     return session
 
 
-@pytest.mark.parametrize("learn", [known_by_its_group, written_to_at_its_group, added])
+def under_its_old_reference(world):  # noqa: F811
+    """What a rebuild from Gmail does: the reference its letters had comes back."""
+    world.profile.conn.execute("UPDATE cases SET ref = 'STL-0000AAAA' WHERE broker_id = 'acme'")
+
+
+LEARNT = [known_by_its_group, written_to_at_its_group, added, under_its_old_reference]
+
+
+@pytest.mark.parametrize("learn", LEARNT)
 def test_a_reply_nobody_knew_is_read_again_once_it_can_be_known(world, google, learn):  # noqa: F811
     read(world)
     assert google.fetched == ["m0", "m1", "m2"]  # nothing had changed, so none was read again
