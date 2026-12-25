@@ -324,6 +324,29 @@ pages that say "denied"/"unsuccessful"/"retain" read as confirmed. F7: quadratic
 Round five of fixes is under way on `links-051` (from f5e8bcd). The ordinary-use
 reviewer (`stealth-051-rev4-safety`) has not reported yet.
 
+**Fourth review of the links, ordinary use (25 December, at 2602a0d): NOT YET.**
+Probes `stealth-051-rev4-safety\tests\test_safety4_*.py` (copies in
+`stealth-051-links\probes7\`; I reran update/bounce/bounce2/last/more/odd: 38 fail as
+reported). Held: 26 of 26 life stories, 38 of 38 odd email shapes, two mailboxes,
+reread, the interface checks, both migrations on a profile really built by 0.5.0.
+S1 SERIOUS, NEW: after updating, emails with unusual Message-IDs are read again as new
+(0.5.0 stored `str(message.get("Message-ID"))`, 0.5.1 looks up the raw header), and
+last round's "deleted" can close this round's request; fix: recognise an email on
+file by the digest of its raw bytes. S2 SERIOUS, new for 4.x.x "gave up" bounces: a
+bounce for one person behind a shared address restarts a request the company has
+acknowledged (new letter, deadline restarts, a running complaint dropped); on the
+first check after updating a 24-company 0.5.0 profile this sent 3 new letters. S3 is
+the attacker's F10. Moderate: the bounce question isn't announced (Check now, tray,
+CLI); it is asked about a letter already acknowledged; "its website gives no other"
+said before Stealth looked; a reply after a case is settled isn't under Needs you;
+outside Gmail dkim+dmarc pass with spf=softfail is called failed. Minors m1 to m8
+(a missing stored email file gives a 500; "does nothing more until you answer" untrue
+for extra-address notes; monthly report; double click; `parsing._CONTENT`; a gap; CLI
+help). 11 of 49 rule removals unnoticed. All sent to the link worker as an addition
+to round five, except the reviewer's relaxation 1 (aligned SPF pass without DMARC
+counts for settling): a new trust rule, left for 0.5.2. The first check after
+updating must be measured again on round five (`scratchpad\rev4-safety\up.py`).
+
 **Busy fixes, round two (25 December): merged, release tip 9765c55.** `busy-051`
 7d4811b..5e05f2c, then my merge of release into it (five files clashed: `cycle.py`,
 `inbox/processor.py`, `dashboard.py`, `views.py`, `scheduler.py`; the script I used is
