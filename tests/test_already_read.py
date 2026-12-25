@@ -15,7 +15,7 @@ from stealth.cases import engine
 from stealth.cases.state import Status
 from stealth.core import clock
 from stealth.devmail.servers import _Mail, bounce_of, reply_to
-from stealth.inbox import parsing, reread, responses, sender
+from stealth.inbox import classifier, parsing, reread, responses, sender
 from stealth_app import tasks
 from tests.helpers import checked_by_gmail
 from tests.test_email_notes import pages, text_of  # noqa: F401
@@ -252,7 +252,7 @@ def two_ways(plain, html):
 
 
 def test_lines_of_a_style_sheet_are_not_taken_for_headers(world):  # noqa: F811
-    css = "content-visibility: auto; a=b; c=d;\r\n" * 3_000
+    css = "\r\ncontent-visibility:auto;" + "margin:0;" * 60 + "\r\n"
     letter = world.sent_to(COMPANY).message
     raw = (
         f"From: {COMPANY}\r\nTo: {letter['From']}\r\nSubject: Re: {letter['Subject']}\r\n"
@@ -274,4 +274,6 @@ def test_the_plain_words_are_shown_when_the_rest_is_too_much(world, pages):  # n
     world.imap.state.mail.append(_Mail(checked_by_gmail(raw, "acme.example"), at(START)))
     read(world)
     assert world.case().status is Status.REPLIED  # what wasn't read might say the opposite
+    reading = responses.latest_reading(world.profile, world.case())
+    assert (reading.kind, reading.confident) == (classifier.REMOVED, False)
     assert DELETED in text_of(pages.get("/cases/acme"))

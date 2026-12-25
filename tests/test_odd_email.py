@@ -109,11 +109,18 @@ def test_an_odd_email_from_a_company_goes_to_the_person_once(world, name):  # no
 def test_an_odd_email_with_only_our_id_in_its_headers_is_matched(world, checks):  # noqa: F811
     """Nothing in what it says can be read, so its headers are all there is to go by."""
     ours = str(world.sent_to("privacy@acme.example").message["Message-ID"]).encode()
-    raw = STRANGER + REST + b"In-Reply-To: " + ours + b"\r\nContent-Type: text/html\r\n\r\n<![1"
+    raw = (
+        STRANGER
+        + REST
+        + b"In-Reply-To: "
+        + ours
+        + b"\r\nContent-Type: text/html\r\n\r\n<p>Hello <![1"
+    )
     arrives(world, checked_by_gmail(raw, "evil.example", checks))
     assert read(world).replies == ["acme Ltd"]
-    origin = responses.latest_reading(world.profile, world.case()).origin
-    assert origin.proven and not origin.counts
+    reading = responses.latest_reading(world.profile, world.case())
+    origin = reading.origin
+    assert reading.unreadable and origin.proven and not origin.counts
     assert (origin.sender == sender.FAILED) is (checks == "fail")
 
 
@@ -195,6 +202,11 @@ def test_an_email_that_comes_to_nothing_is_read_only_once(world, monkeypatch, ra
         (b"Content-Type: a/b" + b";" * 41 + b"\r\n\r\n", "description"),
         (b"Content-Type: a/b; c=" + b'"' * 81 + b"\r\n\r\n", "description"),
         ((b"Content-Type: a/b; c=" + b"d" * 1_900 + b"\r\n") * 3, "description"),
+        (
+            b"Content-Type: message/rfc822\r\n\r\n"
+            b"Content-Type: a/b; c=" + b"d" * 2_000 + b"\r\n\r\nhi",
+            "description",
+        ),
         (nested(13), "too deep"),
         (
             b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + b"--b\r\n\r\nhi\r\n" * 201,
@@ -203,7 +215,7 @@ def test_an_email_that_comes_to_nothing_is_read_only_once(world, monkeypatch, ra
     ],
     ids=[
         "size", "lines", "boundaries", "headers", "one header", "one description", "semicolons",
-        "quotes", "descriptions", "depth", "parts",
+        "quotes", "descriptions", "an email inside", "depth", "parts",
     ],
 )  # fmt: skip
 def test_an_email_like_no_real_one_is_refused(raw, why):
