@@ -5,6 +5,7 @@ delivery never locks the person out; and Autopilot off means off, everywhere, fo
 with made-up data and mail servers on this computer.
 """
 
+import asyncio
 import re
 import threading
 import time
@@ -427,12 +428,23 @@ def test_every_page_opens_while_the_database_is_written_to(world):  # noqa: F811
             other, "credit:made-up", title="Look at your report", message="Look",
             link="/protect", due_on=NOON.date() - timedelta(days=1),
         )  # fmt: skip
-        other.conn.execute("BEGIN IMMEDIATE")
         paths = [p for p in routes(world, "GET") if not p.startswith(("/static", "/auth"))]
-        bad = [path for path in paths if world.client.get(path).status_code >= 500]
+        other.conn.execute("BEGIN IMMEDIATE")
+        held = {path: world.client.get(path).status_code for path in paths}
         other.conn.execute("ROLLBACK")
-    assert len(paths) > 20 and bad == []
+    assert len(paths) > 20
+    assert held == {path: world.client.get(path).status_code for path in paths}
     assert "Look at your report" in world.client.get("/").text  # it was only put off
+
+
+def test_a_form_put_off_hasnt_already_half_happened(world):  # noqa: F811
+    """The key goes in the password store, not the database: neither may change."""
+    key = "0123456789abcdef0123456789abcdef"
+    with world.store.open(world.id) as other:
+        other.conn.execute("BEGIN IMMEDIATE")
+        shown_calmly(world.post("/protect/breaches/key", api_key=key))
+        other.conn.execute("ROLLBACK")
+        assert breach_store.api_key(other) is None
 
 
 def test_googles_answer_isnt_used_up_at_a_bad_moment(world, monkeypatch):  # noqa: F811
@@ -899,10 +911,12 @@ def test_the_code_email_doesnt_hold_up_the_other_pages(world, monkeypatch):  # n
 
     class Slow(Letters):
         def send(self, message, bcc=None):
-            seen.append(threading.current_thread())
+            with pytest.raises(RuntimeError, match="no running event loop"):
+                asyncio.get_running_loop()  # the one every page is served from
+            seen.append(message["To"])
             super().send(message, bcc)
 
     monkeypatch.setattr(world.ws, "mail", lambda _p: (Slow(), Quiet()))
     world.post("/details/add", kind="email", value="other@example.org")
     assert world.post("/details/email/code", address="other@example.org").status_code == 303
-    assert seen and "asyncio" in seen[0].name.lower()
+    assert seen == ["other@example.org"]
