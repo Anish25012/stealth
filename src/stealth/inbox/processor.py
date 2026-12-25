@@ -702,7 +702,14 @@ def _bounced(
             with one_step(profile.conn):
                 _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
                 failed = FINAL_RECIPIENT.search(text)
-                if _names((failed.group(1) if failed else text).lower(), contact):
+                asked, settled = waiting.bounce_question(profile.conn, case)
+                # One question, however many come: the others add nothing to the history, or a
+                # flood of them would make each one slower to read than the last.
+                if (
+                    asked is None
+                    and not settled
+                    and _names((failed.group(1) if failed else text).lower(), contact)
+                ):
                     events.append(
                         profile.conn,
                         waiting.BOUNCE_UNSURE,
@@ -710,12 +717,11 @@ def _bounced(
                         contact=contact,
                         message=_newest_message(profile, case),
                     )
-                old = _drop_old_doubtful(profile, case)
-                filed = _said_it_arrived(profile, case)
+                old = _drop_old_doubtful(profile, case, keep=asked)
             for path in old:
                 with suppress(OSError):  # still in use: a stray file, and nothing points to it
                     path.unlink(missing_ok=True)
-            if not filed and case.broker_name not in report.doubtful:
+            if not settled and case.broker_name not in report.doubtful:
                 report.doubtful.append(case.broker_name)
         return
     with one_step(profile.conn):
@@ -760,14 +766,6 @@ def _newest_message(profile: Profile, case: Case) -> int:
     return int(row.fetchone()["id"])
 
 
-def _said_it_arrived(profile: Profile, case: Case) -> bool:
-    """The person has answered "no, ignore it" to such an email, and it stands for this one."""
-    answered = any(
-        event["type"] == waiting.BOUNCE_ANSWERED for event in events.for_case(profile.conn, case.id)
-    )
-    return answered and waiting.unsure_bounce(profile.conn, case) is None
-
-
 def answer_bounce(profile: Profile, broker: str, *, bounced: bool) -> Case:
     """The person's answer about an email that says their letter didn't arrive. "Yes" does what
     a bounce that Stealth can match does. "No" leaves the case as it was."""
@@ -804,13 +802,14 @@ def _letter_to(profile: Profile, message_id: str) -> str:
 KEPT_DOUBTFUL = 5  # for each company
 
 
-def _drop_old_doubtful(profile: Profile, case: Case) -> list[Path]:
+def _drop_old_doubtful(profile: Profile, case: Case, keep: int | None) -> list[Path]:
     """Anyone can send an email that says a letter didn't arrive, so only the newest few that
-    can't be matched are kept. The older ones' files are the caller's to delete."""
+    can't be matched are kept, and the one the person is asked about. The older ones' files are
+    the caller's to delete."""
     rows = profile.conn.execute(
         "SELECT id, path, sha256 FROM message WHERE case_id = ? AND kind = 'unmatched_bounce' "
-        "ORDER BY id DESC LIMIT -1 OFFSET ?",
-        (case.id, KEPT_DOUBTFUL),
+        "AND id IS NOT ? ORDER BY id DESC LIMIT -1 OFFSET ?",
+        (case.id, keep, KEPT_DOUBTFUL - (keep is not None)),
     ).fetchall()
     for row in rows:
         _remember(profile, row["sha256"], "")  # still in the mailbox, and not filed again

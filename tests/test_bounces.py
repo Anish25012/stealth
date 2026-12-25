@@ -10,7 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from stealth import addresses, cycle, rebuild
-from stealth.cases import engine
+from stealth.cases import engine, waiting
 from stealth.cases.state import Status, find_case
 from stealth.core.errors import ProfileError
 from stealth.custom.blocklist import FixedBlocklist
@@ -337,6 +337,13 @@ def test_one_question_waits_for_the_person_however_many_come(world, pages):  # n
     page = text_of(pages.get("/needs"))
     assert task.button in page and task.other in page
     assert len(of_kind(world, "unmatched_bounce")) == 5
+    # It stays about the first, which is kept, and the rest add nothing to the history: each
+    # used to be read again for every one after it, so a flood took longer and longer.
+    conn = world.profile.conn
+    log = events.for_case(conn, world.case().id)
+    assert [e["type"] for e in log].count(waiting.BOUNCE_UNSURE) == 1
+    first = conn.execute("SELECT min(id) FROM message WHERE kind = 'unmatched_bounce'").fetchone()
+    assert waiting.unsure_bounce(conn, world.case()) == first[0]
 
 
 def test_nothing_is_said_or_sent_about_them_while_the_question_waits(world, pages):  # noqa: F811
@@ -597,7 +604,8 @@ def test_a_bounce_with_only_a_reference_goes_by_the_address_it_names(moved, addr
     assert moved.case().status is (Status.BOUNCED if counts else Status.SENT)
 
 
-def test_only_the_newest_few_that_nothing_matches_are_kept(moved):
+def test_only_a_few_that_nothing_matches_are_kept(moved):
+    """The one the person is asked about, which is the first, and the newest four."""
     for i in range(12):
         moved.imap.add(
             f"From: mailer-daemon@evil.example\nTo: x@y.example\nDate: {DAY}\n"
@@ -606,7 +614,8 @@ def test_only_the_newest_few_that_nothing_matches_are_kept(moved):
     process_inbox(moved.profile, moved.mailbox, moved.brokers)
     kept = of_kind(moved, "unmatched_bounce")
     assert len(kept) == 5 and all(path.exists() for path in kept)
-    assert [f"<{i}@evil" in kept[i - 7].read_text() for i in range(7, 12)] == [True] * 5
+    for path, number in zip(kept, (0, 8, 9, 10, 11), strict=True):
+        assert f"<{number}@evil" in path.read_text()
     folder = kept[0].parent
     assert sum("evil.example" in p.read_text() for p in folder.iterdir()) == 5  # no stray files
     again = process_inbox(moved.profile, moved.mailbox, moved.brokers)

@@ -171,6 +171,13 @@ def unsure_bounce(conn: Connection, case: Case) -> int | None:
         "SELECT 1 FROM message WHERE case_id = ? AND kind = 'unmatched_bounce'", (case.id,)
     ).fetchone():
         return None
+    return bounce_question(conn, case)[0]
+
+
+def bounce_question(conn: Connection, case: Case) -> tuple[int | None, bool]:
+    """The email that question is about, if it's still open, and whether the person's answer to
+    an earlier one stands. Whatever the case's status, which `unsure_bounce` looks at too."""
+    contact = (case.contact or "").lower()
     asked: int | None = None
     settled = False
     for event, email in _history(conn, case):
@@ -178,7 +185,7 @@ def unsure_bounce(conn: Connection, case: Case) -> int | None:
         if email is not None and email.proven and email.sender != "failed":
             asked = None
         elif event["type"] == BOUNCE_UNSURE and not settled:
-            if str(payload.get("contact")).lower() == case.contact.lower():
+            if str(payload.get("contact")).lower() == contact:
                 asked = int(payload["message"])
         elif event["type"] == BOUNCE_ANSWERED:
             asked, settled = None, True
@@ -188,4 +195,4 @@ def unsure_bounce(conn: Connection, case: Case) -> int | None:
                 settled = False
             elif after == Status.SENT.value and payload.get("before") == Status.QUEUED.value:
                 asked, settled = None, False
-    return asked
+    return asked, settled

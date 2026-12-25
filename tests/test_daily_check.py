@@ -293,6 +293,10 @@ def test_whatever_goes_wrong_after_a_bounce_counts_as_the_one_try(world, monkeyp
     transition(world.profile.conn, world.case(), Status.BOUNCED, reason="test")
     monkeypatch.setattr(addresses, "readdress", Mock(side_effect=ValueError("private words")))
     lookups = addresses.Lookups(Site({}), FixedBlocklist())
+    with monkeypatch.context() as short:
+        short.setattr(addresses, "STEP_WITHIN", -1)
+        assert addresses.run(world.profile, world.brokers, lookups).held == []
+        assert addresses.bounced_due(world.profile)  # no time left: at the next check
     assert addresses.run(world.profile, world.brokers, lookups).held == ["acme Ltd"]
     assert addresses.bounced_due(world.profile) == []  # not met again tomorrow
     assert addresses.run(world.profile, world.brokers, lookups).held == []
@@ -392,6 +396,19 @@ def test_no_repeat_request_goes_while_mail_is_left(bombed):
     report = bombed.cycle()
     assert report.inbox.left and report.send.sent == [] and report.resends == []
     assert bombed.cycle().send.sent == ["acme Ltd"]
+
+
+def test_no_answer_goes_while_mail_is_left(bombed):
+    """What they wrote next, still unread, may say that it isn't needed."""
+    google = bombed.mailbox.session
+    google.mail = [
+        reply_to(bombed.sent_to(ACME).data, ACME, DETAILS, day=at(START)),
+        *map(junk, range(7)),
+    ]
+    report = bombed.cycle()
+    assert report.inbox.left and bombed.case("acme").status is Status.REPLIED
+    assert report.followups == []
+    assert bombed.cycle().followups == ["acme Ltd"]
 
 
 def test_an_email_gone_from_the_mailbox_is_forgotten(bombed):
