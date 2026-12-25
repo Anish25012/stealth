@@ -10,6 +10,7 @@ import pytest
 from stealth.cases import engine
 from stealth.cases.state import Status
 from stealth.core.errors import MailConnectionError
+from stealth.db import connection
 from stealth.devmail import servers
 from stealth.devmail.servers import reply_to
 from stealth.inbox.processor import SPAM_UNREAD, InboxReport
@@ -119,6 +120,21 @@ def test_new_mail_comes_before_what_is_read_again(world, google, monkeypatch):  
         world.profile.conn.execute("UPDATE cases SET contact = ?", (f"a@{number}.example",))
         report = read(world)
         assert google.fetched == fetched and report.left == 2 and not report.all_read
+
+
+def test_what_a_trial_copy_had_read_is_looked_at_once_more(store, monkeypatch):
+    """Before this, nobody noted which emails were about no company."""
+    migrations = connection.available_migrations()
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            connection, "available_migrations", lambda: [m for m in migrations if m[0] < 15]
+        )
+        store.create()
+        with store.open() as old:
+            old.conn.execute("INSERT INTO unreadable_mail (sha256, seen_at) VALUES ('a', 'b')")
+    with store.open() as profile:
+        (row,) = profile.conn.execute("SELECT matched_against FROM unreadable_mail").fetchall()
+        assert row["matched_against"] == ""
 
 
 def test_an_old_bounce_isnt_taken_for_one_of_a_later_letter(world):  # noqa: F811
