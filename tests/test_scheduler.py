@@ -252,3 +252,22 @@ def test_a_weekly_backup_goes_to_drive_and_a_refusal_is_said_once(store):
     with store.open(profile_id) as profile:
         said = alerts.open_alerts(profile, "backup:")
     assert [a.title for a in said] == ["Backups to Google Drive have stopped"]
+
+
+def test_the_summary_calls_only_letters_you_approved_approved():
+    """A request Autopilot emailed in place of a web form, or sent to a new address after a
+    bounce, was nobody's to approve one by one (queue item 31)."""
+    from stealth import cycle
+    from stealth_app.scheduler import summary_line
+
+    report = cycle.CycleReport()
+    report.reach.switched = ["formco"]
+    report.addresses.readdressed = ["bounced"]
+    report.autopilot_sent = ["acme"]
+    report.send.sent = ["formco", "bounced", "acme"]
+    line = summary_line(report, 0)
+    assert "approved" not in line
+    assert "1 request emailed by Autopilot in place of a web form" in line
+
+    report.send.sent.append("mine")
+    assert "1 approved letter sent" in summary_line(report, 0)

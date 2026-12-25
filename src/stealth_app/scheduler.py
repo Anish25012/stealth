@@ -362,11 +362,21 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
     found = len(report.addresses.readdressed) + len(report.addresses.redirected)
     if found:
         parts.append(f"{found} new address(es) found by Autopilot")
-    if len(report.send.sent) > len(report.autopilot_sent):
+    if report.reach.switched:
         parts.append(
-            views.plural(len(report.send.sent) - len(report.autopilot_sent), "approved letter")
-            + " sent"
+            views.plural(len(report.reach.switched), "request")
+            + " emailed by Autopilot in place of a web form"
         )
+    # Only letters the person said yes to are "approved": not the ones Autopilot lined up.
+    by_autopilot = {
+        *report.autopilot_sent,
+        *report.addresses.readdressed,
+        *report.addresses.redirected,
+        *report.reach.switched,
+    }
+    approved = [name for name in report.send.sent if name not in by_autopilot]
+    if approved:
+        parts.append(views.plural(len(approved), "approved letter") + " sent")
     if report.complaints:
         parts.append(views.plural(len(report.complaints), "formal complaint") + " sent")
     if report.complaints_waiting:
