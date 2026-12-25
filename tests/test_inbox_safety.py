@@ -159,7 +159,13 @@ def test_a_bounce_takes_time_in_proportion_too():
 def test_an_email_too_long_to_read_to_the_end_settles_nothing(world):  # noqa: F811
     """The whole of it is kept. What wasn't read might say the opposite."""
     assert classifier.classify("Re", DELETED).confident
-    for filler in ("Our office is in London. " * 3_000, "<p>x</p>" * 70_000):
+    fillers = (
+        "Our office is in London. " * 3_000,  # too many sentences
+        "<p>x</p>" * 70_000,
+        f"Our office is {'very ' * 20}big. " * 600,  # too many words
+        f"<p title='{'x' * 1_000}'>Hello.</p>" * 600,  # too much of what isn't words
+    )
+    for filler in fillers:
         reading = classifier.classify("Re", f"{DELETED}\n\n{filler}")
         assert reading.kind == classifier.REMOVED
         assert reading.cut and not reading.confident and not reading.marketing_only
