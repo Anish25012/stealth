@@ -8,11 +8,20 @@ an HTTPS link on that same site, so a lookalike or a third party's page can't be
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import urljoin, urlsplit
 
-from stealth.core.errors import StealthError
 from stealth.custom.email_extract import registrable
-from stealth.custom.policy_fetch import USER_AGENT, Fetch, _links, _robots, http_get
+from stealth.custom.policy_fetch import (
+    LOOK_UP_WITHIN,
+    Fetch,
+    http_get,
+    links,
+    may_read,
+    on_site,
+    read_page,
+    robots_of,
+)
 
 MAX_PAGES = 5
 DELETE_LINK = re.compile(
@@ -30,31 +39,27 @@ def find_deletion_page(domain: str, fetch: Fetch = http_get) -> str | None:
     home = f"https://{domain}/"
     own = registrable(domain)
 
-    def ours(url: str) -> bool:
-        parts = urlsplit(url)
-        return parts.scheme == "https" and registrable(parts.hostname or "") == own
-
-    robots = _robots(home, fetch)
+    end = time.monotonic() + LOOK_UP_WITHIN
+    robots = robots_of(home, fetch)
     queue = [home, *(urljoin(home, p) for p in COMMON_PATHS)]
     seen: set[str] = set()
     read = 0
     while queue and read < MAX_PAGES:
         url = queue.pop(0)
-        if url in seen or not ours(url) or not robots.can_fetch(USER_AGENT, url):
+        if url in seen or not on_site(url, own) or not may_read(robots, url):
             seen.add(url)
             continue
         seen.add(url)
-        try:
-            page = fetch(url)
-        except StealthError:
-            if url == home:
-                raise
+        if read and time.monotonic() > end:
+            break
+        page = fetch(url) if url == home else read_page(url, fetch)
+        if page is None:
             continue
         read += 1
-        if page.status >= 400 or not ours(page.url):
+        if page.status >= 400 or not on_site(page.url, own):
             continue
-        for link, text in _links(page.text, page.url):
-            if not ours(link):
+        for link, text in links(page.text, page.url):
+            if not on_site(link, own):
                 continue
             if DELETE_LINK.search(text) or DELETE_LINK.search(urlsplit(link).path):
                 return link.split("#")[0]

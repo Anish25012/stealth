@@ -37,9 +37,10 @@ S = Status
 _OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.REFUSED, S.NEEDS_YOU}
 
 TRANSITIONS: dict[Status, set[Status]] = {
-    S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
+    # BOUNCED, from DRAFT or QUEUED: a second letter called off, as the first was answered.
+    S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED, S.BOUNCED},
     # DRAFT: Autopilot queued it and was switched off before it went (`autopilot.stand_down`).
-    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED, S.DRAFT},
+    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED, S.DRAFT, S.BOUNCED},
     # QUEUED: Stealth found a privacy address on their site, so the letter goes by email.
     S.AWAITING_FORM: {S.SENT, S.SKIPPED, S.QUEUED},
     # ICO_READY from SENT or EXTENDED: waiting again after this round's formal complaint, and
@@ -58,7 +59,8 @@ TRANSITIONS: dict[Status, set[Status]] = {
     # A repeat request or a retry goes back to DRAFT when the person approves each send.
     S.REMOVED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
     S.NO_DATA: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
-    S.BOUNCED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
+    # SENT: the company answered the letter, so it arrived after all.
+    S.BOUNCED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.SKIPPED, S.SENT},
     S.NEEDS_YOU: {S.SENT, S.COMPLAINT_SENT, S.ICO_READY} | (_OUTCOMES - {S.NEEDS_YOU}),
     S.SKIPPED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
 }

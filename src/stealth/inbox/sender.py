@@ -152,12 +152,14 @@ def checks_failed(
     forwarded, and a mailing service's own signature may be broken: neither says anything about
     the company. So it's a failure when DMARC fails, or when the company's own signature does and
     no other of its signatures passes.
-    With none, there is nothing better to go by, and a failure in any header counts."""
+    With none, there is nothing better to go by, and a failure in any header counts, except of
+    SPF where the same header has DMARC or the company's own signature pass. That only spares an
+    honest email a warning: with no provider to believe, nothing is ever vouched for (`check`)."""
     if headers is None:
         return False
     if not frozenset(authserv):
         return any(
-            FAILED_CHECK.search(_results(value))
+            _failed_somewhere(_results(value), domains)
             for value in raw_headers(headers, "Authentication-Results")
         )
     results = _top_results(headers, authserv)
@@ -171,6 +173,19 @@ def checks_failed(
     ]
     broken = any(verdict in ("fail", "permerror") and theirs for verdict, theirs in signed)
     return broken and ("pass", True) not in signed
+
+
+def _failed_somewhere(results: str, domains: Iterable[str]) -> bool:
+    failed = {match.group(1).lower() for match in FAILED_CHECK.finditer(results)}
+    if failed != {"spf"}:
+        return bool(failed)
+    names = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
+    return not any(
+        fields[0] == ("dmarc", "pass")
+        or (fields[0] == ("dkim", "pass") and (domain := _signer(fields)) and on(domain, names))
+        for fields in _clauses(results.lower()) or []
+        if fields
+    )
 
 
 def _top_results(headers: Message, authserv: Iterable[str]) -> str:
@@ -354,6 +369,7 @@ class Origin:
     tied: bool = False  # it's about the request: proven, or the company's form was sent lately
     sender: str = ""  # one of the four words above, or nothing for a reply stored before them
     addressed: bool = True  # to one of the person's own addresses
+    earlier: bool = False  # sent before the letter it would be an answer to went
 
     @classmethod
     def of(cls, stored: Mapping[str, Any]) -> Origin:
@@ -363,6 +379,7 @@ class Origin:
             bool(stored.get("tied", proven or trusted)),
             str(stored.get("sender", "")),
             bool(stored.get("addressed", True)),
+            bool(stored.get("earlier")),
         )
 
     def stored(self) -> dict[str, object]:
@@ -372,19 +389,20 @@ class Origin:
             "sender": self.sender,
             "addressed": self.addressed,
             "trusted": self.trusted,
+            "earlier": self.earlier,
         }
 
     @property
     def trusted(self) -> bool:
         """The sender is vouched for, and the email is to the person, about the request."""
-        return self.tied and self.sender == CONFIRMED and self.addressed
+        return self.tied and self.sender == CONFIRMED and self.addressed and not self.earlier
 
     @property
     def counts(self) -> bool:
         """Whether Stealth may act on what it says without asking. Quoting a reference proves
         nothing about who wrote it, so where the provider checks senders, its word is needed."""
-        if self.sender in (FAILED, UNCONFIRMED):
-            return False
+        if self.sender in (FAILED, UNCONFIRMED) or self.earlier:
+            return False  # an answer to last time's request says nothing about this one
         return self.proven and (self.addressed or self.sender != CONFIRMED)
 
     @property
@@ -394,6 +412,8 @@ class Origin:
             return "This email failed its sender checks. It may not be from them."
         if self.sender == UNCONFIRMED:
             return "Stealth couldn't confirm who sent this."
+        if self.earlier:
+            return "This email was sent before your latest letter to them."
         if self.sender == CONFIRMED and not self.addressed:
             return "This email wasn't addressed to you."
         if self.sender == CONFIRMED and not self.tied:

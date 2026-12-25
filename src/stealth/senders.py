@@ -10,6 +10,8 @@ from functools import partial
 
 from stealth import autopilot
 from stealth.cases import deliveries, engine
+from stealth.cases import waiting as in_question
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.core import clock
 from stealth.core.errors import MayHaveGoneError, ProfileError, StealthError
@@ -235,17 +237,24 @@ def send_queued(
         room = engine.sent_today(profile, law) + refused < settings.daily_send_limit
         if not watch.next_email(delay, room=room):
             break
-        with one_step(conn):
-            case = get_case(conn, case_id)
-            if not ready(case, address):
-                continue
-            by_autopilot = autopilot.asked_for(profile, case_id, address)
-            account = next(a for a in connected(profile) if a.address.lower() == address.lower())
-            try:
+        case = get_case(conn, case_id)
+        try:
+            with one_step(conn):
+                case = get_case(conn, case_id)
+                if not ready(case, address) or in_question.unsure_bounce(conn, case) is not None:
+                    continue
+                by_autopilot = autopilot.asked_for(profile, case_id, address)
+                account = next(
+                    a for a in connected(profile) if a.address.lower() == address.lower()
+                )
                 message, transport = message_for(profile, case, account), open_transport(account)
-            except StealthError:
-                failed.append(case.broker_name)
-                continue
+        except StealthError:
+            failed.append(case.broker_name)
+            continue
+        except Exception as exc:
+            keep_to(exc, "a request from another address couldn't be written")
+            failed.append(case.broker_name)
+            continue
         try:
             get_ready(transport)
             # Saved before it goes: if Stealth stops before the record that it went, it stays
@@ -271,6 +280,10 @@ def send_queued(
             continue  # it goes back to the person
         except StealthError as exc:
             refused += not isinstance(exc, MayHaveGoneError)
+            failed.append(case.broker_name)
+            continue
+        except Exception as exc:
+            keep_to(exc, "a request from another address couldn't be sent")
             failed.append(case.broker_name)
             continue
         finally:

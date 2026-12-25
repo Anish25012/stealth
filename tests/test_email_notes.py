@@ -4,6 +4,7 @@ and what they can answer. Made-up companies, no network."""
 import re
 from datetime import timedelta
 from email.message import EmailMessage
+from email.utils import format_datetime
 from html import unescape
 
 import pytest
@@ -205,55 +206,106 @@ def test_the_address_opened_is_the_one_in_the_email(world, query, layout):  # no
     assert read(world).verified == ["formco Ltd"] and world.asked == [("GET", url)]
 
 
+COPY = "copy this address into your web browser: "
+NOT_SHOWN = (
+    "This email has a link that Stealth won't show you, because it can't be sure who wrote it."
+)
+
+
+def test_a_link_left_for_the_person_is_shown_as_text(world, pages):  # noqa: F811
+    world.answers = [Response(500)]
+    add_reply(world, ACME)
+    read(world)
+    task = task_for(world)
+    assert ACME in " ".join(task.why)
+    assert "Why Stealth left the link for you: the page didn't open (error 500)." in task.why
+    for page in (pages.get("/cases/acme"), pages.get("/needs"), email_page(world, pages)):
+        assert COPY + ACME in text_of(page)
+        assert not re.search(r"<a [^>]*verify\?secret", page.text)
+
+
+def from_their_contact_form(text, to=ME):
+    """A website's form that emails a copy of what was typed in it, to the address typed in it.
+    So the company signs it, and somebody else wrote it."""
+    raw = (
+        f"From: Acme <noreply@acme.example>\r\nTo: {to}\r\nSubject: Copy of your message\r\n"
+        f"Date: {format_datetime(at(START))}\r\nMessage-ID: <form1@acme.example>\r\n\r\n{text}"
+    )
+    return checked_by_gmail(raw.encode(), "acme.example")
+
+
+@pytest.mark.parametrize("link", ["https://acme-privacy.test/confirm?token=abc", ACME])
+@pytest.mark.parametrize("to", [ME, "somebody.else@example.org"])
+def test_a_link_a_stranger_can_have_sent_is_not_shown_to_use(world, pages, to, link):  # noqa: F811
+    world.imap.add(from_their_contact_form(CLICK.format(link), to))
+    read(world)
+    assert world.asked == [] and world.case().status is Status.REPLIED
+    assert link not in " ".join(task_for(world).why)
+    for page in (pages.get("/cases/acme"), pages.get("/needs"), email_page(world, pages)):
+        assert NOT_SHOWN in text_of(page) and "copy this address" not in text_of(page)
+        assert "Go to their website yourself instead" in text_of(page)
+
+
 @pytest.mark.parametrize("layout", ["plain", "html"])
-def test_a_link_left_for_the_person_is_shown_as_text(world, pages, layout):  # noqa: F811
+def test_a_web_forms_link_is_not_shown_to_use(world, pages, layout):  # noqa: F811
+    """A form was sent, but nothing in the email shows it answers that form."""
     engine.form_done(world.profile, "formco")
     world.answers = [Response(500)]
     form_email(world) if layout == "plain" else html_email(world)
     read(world)
-    task = task_for(world, "formco Ltd")
-    assert FORMCO in " ".join(task.why)
-    assert "Why Stealth left the link for you: the page didn't open (error 500)." in task.why
-    for page in (
-        pages.get("/cases/formco"),
-        pages.get("/needs"),
-        email_page(world, pages, "formco"),
-    ):
-        assert "copy this address into your web browser: " + FORMCO in text_of(page)
-        assert not re.search(r"<a [^>]*verify\?secret", page.text)
+    page = text_of(pages.get("/cases/formco"))
+    assert NOT_SHOWN in page and COPY not in page
+
+
+@pytest.mark.parametrize("ours", [True, False])
+def test_words_that_may_not_be_theirs_are_marked_as_the_emails(world, ours):  # noqa: F811
+    text = "Please send a copy of your passport to privacy@evil.example."
+    answers(world, text, checks="pass" if ours else "fail")
+    read(world)
+    case = world.case()
+    row = next(r for r in views.rows(world.profile) if r.case.id == case.id)
+    reading = responses.latest_reading(world.profile, case)
+    why = " ".join(tasks._why(row, reading))
+    assert ("The email says: \u201c" in why) is not ours
+    assert ("The sentence that decided it" in why) is ours
+    assert task_for(world).text.startswith("Someone who says they're acme Ltd wants") is not ours
+    assert views.suggestion(world.profile, case, set()) is None or (
+        views.suggestion(world.profile, case, set()).theirs is ours
+    )
 
 
 @pytest.mark.parametrize(
     "links",
     [
-        f"{FORMCO} {FORMCO}2",  # which one?
-        "https://formco.example/verify/cancel?t=1",
-        "https://formco.example@evil.example/verify?t=1",
-        "http://formco.example/verify?t=1",
+        f"{ACME} {ACME}2",  # which one?
+        "https://acme.example/verify/cancel?t=1",
+        "https://acme.example@evil.example/verify?t=1",
+        "http://acme.example/verify?t=1",
+        HUBSPOT,  # somebody else's website
     ],
 )
 def test_a_link_stealth_cant_vouch_for_is_not_offered_to_copy(world, pages, links):  # noqa: F811
-    engine.form_done(world.profile, "formco")
-    form_email(world, links)
+    add_reply(world, links)
     read(world)
-    page = text_of(pages.get("/cases/formco"))
+    page = text_of(pages.get("/cases/acme"))
     assert "Open the email in your own mailbox to use its link." in page
     assert "copy this address" not in page and world.asked == []
 
 
-def test_a_mailbox_that_checks_nothing_offers_only_the_companys_own_link(
+def test_a_mailbox_that_checks_nothing_shows_no_link(
     world,  # noqa: F811
     pages,
     monkeypatch,
 ):
     monkeypatch.setattr(providers, "authserv_ids", lambda _account: frozenset())
-    for link, offered in ((HUBSPOT, False), (ACME, True)):
+    for link in (HUBSPOT, ACME):
         letter = world.sent_to("privacy@acme.example").data
         raw = reply_to(letter, "privacy@acme.example", CLICK.format(link), day=at(START))
         world.imap.add(raw)  # nothing in it from Gmail's own checks
         read(world)
         assert world.asked == []
-        assert ("copy this address" in text_of(pages.get("/cases/acme"))) is offered
+        page = text_of(pages.get("/cases/acme"))
+        assert "copy this address" not in page and NOT_SHOWN in page
 
 
 # What came of it --------------------------------------------------------------------------------

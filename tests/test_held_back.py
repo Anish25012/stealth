@@ -449,9 +449,10 @@ def test_a_forms_confirmation_email_is_kept_for_the_person_with_the_reason(form)
     (task,) = [t for t in tasks.for_profile(form.profile) if t.company == "formco Ltd"]
     assert (task.button, task.href) == ("Read the reply", "/cases/formco")
     _no_button_leaves_the_app(form)
-    # The address is there to copy, and the person can say they have used it.
+    # Its address isn't shown to use: nothing in the email proves it answers the form. The person
+    # can still say they have used it.
     message = views.latest_reply(form.profile, case)
-    assert message.link == FORM_LINK
+    assert message.link == "" and "Stealth won't show you" in message.link_note
     assert "link_confirmed" in dict(views.outcomes_for(case))
     after = engine.confirm(form.profile, "formco", "link_confirmed")
     assert after.status is Status.SENT and after.deadline_on == case.deadline_on

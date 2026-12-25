@@ -140,9 +140,11 @@ def _kind(subject: str) -> str:
 
 
 def parse_letters(found: list[IncomingMail], own: str) -> list[Letter]:
-    """The Stealth letters among `found`: from you, with a case reference in the subject."""
+    """The Stealth letters among `found`: sent by you, with a case reference in the subject."""
     letters: dict[str, Letter] = {}
     for item in found:
+        if not item.sent:
+            continue  # it only says it's from you
         try:
             letter = _letter(item, own)
         except Exception as exc:  # nothing Stealth wrote: its own letters can all be read

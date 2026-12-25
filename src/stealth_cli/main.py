@@ -464,11 +464,12 @@ def send(
 @guarded
 def inbox(profile_id: ProfileOption = None) -> None:
     """Check your mailbox for replies. Your mailbox is only ever read, never changed."""
-    from stealth.inbox.processor import process_inbox
+    from stealth.inbox.processor import MORE_MAIL, process_inbox
 
     with _profile(profile_id) as profile:
         _, mailbox = open_mail(profile)
         report = process_inbox(profile, mailbox, _brokers())
+        ids = {case.broker_name: case.broker_id for case in all_cases(profile.conn)}
     # Every reply Stealth matched counts, including the ones it settled by itself: printing only
     # those left for a person said "0 replies" right after a case was closed as removed.
     total = len(report.resolved) + len(report.acknowledged) + len(report.replies)
@@ -484,8 +485,23 @@ def inbox(profile_id: ProfileOption = None) -> None:
     for name in report.doubtful:
         typer.echo(
             f"  An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
-            "to your letter. Nothing has changed."
+            "to your letter. Nothing more goes to them until you say whether it's right: "
+            f"`stealth bounce {ids[name]} --yes` or `--no`."
         )
+    if report.unreadable:
+        typer.secho(
+            f"{report.unreadable} email{'' if report.unreadable == 1 else 's'} couldn't be read. "
+            "Look in your own mailbox.",
+            fg=typer.colors.YELLOW,
+        )
+    if report.unfinished:
+        typer.secho(
+            f"{report.unfinished} email{'' if report.unfinished == 1 else 's'} will be tried "
+            "again next time.",
+            fg=typer.colors.YELLOW,
+        )
+    if report.left:
+        typer.secho(MORE_MAIL, fg=typer.colors.YELLOW)
 
 
 @app.command()
@@ -495,7 +511,8 @@ def confirm(
     outcome: Annotated[
         str,
         typer.Argument(
-            help="removed, no_data, refused, id_requested, extended, info_supplied or escalated"
+            help="removed, no_data, refused, id_requested, extended, info_supplied, "
+            "link_confirmed or escalated"
         ),
     ],
     note: NoteOption = "",
@@ -510,6 +527,26 @@ def confirm(
         typer.echo(
             f"Stealth will ask them again on {case.next_action_on}, in case they re-list you."
         )
+
+
+@app.command()
+@guarded
+def bounce(
+    broker: str,
+    bounced: Annotated[
+        bool, typer.Option("--yes/--no", help="Yes, it bounced, or no, ignore that email.")
+    ],
+    profile_id: ProfileOption = None,
+) -> None:
+    """Say whether an email is right that your letter to a company didn't arrive."""
+    from stealth.inbox.processor import answer_bounce
+
+    with _profile(profile_id) as profile:
+        case = answer_bounce(profile, broker, bounced=bounced)
+    if bounced:
+        typer.echo(f"{case.broker_name}: the address bounced.")
+    else:
+        typer.echo(f"{case.broker_name}: ignored. Stealth carries on as before.")
 
 
 @app.command()
@@ -639,6 +676,8 @@ def cycle_command(live: LiveOption = False, profile_id: ProfileOption = None) ->
         typer.echo(f"{waiting} held back by your daily limit, for later runs.")
     if report.needs_you:
         typer.secho(f"Needs you: {', '.join(report.needs_you)}", fg=typer.colors.YELLOW)
+    for line in report.warnings():
+        typer.secho(line, fg=typer.colors.YELLOW)
     _print_complaints_waiting(to_approve)
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from email.message import EmailMessage
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
@@ -12,6 +13,7 @@ from starlette.responses import Response
 
 from stealth import emails, senders
 from stealth.cases.engine import jurisdiction_of, sent_today
+from stealth.cases.fence import keep_to
 from stealth.core.errors import ProfileError, StealthError
 from stealth.mail import providers
 from stealth.mail.smtp_imap import check_connection
@@ -33,6 +35,15 @@ from stealth_app.dashboard import (
     start_job,
 )
 from stealth_app.workspace import Job
+
+
+def _preview(profile: Profile, item: emails.Missing) -> EmailMessage | None:
+    """The note as it would go to one company, to read first."""
+    try:
+        return emails.message_for(profile, item.case, item.addresses)
+    except Exception as exc:  # the page is still wanted without it
+        keep_to(exc, "a note couldn't be written")
+        return None
 
 
 @dataclass(frozen=True)
@@ -439,7 +450,7 @@ def install(app: FastAPI, state: State) -> None:
                 addresses=sorted({a for item in waiting for a in item.addresses}),
                 daily_limit=settings.daily_send_limit,
                 left_today=left,
-                preview=emails.message_for(profile, waiting[0].case, waiting[0].addresses),
+                preview=_preview(profile, waiting[0]),
             )
 
     @app.post("/details/follow-up")

@@ -85,14 +85,15 @@ def test_imap_fetches_mail_since_a_date():
         recent = datetime(2026, 2, 1, tzinfo=UTC)
         imap.add(reply_to(message().as_bytes(), "dpo@acme.example", "new", day=recent))
         found = ImapMailbox(account(imap_port=imap.port), "pw").fetch_since(date(2026, 1, 20))
-    assert len(found) == 1
-    assert b"new" in found[0].raw
+        assert len(found) == 1
+        assert b"new" in found[0].raw
+        found.close()
 
 
 def test_imap_is_strictly_read_only():
     with LocalImap("pw") as imap:
         imap.add(reply_to(message().as_bytes(), "dpo@acme.example", "x", day=DAY))
-        ImapMailbox(account(imap_port=imap.port), "pw").fetch_since(date(2026, 1, 1))
+        assert len(list(ImapMailbox(account(imap_port=imap.port), "pw").fetch_since(DAY))) == 1
         commands = imap.state.commands
     assert "EXAMINE" in commands  # read-only open
     assert "SELECT" not in commands

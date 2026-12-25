@@ -1485,6 +1485,7 @@ body.phone { margin: 0; }
   /* Small print straight after a button, a field or a row of links: never touching it. */
   :is(.button-row, .link-list, form, input, select, .field, details) + p:is(.muted, .small) { margin-top: var(--space-3); }
   .hero-text .button-row + p { margin-top: var(--space-3); }
+  .button-row + .notice { margin-top: var(--space-5); }
   /* The totals strip sits on the card's own edge line: draw it again on top. */
   .strip { box-shadow: inset 1px 0 var(--separator), inset -1px 0 var(--separator), inset 0 -1px var(--separator); }
   .card > .strip:last-child { border-radius: 0 0 var(--radius-l) var(--radius-l); }

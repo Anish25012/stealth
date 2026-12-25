@@ -1,12 +1,23 @@
 """Reading a company's website: only public sites, every redirect checked, a bounded effort."""
 
 import socket
+import threading
+import time
 
 import pytest
 
+from stealth.breaches import hibp
+from stealth.breaches.provider import BreachCheckError
 from stealth.core.errors import StealthError
-from stealth.custom import policy_fetch
-from stealth.custom.policy_fetch import Page, _Reply, look_up, public_address
+from stealth.core.watch import Stopped
+from stealth.custom import blocklist, policy_fetch
+from stealth.custom.email_extract import find_addresses, page_text
+from stealth.custom.policy_fetch import Page, _Reply, links, look_up, public_address
+from stealth.oldaccounts import deletion
+from stealth.registry import updater
+
+REAL_DOWNLOAD = blocklist.https_download  # taken before the test guard replaces it
+REAL_HIBP = hibp._urlopen
 
 PUBLIC = "93.184.216.34"
 
@@ -227,3 +238,193 @@ def test_a_site_full_of_dead_links_cannot_keep_stealth_busy():
 
     look_up("busy.test", fetch)
     assert len(asked) <= policy_fetch.MAX_ATTEMPTS + 1  # the pages, and robots.txt
+
+
+# Pages nobody would write ----------------------------------------------------------------------
+
+ODD = [
+    "https://[your-site]/privacy",  # a template nobody filled in
+    "//[privacy",
+    "https://[::1/privacy",
+    "https://a]b/privacy",
+    "https://\u2100.test/privacy",
+    "https://x:99999999/privacy",
+    "https://x:abc/privacy",
+    "\x00privacy",
+    "javascript:privacy",
+]
+
+
+@pytest.mark.parametrize("link", ODD)
+def test_an_odd_link_is_passed_by_and_the_others_followed(link):
+    page = f'<a href="{link}">Privacy policy</a> <a href="/data">Privacy</a>'
+    site = {"https://a.test/": page, "https://a.test/data": "Write to privacy@a.test"}
+    asked = []
+
+    def fetch(url):
+        asked.append(url)
+        return Page(url, 200 if url in site else 404, site.get(url, ""))
+
+    assert look_up("a.test", fetch).best.address == "privacy@a.test"
+    assert "https://a.test/data" in asked[:4]
+    assert deletion.find_deletion_page("a.test", fetch) is None  # and it reads the same links
+
+
+@pytest.mark.parametrize("to", [*ODD[:6], "https://a..b/", f"https://{'a' * 70}.test/", "/\x00 x"])
+def test_an_odd_redirect_is_an_ordinary_failure(monkeypatch, to):
+    monkeypatch.setattr(policy_fetch, "_addresses", lambda _host, _port=443: [PUBLIC])
+    answers(monkeypatch, {("a.test", "/"): _Reply(302, to, "")})
+    with pytest.raises(StealthError):
+        policy_fetch.http_get("https://a.test/")
+
+
+@pytest.mark.parametrize("trouble", [ValueError("odd"), StealthError("Couldn't reach it.")])
+def test_whatever_goes_wrong_with_one_page_the_others_are_read(trouble):
+    def fetch(url):
+        if url.endswith("/robots.txt") or url.endswith("/privacy"):
+            raise trouble
+        return Page(url, 200, "Write to privacy@a.test")
+
+    assert look_up("a.test", fetch).best.address == "privacy@a.test"
+
+
+def test_being_told_to_stop_isnt_a_page_that_cant_be_read():
+    def fetch(url):
+        if url.endswith((".test/", "/robots.txt")):
+            return Page(url, 200, "")
+        raise Stopped("let go of")
+
+    with pytest.raises(Stopped):
+        look_up("a.test", fetch)
+
+
+def test_one_odd_rule_in_robots_txt_doesnt_undo_the_others():
+    rules = policy_fetch.read_robots("User-agent: *\nDisallow: https://[x/\nDisallow: /privacy")
+    assert not policy_fetch.may_read(rules, "https://a.test/privacy")
+    assert policy_fetch.may_read(rules, "https://a.test/contact")
+
+
+def test_the_links_of_a_page_with_their_words():
+    page = (
+        '<A class=x HREF = "/a?b=1&amp;c=2"><b>Privacy</b>\n policy</A><a name="top">Top</a>'
+        '<a href=\'https://b.test/x\'>Other</a><a href="#top">Up</a><!-- <a href="/c">c</a> -->'
+    )
+    assert links(page, "https://a.test/dir/") == [
+        ("https://a.test/a?b=1&c=2", "Privacy policy"),
+        ("https://b.test/x", "Other"),
+        ("https://a.test/c", "c"),
+    ]
+
+
+def test_the_words_of_a_page_without_its_scripts():
+    page = (
+        "<p>Hi<br>there</p><style>p{}</style><script>a<b</script ><STYLE>x</STYLE>1 < 2<script>left"
+    )
+    assert page_text(page).split() == ["Hi", "there", "1", "left"]
+    assert page_text("a <> b <!-- c --> d < e").split() == ["a", "d", "<", "e"]
+
+
+PIECES = [
+    '<a href="', "<a ", '<a href="a">', '<a href="/privacy">x</a>', "<style", "<style>", "<script>",
+    "<", "<>", "<title>", '<meta property="og:site_name" ', "a", "a.", "a@", "a@b.co ", "a@b.co.",
+    "mailto:a@b.co ", "[ at ", " ", "\n", "&lt;",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("piece", PIECES)
+def test_a_page_is_read_in_time_with_its_size(piece):
+    """Some took minutes for 20 KB, with everything else in the check waiting."""
+    page = piece * (400_000 // len(piece))
+    began = time.process_time()
+    look_up("a.test", lambda url: Page(url, 200 if url == "https://a.test/" else 404, page))
+    assert time.process_time() - began < 4
+    assert len(find_addresses(page, "a.test")) <= 50
+
+
+# However slowly it comes ------------------------------------------------------------------------
+
+
+@pytest.fixture
+def trickle():
+    """A server that sends one byte now and then, for ever. Gives its address."""
+    stop, server = threading.Event(), socket.create_server(("127.0.0.1", 0))
+
+    def run():
+        conn, _ = server.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n")
+            while not stop.wait(0.05):
+                try:
+                    conn.sendall(b"a")
+                except OSError:
+                    return
+
+    threading.Thread(target=run, daemon=True).start()
+    yield server.getsockname()
+    stop.set()
+    server.close()
+
+
+def test_a_page_that_trickles_in_is_given_up_on(monkeypatch, trickle):
+    def connect(self):
+        self.sock = socket.create_connection(trickle, 5)
+
+    monkeypatch.setattr(policy_fetch, "TIMEOUT", 0.5)
+    monkeypatch.setattr(policy_fetch._Pinned, "connect", connect)
+    monkeypatch.setattr(policy_fetch, "_addresses", lambda _host, _port=443: [PUBLIC])
+    began = time.monotonic()
+    with pytest.raises(StealthError, match=r"Couldn't reach a\.test"):
+        policy_fetch.http_get("https://a.test/")
+    assert time.monotonic() - began < 4
+
+
+def test_a_page_and_its_redirects_have_one_limit(monkeypatch):
+    monkeypatch.setattr(policy_fetch, "PAGE_WITHIN", 0.2)
+    monkeypatch.setattr(policy_fetch, "_addresses", lambda _host, _port=443: time.sleep(5))
+    began = time.monotonic()
+    with pytest.raises(StealthError, match="couldn't read that website"):
+        policy_fetch.http_get("https://a.test/")
+    assert time.monotonic() - began < 3
+
+
+def test_a_whole_website_has_a_limit_and_what_was_read_counts(monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(policy_fetch.time, "monotonic", lambda: now[0])
+    asked = []
+
+    def fetch(url):
+        now[0] += 25
+        asked.append(url)
+        return Page(url, 200, "Write to privacy@a.test")
+
+    assert look_up("a.test", fetch).best.address == "privacy@a.test"
+    assert len(asked) == 3  # robots.txt and two pages: a minute is up
+    asked.clear()
+    deletion.find_deletion_page("a.test", fetch)
+    assert len(asked) == 3
+
+
+@pytest.mark.parametrize(
+    ("where", "limit", "work", "ask", "error"),
+    [
+        (blocklist, "WHOLE_LIST", "_download", REAL_DOWNLOAD, blocklist.BlocklistUnavailable),
+        (updater, "WHOLE_FILE", "_fetch_bytes", updater.fetch_bytes, StealthError),
+        (hibp, "WHOLE_ANSWER", "_ask", REAL_HIBP, BreachCheckError),
+    ],
+    ids=["scam lists", "GitHub", "HIBP"],
+)
+def test_every_other_download_has_one_limit_too(monkeypatch, where, limit, work, ask, error):
+    monkeypatch.setattr(where, limit, 0.1)
+    monkeypatch.setattr(where, work, lambda _what: time.sleep(5))
+    began = time.monotonic()
+    with pytest.raises(error):
+        ask("https://data.example.test/list")
+    assert time.monotonic() - began < 3
+
+
+def test_an_odd_line_in_a_scam_list_is_passed_by():
+    lines = blocklist.Feed("Test", "https://x.test", "lines")
+    assert blocklist.parse(lines, b"https://[x/\nhttps://bad.example/a\n") == {"bad.example"}
+    rows = blocklist.Feed("Test", "https://x.test", "csv")
+    assert blocklist.parse(rows, b"id,url\n1\n2,https://bad.example/a\n") == {"bad.example"}

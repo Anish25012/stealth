@@ -34,7 +34,7 @@ from stealth.core.errors import ProfileError
 from stealth.db import events
 from stealth.inbox import classifier
 from stealth.inbox.sender import Origin
-from stealth.mail.base import Transport, compose
+from stealth.mail.base import Transport, compose, thread_under
 from stealth.profiles.store import Profile
 from stealth.templates.render import (
     format_date,
@@ -118,6 +118,10 @@ def link_to_confirm(profile: Profile, case: Case) -> Reading | None:
     return _reading(profile, links[-1].message_id) if links else None
 
 
+def reading_of_message(profile: Profile, message_id: int) -> Reading | None:
+    return _reading(profile, message_id)
+
+
 def _reading(profile: Profile, message_id: int | None) -> Reading | None:
     row = profile.conn.execute(
         "SELECT id, rfc_message_id, classification FROM message WHERE id = ?", (message_id,)
@@ -184,9 +188,7 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
     )
     message = compose(letter, account.address, case.contact)
     reading = reading_to_show(profile, case)
-    if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
-        message["In-Reply-To"] = reading.rfc_message_id  # threads under their email
-        message["References"] = reading.rfc_message_id
+    thread_under(message, reading.rfc_message_id if reading else None)
     return message
 
 
@@ -399,9 +401,7 @@ def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
     )
     message = compose(letter, account.address, case.contact)
     reading = latest_reading(profile, case)
-    if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
-        message["In-Reply-To"] = reading.rfc_message_id
-        message["References"] = reading.rfc_message_id
+    thread_under(message, reading.rfc_message_id if reading else None)
     return message
 
 

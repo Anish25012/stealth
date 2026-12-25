@@ -36,8 +36,9 @@
   </section>
   <section class="card" aria-labelledby="fu-letter-h">
     <h2 id="fu-letter-h">What it says</h2>
-    <p class="muted small">This is the one to {{ waiting[0].case.broker_name }}. The others are the same, with their own reference.</p>
+    {% if preview %}<p class="muted small">This is the one to {{ waiting[0].case.broker_name }}. The others are the same, with their own reference.</p>
     <pre class="mail" tabindex="0">{{ preview.get_content() }}</pre>
+    {% else %}<p class="muted">Stealth can't show it just now.</p>{% endif %}
   </section>
   <div class="notice">
     {{ icon("info") }}

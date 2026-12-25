@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from stealth import cycle, emails, senders
-from stealth.cases import engine
+from stealth.cases import engine, waiting
 from stealth.cases.state import Status, all_cases, get_case
 from stealth.inbox import reread
 from stealth.inbox.processor import process_inbox
@@ -332,3 +332,21 @@ def test_a_profile_that_cannot_be_opened_can_still_be_deleted(store, profile):
     store.delete(profile.id)
     assert not (store.root / profile.id).exists()
     assert profile.id not in store.list_ids()
+
+
+def test_no_separate_request_goes_while_they_are_asked_about_a_bounce(
+    profile, case, account, monkeypatch
+):
+    process_inbox(profile, inbox(reply(case)), BROKERS)
+    reread.reread(profile, live=True)
+    senders.connect(profile, account, "synthetic")
+    assert senders.queue(profile, [(case.id, ADDRESS)], actor="you") == 1
+    mail, asked = Recorder(), [1]
+    monkeypatch.setattr(waiting, "unsure_bounce", lambda *_a: asked[0])
+    assert senders.send_queued(profile, lambda _: mail, lambda _: None) == (
+        [],
+        [],
+        1,
+    )  # still to go
+    asked[0] = None  # they have answered
+    assert senders.send_queued(profile, lambda _: mail, lambda _: None)[0] == [case.broker_name]

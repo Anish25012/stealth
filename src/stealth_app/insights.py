@@ -175,13 +175,18 @@ def record(profile: Profile, case: Case) -> Record:
     """How this company has treated this person's requests, from the case's own history.
 
     A request starts each time the case becomes "sent". It's answered when the company's reply
-    moves the case on, missed when the deadline passes first, and left out when it bounced.
+    moves the case on, missed when the deadline passes first, and left out when it bounced, unless
+    the company answered it after all.
     """
     jurisdiction = jurisdiction_of(profile)
     today = views.today_for(profile)
     history = _histories(profile).get(case.id)
     changes = history.changes if history else []
-    starts = [i for i, (_at, before, after) in enumerate(changes) if after == Status.SENT != before]
+    starts = [
+        i
+        for i, (_at, before, after) in enumerate(changes)
+        if after == Status.SENT and before not in (Status.SENT, Status.BOUNCED)
+    ]
 
     requests = on_time = missed = refused = 0
     days = []
@@ -194,7 +199,9 @@ def record(profile: Profile, case: Case) -> Record:
         for at, _before, after in changes[index + 1 : until]:
             if after == Status.BOUNCED:
                 bounced = answered_on is None
-                break
+                continue
+            if after == Status.SENT:  # it arrived after all
+                bounced = False
             # A reply is often filed first and read as a refusal a moment later, so keep looking.
             if after == Status.REFUSED:
                 answered_on = answered_on or clock.to_local_date(at, jurisdiction.tz)

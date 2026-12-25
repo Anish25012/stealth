@@ -11,7 +11,7 @@ import imaplib
 import re
 import smtplib
 import ssl
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import date
 from email.message import EmailMessage
 from typing import Any
@@ -25,7 +25,7 @@ from stealth.core.errors import (
     NotReachedError,
 )
 from stealth.core.watch import still_working
-from stealth.mail.base import IncomingMail
+from stealth.mail.base import Arrivals, IncomingMail
 from stealth.profiles.models import MailAccount
 
 TIMEOUT_SECONDS = 30
@@ -185,6 +185,8 @@ class ImapMailbox:
         self.account = account
         self.password = password
         self.folder = folder
+        self._server: imaplib.IMAP4 | None = None
+        self._open: tuple[str, str] | None = None  # the folder it is in, and its UIDVALIDITY
 
     def _connect(self) -> imaplib.IMAP4:
         host, port = self.account.imap_host or "", self.account.imap_port or 993
@@ -195,60 +197,91 @@ class ImapMailbox:
 
     def check(self) -> None:
         """Sign in and open the folder read-only, reading nothing. Used when connecting."""
-        self._in_folder(lambda _server: [])
+        with self._signed_in():
+            pass
+        self.close()
 
-    def fetch_since(self, since: date) -> list[IncomingMail]:
-        """The folder's mail since `since`, plus the spam folder's: replies filed as spam count."""
-        return self._in_folder(
-            lambda server: self._fetch(server, since) + self._fetch_junk(server, since)
-        )
+    def fetch_since(self, since: date) -> Arrivals:
+        """The folder's mail since `since`, plus the spam folder's: replies filed as spam count.
+        The first time an email is fetched, Stealth signs in again, and stays until `close`."""
+        try:
+            with self._signed_in() as server:
+                ids = self._names(server, self.folder, since) + self._junk(server, since)
+        finally:
+            self.close()
+        return Arrivals(ids, self._fetch, close=self.close)
 
-    def _in_folder(self, work: Callable[[imaplib.IMAP4], list[IncomingMail]]) -> list[IncomingMail]:
+    def close(self) -> None:
+        server, self._server, self._open = self._server, None, None
+        if server is not None:
+            # Already disconnected is fine: the work has finished or failed by now.
+            with contextlib.suppress(imaplib.IMAP4.error, OSError):
+                server.logout()
+
+    @contextlib.contextmanager
+    def _signed_in(self) -> Iterator[imaplib.IMAP4]:
+        """The connection, made if there isn't one, with whatever goes wrong said in words."""
         try:
-            server = self._connect()
-        except OSError as exc:
-            raise _network_error(self.account.imap_host, exc, self.account.imap_port) from exc
-        try:
-            server.login(self.account.username or self.account.address, self.password)
-            status, _ = server.select(self.folder, readonly=True)
-            if status != "OK":
-                raise MailConnectionError(f"Couldn't open the {self.folder} folder.")
-            return work(server)
+            if self._server is None:
+                self._server = self._connect()
+                self._server.login(self.account.username or self.account.address, self.password)
+                self._go_to(self._server, self.folder)
+            yield self._server
         except imaplib.IMAP4.error as exc:
+            self.close()
             if "login" in str(exc).lower() or "auth" in str(exc).lower():
                 raise _auth_error() from exc
             raise _connection_error(self.account.imap_host) from exc
         except OSError as exc:
+            self.close()
             raise _network_error(self.account.imap_host, exc, self.account.imap_port) from exc
-        finally:
-            # Already disconnected is fine: the work above has finished or failed by now.
-            with contextlib.suppress(imaplib.IMAP4.error, OSError):
-                server.logout()
+        except MailConnectionError:
+            self.close()
+            raise
 
-    @classmethod
-    def _fetch_junk(cls, server: imaplib.IMAP4, since: date) -> list[IncomingMail]:
+    def _go_to(self, server: imaplib.IMAP4, folder: str) -> str:
+        """Open a folder, read-only. Returns its UIDVALIDITY: while that stays the same, so do
+        the numbers of the emails in it. Empty if the server doesn't say."""
+        if self._open is None or self._open[0] != folder:
+            self._open = None
+            status, _ = server.select(folder, readonly=True)
+            if status != "OK":
+                raise MailConnectionError(f"Couldn't open the {folder} folder.")
+            _, said = server.response("UIDVALIDITY")
+            valid = said[0] if said else None
+            self._open = (folder, valid.decode("ascii", "replace") if valid else "")
+        return self._open[1]
+
+    def _junk(self, server: imaplib.IMAP4, since: date) -> list[str]:
         """Mail in the folder the server marks as junk. Best effort: not every server has one."""
         try:
             name = junk_folder(server.list()[1])
-            if name is None:
-                return []
-            status, _ = server.select(f'"{name}"', readonly=True)
-            return cls._fetch(server, since) if status == "OK" else []
-        except (imaplib.IMAP4.error, OSError, ValueError):
+            return self._names(server, f'"{name}"', since) if name else []
+        except (imaplib.IMAP4.error, OSError, ValueError, MailConnectionError):
             return []
 
-    @staticmethod
-    def _fetch(server: imaplib.IMAP4, since: date) -> list[IncomingMail]:
+    def _names(self, server: imaplib.IMAP4, folder: str, since: date) -> list[str]:
+        """The emails in a folder, oldest first, each as "UIDVALIDITY/number/folder"."""
+        valid = self._go_to(server, folder)
         stamp = f"{since.day}-{since.strftime('%b-%Y')}"
-        _, data = server.search(None, "SINCE", stamp)
-        found = []
-        for number in (data[0] or b"").split():
-            still_working()
-            _, parts = server.fetch(number.decode(), "(BODY.PEEK[])")
-            for part in parts:
-                if isinstance(part, tuple):
-                    found.append(IncomingMail(raw=part[1]))
-        return found
+        _, data = server.uid("SEARCH", "SINCE", stamp)
+        numbers = sorted(int(n) for n in (data[0] or b"").split())
+        return [f"{valid}/{number}/{folder}" for number in numbers]
+
+    def _fetch(self, name: str) -> IncomingMail | None:
+        valid, number, folder = name.split("/", 2)
+        still_working()
+        with self._signed_in() as server:
+            if self._go_to(server, folder) != valid:
+                raise MailConnectionError(
+                    f"The {folder} folder changed while Stealth was reading it.",
+                    hint="Stealth will read it again at the next check.",
+                )
+            _, parts = server.uid("FETCH", number, "(BODY.PEEK[])")
+        for part in parts:
+            if isinstance(part, tuple):
+                return IncomingMail(raw=part[1], mailbox_id=name if valid else "")
+        return None
 
 
 LIST_LINE = re.compile(rb'^\((?P<flags>[^)]*)\) (?:"[^"]*"|NIL) (?P<name>.+)$')

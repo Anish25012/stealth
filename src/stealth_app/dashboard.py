@@ -31,9 +31,11 @@ from starlette.responses import Response
 
 from stealth import __version__, addresses, alerts, autopilot, backup, cycle, unsure
 from stealth.cases import deliveries, engine, waiting
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
+from stealth.db import events
 from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
 from stealth.guard import Guard
@@ -580,7 +582,17 @@ def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage 
             grievance=grievance,
             details=engine.details_for(profile, case),
         )
-    except StealthError:
+    except Exception as exc:  # the page is still wanted without it
+        keep_to(exc, "a complaint couldn't be written")
+        return None
+
+
+def _answer_draft(profile: Profile, case: Case, asked: str) -> EmailMessage | None:
+    """Stealth's answer to what they asked, to read before sending it."""
+    try:
+        return responses.response_message(profile, case, asked)
+    except Exception as exc:
+        keep_to(exc, "an answer couldn't be written")
         return None
 
 
@@ -682,11 +694,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             going = deliveries.find(profile.conn, case.id)
             stopped_partway = unsure.for_case(profile, case)
             asked = views.can_respond(profile, case)
-            draft = responses.response_message(profile, case, asked) if asked else None
+            draft = _answer_draft(profile, case, asked) if asked else None
             today = views.today_for(profile)
             settings = profile.settings()
             origin = request.query_params.get("from")
             arrived_unsure = waiting.unsure_bounce(profile.conn, case) is not None
+            heard = case.id in waiting.later_replies(profile.conn)
             link = responses.link_to_confirm(profile, case) is not None
             confirmed = state.form_confirmation == (profile.id, broker_id)
             if confirmed:
@@ -706,6 +719,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 if views.in_doubt(stopped_partway)
                 else views.status_info(case, today, settings),
                 arrived_unsure=arrived_unsure,
+                arrived=waiting.bounces(profile.conn, case).answered,
                 explanation=(
                     views.MAY_NOT_HAVE_ARRIVED_TEXT
                     if arrived_unsure
@@ -724,7 +738,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 record=insights.record(profile, case),
                 risk=insights.risk(broker.category if broker else None),
                 kind=views.KINDS.get(broker.category) if broker else None,
-                outcomes=views.outcomes_for(case, link=link),
+                outcomes=views.outcomes_for(case, link=link, heard=heard),
                 reply=views.latest_reply(profile, case),
                 suggestion=views.suggestion(
                     profile, case, set(broker.all_domains) if broker else set()
@@ -1253,7 +1267,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         choice = first(form, "outcome")
         with changing(state) as profile:
             case = _case(profile, broker_id)
-            if choice not in {value for value, _label in views.outcomes_for(case)}:
+            heard = case.id in waiting.later_replies(profile.conn)
+            if choice not in {value for value, _label in views.outcomes_for(case, heard=heard)}:
                 raise ProfileError("Choose one of the answers listed.")
             engine.confirm(profile, case.broker_id, choice)
         return redirect(after(form, broker_id))
@@ -1267,6 +1282,18 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 raise ProfileError("Choose one of the answers listed.")
             answer_bounce(profile, _case(profile, broker_id).broker_id, bounced=answer == "yes")
         return redirect(after(form, broker_id))
+
+    @app.post("/cases/{broker_id}/read")
+    async def read_later(request: Request, broker_id: str) -> Response:
+        """Open an email that came after a company was settled, and stop saying that it's there."""
+        shown = first(await read_form(request), "message")
+        with changing(state) as profile:
+            case = _case(profile, broker_id)
+            later = waiting.later_replies(profile.conn).get(case.id)
+            if later is None or str(later.message_id) != shown:
+                return redirect(f"/cases/{quote(case.broker_id)}")  # opened before, or a newer one
+            events.append(profile.conn, waiting.REPLY_READ, case_id=case.id, actor="you")
+        return redirect(f"/cases/{quote(case.broker_id)}/messages/{later.message_id}")
 
     @app.post("/cases/{broker_id}/form-done")
     async def form_done(request: Request, broker_id: str) -> Response:
@@ -1467,7 +1494,7 @@ def _start_date(value: str | None) -> str | None:
 
 
 def _cycle_summary(report: cycle.CycleReport) -> list[str]:
-    lines = report.form_lines.copy()
+    lines = report.form_lines + report.warnings()
     for company, meaning in report.inbox.resolved:
         lines.append(f"{company} replied: {meaning[0].lower()}{meaning[1:]}. Stealth recorded it.")
     if report.inbox.verified:
@@ -1478,11 +1505,28 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
             "Their time limit keeps running."
         )
     if report.inbox.replies:
-        lines.append(
-            f"Replies from: {_names(report.inbox.replies)}. Read them and say what they mean."
-        )
+        lines.append(f"Replies from: {_names(report.inbox.replies)}. They're under Needs you.")
     if report.inbox.bounces:
         lines.append(f"Emails that didn't arrive: {_names(report.inbox.bounces)}.")
+    if report.inbox.doubtful:
+        lines.append(
+            f"An email says your letter didn't arrive: {_names(report.inbox.doubtful)}. Say under "
+            "Needs you whether that's right."
+        )
+    if report.inbox.repeated:
+        lines.append(
+            f"A confirmation link that had already been used came again from: "
+            f"{_names(report.inbox.repeated)}. There's nothing to do."
+        )
+    if report.inbox.unreadable:
+        lines.append(
+            f"{views.plural(report.inbox.unreadable, 'email')} couldn't be read, and nothing says "
+            "which company sent it. Look in your own mailbox."
+        )
+    if report.inbox.unfinished:
+        lines.append(
+            f"{views.plural(report.inbox.unfinished, 'email')} will be tried again next time."
+        )
     if report.complaints:
         lines.append(f"Formal complaints sent to: {_names(report.complaints)}.")
     if report.complaints_held:

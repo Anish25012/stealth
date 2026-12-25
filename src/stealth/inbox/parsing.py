@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import email.policy
 import re
+from collections.abc import Iterator
 from email.feedparser import BytesFeedParser
 from email.message import EmailMessage, Message
 from typing import Any
@@ -43,6 +44,29 @@ MAX_MARKS = 50_000  # "<"s, and lines, in the words to read; a long newsletter h
 _CONTENT = re.compile(rb"(?im)^content-[^\n:]{0,60}:[^\n]*(?:\n[ \t][^\n]*)*")
 
 
+_BOUNDARY = re.compile(rb"(?m)^--[^\n]*\n")
+# What a part has to say it is for there to be more headers below its own.
+_HOLDS_MORE = re.compile(rb"(?i)message|digest")
+
+
+def _described(text: bytes) -> Iterator[bytes]:
+    """The headers that say what each part is, wherever the parser would look for them: at the
+    top, and after each boundary. In between is only text, whose lines can look the same (a
+    style sheet's `content-visibility: auto`). Too many is no matter, but never too few, so
+    from the first part that says it holds an email or a report, all of it is looked through."""
+    starts = [0, *(match.end() for match in _BOUNDARY.finditer(text))]
+    for start, following in zip(starts, [*starts[1:], len(text)], strict=True):
+        if text.startswith(b"\n", start):
+            continue  # nothing said about this part
+        end = text.find(b"\n\n", start, following)
+        end = following if end < 0 else end
+        found = [match.group() for match in _CONTENT.finditer(text, start, end)]
+        yield from found
+        if any(_HOLDS_MORE.search(header) for header in found):
+            yield from (match.group() for match in _CONTENT.finditer(text, end))
+            return
+
+
 class RefusedError(ValueError):
     """The email is like no real one, so nothing tried to read it."""
 
@@ -60,8 +84,7 @@ def _look_over(raw: bytes) -> None:
     if len(top) > MAX_HEADERS or max(map(len, top)) > MAX_HEADER_LINE:
         raise RefusedError("headers too long")
     work = 0
-    for match in _CONTENT.finditer(text):
-        header = match.group()
+    for header in _described(text):
         work += len(header) ** 2
         if (
             len(header) > MAX_CONTENT_HEADER
@@ -74,6 +97,8 @@ def _look_over(raw: bytes) -> None:
 
 class _Email(EmailMessage):
     """An email that is only ever read: what a part says it is, is worked out once."""
+
+    left_out = False  # its HTML can't be read, so what it says is never sure: see `texts`
 
     def __init__(self, policy: Any = None) -> None:
         super().__init__(policy)
@@ -114,8 +139,9 @@ def parse(raw: bytes) -> _Email:
 
 def texts(message: Message) -> list[tuple[str, str]]:
     """The readable parts, each as (kind, words). Between them they are cut off just past
-    `MAX_HTML`, which tells whoever reads them that there was more. Raises for one that is
-    nothing but tags or blank lines, which take the longest to read."""
+    `MAX_HTML`, which tells whoever reads them that there was more. One that is nothing but tags
+    or blank lines takes the longest to read: then only the plain text is given, and `left_out`
+    says so, or if there is none, or that is as bad, it raises."""
     left = MAX_HTML + 1
     found = []
     for part in message.walk():
@@ -139,9 +165,18 @@ def texts(message: Message) -> list[tuple[str, str]]:
             continue
         found.append((kind, text[:left]))
         left -= min(left, len(text))
-    if any(sum(text.count(mark) for _kind, text in found) > MAX_MARKS for mark in "<\n"):
+    if not _too_many_marks(found):
+        return found
+    plain = [(kind, text) for kind, text in found if kind != "text/html"]
+    if _too_many_marks(plain) or not any(text.strip() for _kind, text in plain):
         raise RefusedError("too many tags or lines")
-    return found
+    if isinstance(message, _Email):
+        message.left_out = True
+    return plain
+
+
+def _too_many_marks(found: list[tuple[str, str]]) -> bool:
+    return any(sum(text.count(mark) for _kind, text in found) > MAX_MARKS for mark in "<\n")
 
 
 # Without reading it ------------------------------------------------------------------------------

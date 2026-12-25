@@ -286,12 +286,17 @@ def _queries(google):
 def test_sent_letters_are_found_by_their_reference_and_carry_their_thread():
     google = FakeGoogle()
     google.inbox["s1"] = (b"Subject: Erasure request [Ref STL-0000ABCD]\r\n\r\nx", ["SENT"])
+    # Gmail's search shouldn't find this one, so the label is looked at as well.
+    google.inbox["r1"] = (b"Subject: Erasure request [Ref STL-0000EEEE]\r\n\r\nx", ["INBOX"])
     google.threads["s1"] = "t1"
     mailbox = gmail_api.GmailApiMailbox(gmail_api.GmailSession(CLIENT, "refresh-1", google))
     [found] = mailbox.sent_letters()
+    assert found.sent
     assert found.thread_id == "t1"
     [query] = _queries(google)
-    assert "from:me" in query and '"Ref STL"' in query and "-in:trash" in query
+    assert (
+        "in:sent" in query and "from:me" in query and '"Ref STL"' in query and "-in:trash" in query
+    )
 
 
 def test_a_thread_is_read_whole():

@@ -793,7 +793,7 @@ def test_reading_a_mailbox_says_that_it_is_getting_on(four):
         four.reply(company)
     beats = []
     with heard_by(lambda: beats.append(1)):
-        assert len(four.mailbox.fetch_since(START)) == 4
+        assert len(list(four.mailbox.fetch_since(START))) == 4
     assert len(beats) >= 4
 
 

@@ -223,12 +223,11 @@ def test_a_forged_emails_link_is_never_clickable_on_the_company_page(
     page = client.get(f"/cases/{case.broker_id}").text
     links = re.findall(r"<a [^>]*evil\.example[^>]*>", page)
     assert bool(links) is vouched
-    warned = (
-        "Stealth couldn't confirm that the email is theirs and answers your request, so the "
-        "address isn't a link."
-    )
+    warned = "Stealth won't link to an address in an email it can't check."
     assert (warned in unescape(page)) is not vouched
-    assert "redirect?to=https://evil.example/phish" in unescape(page)  # to read, either way
+    said, _, reading = unescape(page).partition("Stealth's reading:")
+    assert "redirect?to=https://evil.example/phish" in said  # to read, as the email's words
+    assert ("evil.example" in reading) is vouched  # and never as Stealth's
 
 
 @pytest.mark.parametrize("vouched", [True, False])

@@ -106,7 +106,9 @@ the clock.
 
 Once a day (9am, unless you change it in **Settings**), Stealth:
 
-- reads new replies in the inbox (it only reads, and never deletes or moves your email);
+- reads new replies in the inbox (it only reads, and never deletes or moves your email). If there
+  is more than it can read in one go, it says so, reads the rest next time, and complains to nobody
+  until it has;
 - records clear answers, like "we've deleted your data", by itself (in a Gmail mailbox, only when
   Gmail confirms who sent them);
 - with **Autopilot** on (the default for new profiles), sends first letters in daily batches
@@ -137,7 +139,9 @@ needs you.
 - **A link to confirm your request.** Stealth shows its address as text when it can. Once you've used
   it, choose **I've confirmed it myself with the link they sent**.
 - **An email that says your letter didn't arrive.** If Stealth can't match it to your letter, it asks
-  you whether it's right, and doesn't chase or complain about that company until you answer.
+  you whether it's right, and writes nothing to that company until you answer.
+- **A company that wrote again after it was settled.** It's under **Optional**. Nothing changes
+  because of it, and it goes once you've opened the email.
 - **A company asking for ID.** Stealth drafts a polite reply explaining that ID isn't normally
   needed to stop marketing. You don't have to send a passport or driving licence.
 - **Ready for the ICO.** A company had its deadline and a formal complaint and still didn't put it
