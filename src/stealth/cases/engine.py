@@ -343,7 +343,8 @@ def send_once(
 
 def file_delivery(profile: Profile, case: Case, delivery: deliveries.Delivery) -> None:
     """Keep the copy of an email the person says went, as of when it was being sent."""
-    file_copy(profile, case, delivery.kind, delivery.raw, delivery.started_at)
+    if not _filed(profile, case, delivery.message_id):
+        file_copy(profile, case, delivery.kind, delivery.raw, delivery.started_at)
 
 
 def file_copy(profile: Profile, case: Case, kind: str, raw: bytes, at: datetime) -> None:

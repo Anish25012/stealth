@@ -278,7 +278,7 @@ def install(app: FastAPI, state: State) -> None:
                 missing_cases=len(waiting),
                 missing_addresses=sorted({a for item in waiting for a in item.addresses}),
                 queued=len(emails.queued(profile)),
-                unsure=emails.unsure(profile),
+                unsure=[u for u in unsure.every(profile) if u.kind == unsure.EXTRA_ADDRESS],
             )
 
     @app.get("/details/sender")
@@ -433,11 +433,11 @@ def install(app: FastAPI, state: State) -> None:
     async def send_again(request: Request) -> Response:
         """A follow-up cut short may or may not have gone: only the person can say "send it"."""
         form = await read_form(request)
-        chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
+        chosen = set(form.get("email", []))
 
         def retry(profile: Profile) -> None:
             for item in unsure.every(profile):
-                if item.kind == unsure.EXTRA_ADDRESS and item.case.id in chosen:
+                if item.kind == unsure.EXTRA_ADDRESS and item.mark in chosen:
                     unsure.send_again(profile, item)
 
         job = start_job(state, TELLING, _send, "/details", alone=True, first=retry)
