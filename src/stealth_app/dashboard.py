@@ -39,7 +39,7 @@ from stealth.db import events
 from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
 from stealth.guard import Guard
-from stealth.inbox import responses
+from stealth.inbox import responses, stuck
 from stealth.inbox.processor import answer_bounce
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
@@ -1332,6 +1332,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 raise ProfileError("Choose one of the answers listed.")
             answer_bounce(profile, _case(profile, broker_id).broker_id, bounced=answer == "yes")
         return redirect(after(form, broker_id))
+
+    @app.post("/needs/looked")
+    async def looked_at(request: Request) -> Response:
+        """The person has looked, in their own mailbox, at emails that Stealth couldn't read."""
+        form = await read_form(request)
+        with changing(state) as profile:
+            stuck.looked(profile, [int(n) for n in first(form, "emails").split() if n.isdecimal()])
+        return redirect(back_to(first(form, "from")) or "/needs")
 
     @app.post("/cases/{broker_id}/read")
     async def read_later(request: Request, broker_id: str) -> Response:

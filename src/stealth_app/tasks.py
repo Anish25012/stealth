@@ -27,7 +27,7 @@ from stealth.cases.state import Case, Status, get_case
 from stealth.custom import store as custom
 from stealth.db import events
 from stealth.forms import flow
-from stealth.inbox import classifier, responses, sender, verify
+from stealth.inbox import classifier, responses, sender, stuck, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker, load_registry
 from stealth_app import views
@@ -533,6 +533,37 @@ def _later(profile: Profile, case: Case, message_id: int) -> Task:
     )
 
 
+def _waiting_for_them(case: Case) -> bool:
+    return case.status in (Status.SENT, Status.EXTENDED, Status.COMPLAINT_SENT)
+
+
+def _look_at(profile: Profile, mail: stuck.ToLookAt) -> Task:
+    """Emails that couldn't be fetched or kept, however often Stealth tried."""
+    case = get_case(profile.conn, mail.case_id) if mail.case_id is not None else None
+    n = len(mail.ids)
+    why = [f"Stealth tried on {stuck.TRIES} different days. It won't try again."]
+    if n > 1:
+        shown = [f"One {known}." for known in mail.each[:10]]
+        why += [*shown, *([f"And {n - len(shown)} more."] if n > len(shown) else [])]
+    if case is not None:
+        why.append(
+            f"Until you have looked, Stealth won't chase {case.broker_name} or complain to it. "
+            "If it's a reply, say on the company's page what they told you."
+        )
+    return Task(
+        f"look-{mail.ids[0]}",
+        case.broker_name if case else "Your mailbox",
+        DECISION,
+        mail.said(case.broker_name if case else ""),
+        3,
+        "I've looked" if n == 1 else "I've looked at them",
+        "/needs/looked",
+        post={"emails": " ".join(map(str, mail.ids))},
+        more=_case_url(case) if case else "",
+        why=why,
+    )
+
+
 SETTLED = (Status.REMOVED, Status.NO_DATA, Status.ESCALATED, Status.SKIPPED)
 
 
@@ -581,6 +612,10 @@ def build(
         else set()
     )
     handled = set()
+    for mail in stuck.to_look_at(profile):
+        found.append(_look_at(profile, mail))
+        if mail.case_id is not None and _waiting_for_them(get_case(profile.conn, mail.case_id)):
+            handled.add(mail.case_id)  # a complaint, say, would be about a silence that isn't one
     for email in unsure.find(profile):
         handled.add(email.case.id)
         name = email.case.broker_name

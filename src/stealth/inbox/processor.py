@@ -62,7 +62,7 @@ from stealth.core.errors import ProfileError, StealthError
 from stealth.core.watch import Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import is_locked, one_step
-from stealth.inbox import classifier, parsing, verify
+from stealth.inbox import classifier, parsing, stuck, verify
 from stealth.inbox import sender as senders
 from stealth.inbox.classifier import Classification
 from stealth.inbox.sender import Origin
@@ -132,6 +132,7 @@ def outcome_of(kind: str) -> str:
 
 
 SPAM_UNREAD = "Stealth couldn't look in your spam folder. It will try again."
+SET_ASIDE = "Stealth couldn't read an email. Needs you says which, so that you can look at it."
 MORE_MAIL = "There was more email than Stealth could read in one go: the rest next time."
 
 
@@ -145,6 +146,7 @@ class InboxReport:
     acknowledged: list[str] = field(default_factory=list)  # filed: nothing to do
     unreadable: int = 0  # emails nobody could read, and that nothing ties to a company
     unfinished: int = 0  # emails something else went wrong with: the next check tries again
+    set_aside: int = 0  # ...and the ones it has now given up on (`stuck`): the person is told
     left: int = 0  # emails there was no time for in this check: the next one carries on
     spam_unread: int = 0  # mailboxes whose spam folder couldn't be looked in
     repeated: list[str] = field(default_factory=list)  # filed: a link Stealth had confirmed
@@ -403,11 +405,13 @@ def process_inbox(
     report = InboxReport()
     account = profile.mail_account()
     box = (own or (account.address if account else "")).lower()
+    failed: list[stuck.Failed] = []
+    read, tried_before = 0, stuck.names(profile.conn)
     arrived = mailbox.fetch_since(_earliest_date(profile, today))
     try:
-        for item, name in _to_read(profile, arrived, box, report, matcher.known_by):
+        for item, name in _to_read(profile, arrived, box, report, matcher.known_by, failed):
             if not watch.step():
-                return report  # not marked as seen, so the next check reads the rest
+                break  # not marked as seen, so the next check reads the rest
             for again in (True, False):
                 try:
                     handle(
@@ -428,12 +432,23 @@ def process_inbox(
                     if again and isinstance(exc, MovedOnError):
                         continue  # its case was dealt with that very moment: as it is now
                     log.warning("An email couldn't be dealt with: %s", type(exc).__name__)
-                    report.unfinished += 1
+                    failed.append(_failed(matcher, item.raw, name, box))
+                else:
+                    read += 1
+                    if tried_before:
+                        stuck.dealt_with(profile.conn, name, item.raw)
                 break
     finally:
         if isinstance(arrived, Arrivals):
             arrived.close()
+    report.unfinished, report.set_aside = stuck.count(profile, box, failed, read)
     return report
+
+
+def _failed(matcher: Matcher, raw: bytes, name: str, box: str) -> stuck.Failed:
+    sender = parsing.top_sender(raw)
+    case = None if sender == box else matcher.match_unread(raw, sender)
+    return stuck.failed(name, raw, case.id if case else None)
 
 
 LONGEST = 600.0  # seconds on one mailbox in one check
@@ -445,6 +460,7 @@ def _to_read(
     box: str,
     report: InboxReport,
     known_by: str,
+    failed: list[stuck.Failed],
 ) -> Iterator[tuple[IncomingMail, str]]:
     """The emails no check has read yet, oldest first, each with the mailbox's name for it.
 
@@ -474,7 +490,10 @@ def _to_read(
             "DELETE FROM unreadable_mail WHERE mailbox_id = ?",
             [(n,) for n in known if n not in names],
         )
-    new = [name for name in names if name not in known]
+    if not arrived.spam_unread:  # else some may only be out of sight
+        stuck.gone(profile.conn, box, set(names))
+    aside = stuck.passed_by(profile.conn)
+    new = [name for name in names if name not in known and name not in aside]
     new += [name for name, done in known.items() if not done and name in names]
     began = time.monotonic()
     for number, name in enumerate(new):
@@ -487,7 +506,7 @@ def _to_read(
             raise  # the mailbox can't be read, and says why
         except Exception as exc:  # something odd about this one
             log.warning("An email couldn't be fetched: %s", type(exc).__name__)
-            report.unfinished += 1
+            failed.append(stuck.Failed(name))
             continue
         if mail is not None:
             yield mail, name if mail.mailbox_id else ""

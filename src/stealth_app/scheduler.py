@@ -423,6 +423,7 @@ class Scheduler:
                 or inbox.resolved
                 or inbox.bounces
                 or inbox.doubtful  # nothing goes to that company until they answer
+                or inbox.set_aside
                 or report.ico_ready
             )
             if report.stopped:

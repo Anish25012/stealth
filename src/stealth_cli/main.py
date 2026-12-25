@@ -462,14 +462,27 @@ def send(
 
 @app.command()
 @guarded
-def inbox(profile_id: ProfileOption = None) -> None:
+def inbox(
+    looked: Annotated[
+        bool,
+        typer.Option(
+            "--looked", help="You have looked yourself at the emails Stealth couldn't read."
+        ),
+    ] = False,
+    profile_id: ProfileOption = None,
+) -> None:
     """Check your mailbox for replies. Your mailbox is only ever read, never changed."""
+    from stealth.inbox import stuck
     from stealth.inbox.processor import MORE_MAIL, SPAM_UNREAD, process_inbox
 
     with _profile(profile_id) as profile:
+        if looked:
+            stuck.looked(profile, [n for mail in stuck.to_look_at(profile) for n in mail.ids])
         _, mailbox = open_mail(profile)
         report = process_inbox(profile, mailbox, _brokers())
         cases = {case.broker_name: case for case in all_cases(profile.conn)}
+        names = {case.id: name for name, case in cases.items()}
+        couldnt = [m.said(names.get(m.case_id or 0, "")) for m in stuck.to_look_at(profile)]
     # Every reply Stealth matched counts, including the ones it settled by itself: printing only
     # those left for a person said "0 replies" right after a case was closed as removed.
     total = len(report.resolved) + len(report.acknowledged) + len(report.replies)
@@ -509,6 +522,10 @@ def inbox(profile_id: ProfileOption = None) -> None:
             "again next time.",
             fg=typer.colors.YELLOW,
         )
+    for said in couldnt:
+        typer.secho(said, fg=typer.colors.YELLOW)
+    if couldnt:
+        typer.echo("When you have looked, run `stealth inbox --looked`.")
     if report.left:
         typer.secho(MORE_MAIL, fg=typer.colors.YELLOW)
     if report.spam_unread:
