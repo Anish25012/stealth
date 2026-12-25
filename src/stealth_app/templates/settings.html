@@ -83,7 +83,7 @@
   </form>
   <div class="notice{{ ' good' if last_run.when and 'ouldn' not in last_run.result else (' problem' if last_run.result else '') }}">
     {{ icon("refresh-cw") }}
-    <p>{% if last_run.when %}<strong>Last check: {{ last_run.when }}.</strong> {{ last_run.result }}{% else %}{{ last_run.result or "Stealth hasn't checked by itself yet." }}{% endif %}</p>
+    <p>{% if last_run.when %}<strong>Last check: {{ last_run.when }}.</strong> {{ last_run.result }}{% elif last_run.result %}{{ last_run.result }}{% else %}Stealth hasn't checked by itself yet.{% endif %}</p>
   </div>
 </section>
 
