@@ -2,6 +2,7 @@
 address can stand for several people, and mail systems can take days to give up. Made-up companies,
 no network."""
 
+import contextlib
 import email
 import re
 from contextlib import nullcontext
@@ -12,14 +13,16 @@ from unittest.mock import Mock
 import pytest
 from typer.testing import CliRunner
 
-from stealth import cycle, emails, followups
+from stealth import addresses, cycle, emails, followups, unsure
 from stealth.cases import engine, waiting
 from stealth.cases.state import Status
-from stealth.core.errors import InvalidTransitionError, ProfileError
+from stealth.core.errors import InvalidTransitionError, MayHaveGoneError, ProfileError
+from stealth.custom.blocklist import FixedBlocklist
 from stealth.db import events
 from stealth.devmail.servers import reply_to
 from stealth.inbox import responses
 from stealth.inbox.processor import InboxReport, answer_bounce, process_inbox
+from stealth.mail import gmail_api
 from stealth_app import dashboard, monthly, tasks, views
 from stealth_app.scheduler import summary_line
 from stealth_cli import main
@@ -42,6 +45,7 @@ from tests.test_bounces import (  # noqa: F401
     of_kind,
     world,
 )
+from tests.test_daily_check import Gmail, junk
 from tests.test_dashboard import app, client, demo, real  # noqa: F401
 from tests.test_email_notes import pages, text_of  # noqa: F401
 from tests.test_lifecycle import START, at, go_to
@@ -397,6 +401,94 @@ def test_what_is_said_of_an_address_that_stopped_working(world):  # noqa: F811
     assert "Stealth looks on its website" in text()
     world.cycle()
     assert world.site.asked and "found no other" in text()
+
+
+# Letters and answers that cross ------------------------------------------------------------------
+
+
+def lined_up_for_a_new_address(world):  # noqa: F811
+    add(world, classic(COMPANY, letter_to(world)))
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    lookups = addresses.Lookups(world.site, FixedBlocklist())
+    assert addresses.run(world.profile, world.brokers, lookups).readdressed == ["acme Ltd"]
+
+
+def test_an_answer_doesnt_call_off_a_new_letter_that_may_have_gone(world, monkeypatch):  # noqa: F811
+    """The connection broke while it was being handed over: only the person can say."""
+    lined_up_for_a_new_address(world)
+    go_to(START + timedelta(days=1))
+    monkeypatch.setattr(world.transport, "send", Mock(side_effect=OSError("cut off")))
+    with contextlib.suppress(MayHaveGoneError):
+        world.cycle()
+    monkeypatch.undo()
+    before = world.case()
+    assert before.status is Status.QUEUED and before.contact == NEW
+    answer(world, CALL)
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    assert world.case() == before
+    (doubt,) = unsure.find(world.profile)
+    unsure.it_went(world.profile, doubt)
+    assert world.case().status is Status.REPLIED  # and their answer is there to read
+
+
+def asked_again(world):  # noqa: F811
+    """The first round ended in "deleted", and this round's letter has gone. Returns an answer
+    to the first letter that only arrives now: it carries our reference, which hasn't changed."""
+    late = reply_to(world.sent_to(COMPANY).data, COMPANY, CALL, day=at(START))
+    answer(world, DELETED)
+    for day in (3, 100, 101):
+        go_to(START + timedelta(days=day))
+        world.cycle()
+    assert (world.case().status, world.case().round) == (Status.SENT, 2)
+    return checked_by_gmail(late, "acme.example")
+
+
+def test_an_answer_from_before_the_letter_doesnt_show_that_it_arrived(world):  # noqa: F811
+    world.site = Site({})
+    late = asked_again(world)
+    add(world, classic(COMPANY, letter_to(world)))
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    assert world.case().status is Status.BOUNCED
+    world.imap.add(late)
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    assert world.case().status is Status.BOUNCED and flagged(world) == [COMPANY]
+
+
+def test_an_answer_from_before_the_letter_doesnt_settle_the_question(world):  # noqa: F811
+    late = asked_again(world)
+    world.imap.add(late)  # filed first, so that the case is only waiting for its answer
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    case = world.case()
+    assert waiting.bounces(world.profile.conn, case) == waiting.Bounces()
+    forge(world)
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    assert waiting.bounces(world.profile.conn, world.case()).asked
+
+
+def test_a_new_letter_starts_the_question_afresh(world):  # noqa: F811
+    """They said no about the first letter, which says nothing about the one to a new address."""
+    forge(world)
+    world.cycle()
+    answer_bounce(world.profile, "acme", bounced=False)
+    lined_up_for_a_new_address(world)
+    world.cycle()
+    assert (world.case().status, world.case().contact) == (Status.SENT, NEW)
+    assert not asked_about_it(world)
+    forge(world, NEW, number=2)
+    assert world.cycle().inbox.doubtful == ["acme Ltd"] and asked_about_it(world)
+
+
+def test_no_new_address_is_looked_for_while_mail_is_left(world, monkeypatch):  # noqa: F811
+    """What they wrote may be in the mail that hasn't been read."""
+    bounce = checked_by_gmail(
+        classic(COMPANY, letter_to(world)).replace("\n", "\r\n").encode(), "mx.example.test"
+    )
+    world.mailbox = gmail_api.GmailApiMailbox(Gmail([bounce, junk(0), junk(1)]))
+    monkeypatch.setattr(gmail_api, "MAX_MESSAGES", 2)
+    report = world.cycle()
+    assert report.inbox.bounces == ["acme Ltd"] and report.inbox.left == 1
+    assert report.addresses.readdressed == [] and world.site.asked == []
+    assert world.cycle().addresses.readdressed == ["acme Ltd"]
 
 
 # A reply to a letter that bounced ----------------------------------------------------------------
