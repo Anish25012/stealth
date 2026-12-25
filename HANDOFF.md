@@ -347,6 +347,29 @@ to round five, except the reviewer's relaxation 1 (aligned SPF pass without DMAR
 counts for settling): a new trust rule, left for 0.5.2. The first check after
 updating must be measured again on round five (`scratchpad\rev4-safety\up.py`).
 
+**Third review of the busy fixes (25 December, at 9765c55): NOT YET; round three
+started.** Probes in `stealth-051-rev3-busy\tests\test_busy3_probe_*.py` (copied to
+`stealth-051-busy\probes8\`); I reran them: 27 fail, as reported. Serious: (1) the
+phone-number answer goes twice when its "Did this email go?" note is dropped by the
+person recording "no data" or "removed" (`deliveries.drop_outlived`, `followups._phone`;
+0.5.0 resent too); (2) "Autopilot is off. Stealth stopped before sending anything else."
+is untrue when Off is pressed while connecting for an approved letter or an
+extra-address email, after On then Off in a check that began off, or while a send has
+hung for over two minutes (`dashboard.set_autopilot`, `engine.send_requests.may_go`,
+`emails.send_queued`, `unsure.on_its_way`); (3) "It went" frees the day's place, so the
+daily limit is passed (`engine.sent_today`, `unsure.it_went`; 0.5.0 was worse).
+Moderate: text typed in a second box lost when a waiting form goes (`app.js`
+`waitForTurn`); a refused extra-address email called "may have gone" (`details._send`);
+"Nothing needed doing today" after an extra-address email went; a "Check now" that
+breaks off names nobody already written to; an old page's "It went" answers a different
+email; a stuck check let go of while connecting still sends; two programs at the day's
+last place; one outage makes a question per company. Minor ones and 26 rule removals no
+test noticed are in the brief. What held: 210 real process kills mid-send (0 duplicates,
+0 lost without a question), three processes on one profile, and a 16-company 0.5.0
+profile sending exactly the same emails with old and new code. All of it went to the
+busy worker (branch `busy-051`, from 9765c55) as round three; after it, a fourth fresh
+review.
+
 **Busy fixes, round two (25 December): merged, release tip 9765c55.** `busy-051`
 7d4811b..5e05f2c, then my merge of release into it (five files clashed: `cycle.py`,
 `inbox/processor.py`, `dashboard.py`, `views.py`, `scheduler.py`; the script I used is
