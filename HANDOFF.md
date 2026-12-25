@@ -266,6 +266,29 @@ only 4 of 612 have it. Left for later: a backup restored from before a visit reo
 link; OneTrust confirmation emails matched to no company are never shown (6+ form
 addresses are on onetrust.com).
 
+**Round four of the link fixes (25 December): merged as 2602a0d** (`links-051`
+9cbecc4..91c36be, 12 commits; clean merge). Every item on the third attacker's and
+third ordinary-use reviewer's lists is fixed except those put aside: M2, M3 (0.5.2),
+items 10, 14, 17, 18. New: `inbox/parsing.py` (limits; an unreadable email is
+remembered by fingerprint, migration `0013_unreadable_mail.sql`, newest 5,000),
+`cases/waiting.py` (an unmatched bounce is ONE question under Needs you, "Yes, it
+bounced" / "No, ignore it", and holds chase, complaint and ICO-ready until answered),
+`verify.FORM_TIE_ALLOWED = False` (a web form's confirmation email is always left to
+the person), stricter page and address reading, "failed" only on DMARC or the
+company's own signature. I checked it: the worker's 12 test files exit 0, ruff,
+format and mypy clean; the third reviewers' probes (`stealth-051-links\probes4`):
+every attack3 dos/bounce/pages/sender probe passes; 70 still fail, all of them
+either the form-tie decision, M2/M3, item 10, or honest emails that now wait for the
+person (20 long emails, 9 pages, 12 addresses). Honest cost, 17 senders x 10 texts on
+Gmail: 24 of 170 waited in 0.5.0, 103 now (other mailboxes: 24, then 42). Honest
+confirmation emails that answer our letter: 62 of 75 opened and confirmed; HubSpot and
+other tracking links 0 of 6. `PRESS_ALLOWED` on still fails 33 of 40 button probes: it
+stays off. Open question for the maintainer: after the deadline, "I've confirmed it
+myself" keeps the old deadline, so the next check may send the complaint.
+**Fourth review started** at 2602a0d: attacker (`stealth-051-rev4-attacker`) and
+ordinary use (`stealth-051-rev4-safety`), both fresh. The whole suite is running on
+2602a0d. Busy round two must use migration 0014 or higher.
+
 **Second review of the busy fixes (25 December, at 2c190e4): NOT YET.** Probes
 `stealth-051-rev2-busy\tests\test_busy2_probe_*.py` (copies in
 `stealth-051-busy\probes5\`; I reran the twice/told files: 30 fail as reported). Held
