@@ -122,6 +122,17 @@ def test_the_same_link_again_isnt_asked_about_or_opened(world):  # noqa: F811
     assert not any("secret" in str(payload) for payload in kept)
 
 
+def test_a_link_only_the_person_opened_isnt_opened_after_them(world, extra):  # noqa: F811
+    """It came to a mailbox where Stealth opens nothing. The reminder comes to Gmail."""
+    imap, look = extra
+    letter = world.sent_to("privacy@acme.example").data
+    imap.add(reply_to(letter, "privacy@acme.example", CLICK.format(ACME), day=at(START)))
+    look()
+    confirmed_myself(world)
+    assert says(world, CLICK.format(ACME) + "\n\nA reminder.", 2).repeated == ["acme Ltd"]
+    assert world.asked == [] and "acme Ltd" not in to_do(world)
+
+
 # What came later ----------------------------------------------------------------------------------
 
 
