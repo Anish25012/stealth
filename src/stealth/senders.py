@@ -98,7 +98,10 @@ def _wanted(profile: Profile, case: Case) -> Wanted | None:
         return None
     reading = latest_reading(profile, case)
     if not (
-        reading and reading.kind == classifier.SENDER_ONLY and reading.confident and reading.proven
+        reading
+        and reading.kind == classifier.SENDER_ONLY
+        and reading.confident
+        and reading.origin.counts
     ):
         return None
     first = profile.conn.execute(

@@ -120,7 +120,7 @@ def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
     """The web-form task once such an email is waiting. It never carries the email's link."""
     name, reading = case.broker_name, responses.latest_reading(profile, case)
     latest = reading if reading and reading.kind == classifier.VERIFY_LINK else None
-    if latest and latest.trusted:
+    if latest and latest.origin.trusted:
         text = f"{name} emailed you a link to confirm its web form. Read the email and decide."
     else:
         text = (
@@ -147,7 +147,7 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
         lines.append(f"Stealth's reading of their last reply: {reading.label.lower()}.")
         if reading.quote:
             lines.append(f"The sentence that decided it: \u201c{reading.quote}\u201d")
-        if not reading.proven:
+        if not reading.origin.proven:
             lines.append(
                 "The email wasn't in the same conversation as your letter, so Stealth can't be "
                 "sure who sent it."

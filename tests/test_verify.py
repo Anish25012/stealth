@@ -445,6 +445,7 @@ def test_the_daily_check_follows_links_only_on_autopilot(world, monkeypatch):
 )
 def test_malformed_or_wrong_property(result):
     headers = EmailMessage()
+    headers["From"] = "privacy@acme.example"
     headers["Authentication-Results"] = result
     assert not verify.vouched_for(headers, DOMAINS, {"mx", ""})
 
@@ -805,7 +806,7 @@ def test_a_reminder_with_the_same_link_is_not_opened_again(world, worked):
     assert opened == [GOOD] and report.verified == []
     status = find_case(world.profile.conn, "acme").status
     if worked:  # nothing to do: it's filed
-        assert report.acknowledged == ["acme Ltd"] and report.replies == []
+        assert report.repeated == ["acme Ltd"] and report.replies == []
         assert status is Status.SENT
     else:
         assert report.replies == ["acme Ltd"] and status is Status.REPLIED

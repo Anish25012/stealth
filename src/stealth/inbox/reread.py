@@ -30,6 +30,7 @@ from __future__ import annotations
 import email
 import email.policy
 import json
+import logging
 from dataclasses import dataclass, field, replace
 from email.message import EmailMessage
 from typing import Any
@@ -41,13 +42,20 @@ from stealth.db import events
 from stealth.inbox import classifier
 from stealth.inbox.processor import (
     ACTS_ON,
+    Matcher,
     _body_text,
     _can_apply,
+    _own_addresses,
     _sent_on,
     _stored,
     outcome_of,
 )
+from stealth.inbox.sender import Origin, check, sent_to, subject
+from stealth.mail.providers import authserv_ids
 from stealth.profiles.store import Profile
+from stealth.registry.loader import load_registry
+
+log = logging.getLogger(__name__)
 
 WAITING = (Status.REPLIED, Status.REFUSED, Status.ID_REQUESTED)
 FILED = (Status.SENT, Status.EXTENDED, Status.COMPLAINT_SENT)  # where a filed reply leaves a case
@@ -175,8 +183,37 @@ def _finish_bringing_back(
 
 def _read(raw: bytes) -> tuple[EmailMessage, classifier.Classification]:
     message = email.message_from_bytes(raw, policy=email.policy.default)
-    subject = str(message.get("Subject", ""))
-    return message, classifier.classify(subject, _body_text(message), message)
+    try:
+        return message, classifier.classify(subject(message), _body_text(message), message)
+    except Exception as exc:  # as when it arrived: it's the person's to read
+        log.warning("A stored email couldn't be read: %s", type(exc).__name__)
+        return message, classifier.UNREAD
+
+
+class _Senders:
+    """Who sent a stored reply. One stored before Stealth kept that is checked now, from the
+    copy on file. (It can only make Stealth act less: the reply must answer our letter too.)"""
+
+    def __init__(self, profile: Profile) -> None:
+        self.profile = profile
+        self.matcher: Matcher | None = None
+
+    def origin(self, case: Case, raw: bytes, stored: dict[str, object]) -> Origin:
+        origin = Origin.of(stored)
+        if origin.sender:
+            return origin
+        if self.matcher is None:
+            self.matcher = Matcher(self.profile, load_registry())
+        account = self.profile.mail_account()
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        domains = self.matcher.domains[case.id]
+        return replace(
+            origin,
+            sender=check(message, domains, authserv_ids(account)),
+            addressed=sent_to(
+                message, _own_addresses(self.profile, account.address if account else "")
+            ),
+        )
 
 
 def _keep(
@@ -185,12 +222,12 @@ def _keep(
     reading: classifier.Classification,
     stored: dict[str, object],
     report: Report,
+    origin: Origin | None = None,
 ) -> None:
-    proven = bool(stored.get("proven", False))
-    trusted = bool(stored.get("trusted", False))
+    kept = Origin.of(stored) if origin is None else origin
     profile.conn.execute(
         "UPDATE message SET classification = ? WHERE id = ?",
-        (json.dumps(_stored(reading, proven, trusted)), message_id),
+        (json.dumps(_stored(reading, kept)), message_id),
     )
     report.readings_updated += 1
 
@@ -250,7 +287,7 @@ def _target(case: Case, reading: classifier.Classification, earlier_asks: bool) 
 
 
 def reread(profile: Profile, *, live: bool = False) -> Report:
-    report = Report()
+    report, who = Report(), _Senders(profile)
     for case in all_cases(profile.conn):
         if case.status in FILED:
             _unfile(profile, case, report, live)
@@ -269,14 +306,14 @@ def reread(profile: Profile, *, live: bool = False) -> Report:
                 _finish_bringing_back(profile, case, message_id, raw, stored, report)
             continue
         message, reading = _read(raw)
-        proven = bool(stored.get("proven", False))
+        origin = who.origin(case, raw, stored)
         earlier_asks = reading.needs_nothing and _earlier_asks(profile, case, message_id)
         report.read += 1
         if live:
             kept = replace(reading, confident=False) if earlier_asks else reading
-            _keep(profile, message_id, kept, stored, report)
+            _keep(profile, message_id, kept, stored, report, origin)
         acts = (
-            proven
+            origin.counts
             and reading.confident
             and reading.kind in ACTS_ON
             and not reading.needs_nothing

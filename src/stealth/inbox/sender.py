@@ -10,9 +10,14 @@ unusual in one means no.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
+from email.errors import HeaderParseError
+from email.header import decode_header, make_header
 from email.message import Message
 from email.utils import getaddresses
+from typing import Any
 
 from stealth.inbox.classifier import PUBLIC_MAIL
 
@@ -21,10 +26,6 @@ CONFIRMED = "confirmed"  # the mail provider vouches for the company's own domai
 UNCONFIRMED = "unconfirmed"  # the provider could have, and didn't
 FAILED = "failed"  # the provider says a check failed
 UNCHECKED = "unchecked"  # a mailbox whose provider's checks can't be told from forged ones
-WARNINGS = {
-    FAILED: "This email failed its sender checks. It may not be from them.",
-    UNCONFIRMED: "Stealth couldn't confirm who sent this.",
-}
 
 MAX_HEADER = 10_000  # characters; a real one is a few hundred
 
@@ -84,10 +85,27 @@ def on(host: str, domains: Iterable[str]) -> bool:
 def raw_headers(message: Message, name: str) -> list[str]:
     """Every header called `name`, top first, as it arrived: nothing decoded, folds undone."""
     return [
-        " ".join(str(value).split())
+        re.sub(r"[ \t\r\n]+", " ", _readable(str(value))).strip()
         for key, value in message.raw_items()
         if key.lower() == name.lower()
     ]
+
+
+def _readable(value: str) -> str:
+    """Bytes the parser couldn't take as text, as the letters they are, or a mark if none."""
+    try:
+        value.encode()
+    except UnicodeEncodeError:
+        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    return value
+
+
+def subject(message: Message) -> str:
+    """The subject as a person reads it. Never raises: an odd one is shown as it arrived."""
+    value = raw_header(message, "Subject")[:MAX_HEADER]
+    with suppress(HeaderParseError, LookupError, ValueError):
+        value = _readable(str(make_header(decode_header(value))))
+    return " ".join(value.split())
 
 
 def raw_header(message: Message, name: str) -> str:
@@ -165,7 +183,9 @@ def vouched_for(
     value = raw_header(headers, "Authentication-Results").lower()
     # Quotes, backslashes and encoded words only ever come from the sender's own address, or
     # from a signature with a "+" or "/" in it. Which of the two isn't worth guessing.
-    if len(value) > MAX_HEADER or not value.isascii() or re.search(r'=\?|"|\\', value):
+    if len(value) > MAX_HEADER or not (value.isascii() and value.isprintable()):
+        return False
+    if re.search(r'=\?|"|\\', value):
         return False
     server = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", value.partition(";")[0].strip(), re.ASCII)
     if server is None or server.group(1) not in {a.lower() for a in authserv}:
@@ -218,3 +238,58 @@ def check(message: Message, domains: Iterable[str], authserv: Iterable[str]) -> 
     if not authserv:
         return UNCHECKED
     return CONFIRMED if vouched_for(message, domains, authserv) else UNCONFIRMED
+
+
+@dataclass(frozen=True)
+class Origin:
+    """What is known about where a reply came from, kept with it."""
+
+    proven: bool = False  # it answers our letter: threaded to it, or quoting the reference
+    tied: bool = False  # it's about the request: proven, or the company's form was sent lately
+    sender: str = ""  # one of the four words above, or nothing for a reply stored before them
+    addressed: bool = True  # to one of the person's own addresses
+
+    @classmethod
+    def of(cls, stored: Mapping[str, Any]) -> Origin:
+        proven, trusted = bool(stored.get("proven")), bool(stored.get("trusted"))
+        return cls(
+            proven,
+            bool(stored.get("tied", proven or trusted)),
+            str(stored.get("sender", "")),
+            bool(stored.get("addressed", True)),
+        )
+
+    def stored(self) -> dict[str, object]:
+        return {
+            "proven": self.proven,
+            "tied": self.tied,
+            "sender": self.sender,
+            "addressed": self.addressed,
+            "trusted": self.trusted,
+        }
+
+    @property
+    def trusted(self) -> bool:
+        """The sender is vouched for, and the email is to the person, about the request."""
+        return self.tied and self.sender == CONFIRMED and self.addressed
+
+    @property
+    def counts(self) -> bool:
+        """Whether Stealth may act on what it says without asking. Quoting a reference proves
+        nothing about who wrote it, so where the provider checks senders, its word is needed."""
+        if self.sender in (FAILED, UNCONFIRMED):
+            return False
+        return self.proven and (self.addressed or self.sender != CONFIRMED)
+
+    @property
+    def warning(self) -> str:
+        """What to tell the person beside the email, or nothing."""
+        if self.sender == FAILED:
+            return "This email failed its sender checks. It may not be from them."
+        if self.sender == UNCONFIRMED:
+            return "Stealth couldn't confirm who sent this."
+        if self.sender == CONFIRMED and not self.addressed:
+            return "This email wasn't addressed to you."
+        if self.sender == CONFIRMED and not self.tied:
+            return "Stealth couldn't match this to your request."
+        return ""

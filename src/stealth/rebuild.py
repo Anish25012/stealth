@@ -397,7 +397,7 @@ def replay(
     for moment, _order, entry in timeline:
         if isinstance(entry, IncomingMail):
             with _at(moment):
-                processor.handle(profile, matcher, entry.raw, inbox)
+                processor.handle(profile, matcher, entry.raw, inbox, replayed=True)
         else:
             owner, letter = entry
             _replay_letter(profile, owner, letter, report)

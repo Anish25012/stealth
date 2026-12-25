@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -172,6 +174,23 @@ def create_case(
     return get_case(conn, case_id)
 
 
+@contextmanager
+def together(conn: Connection) -> Iterator[None]:
+    """Everything inside is saved, or none of it, however Stealth is stopped. Inside another
+    one, it's part of that one."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def transition(
     conn: Connection,
     case: Case,
@@ -191,8 +210,7 @@ def transition(
         raise ValueError(f"not case columns: {sorted(unknown)}")
     columns = {"status": to.value, **{k: _stored(v) for k, v in updates.items()}}
     assignments = ", ".join(f"{name} = ?" for name in columns)
-    conn.execute("BEGIN")
-    try:
+    with together(conn):
         conn.execute(
             f"UPDATE cases SET {assignments} WHERE id = ?",  # noqa: S608 - fixed column names
             (*columns.values(), case.id),
@@ -206,10 +224,6 @@ def transition(
             after=to.value,
             reason=reason,
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
     return get_case(conn, case.id)
 
 
@@ -219,18 +233,18 @@ def set_aside(conn: Connection, case: Case) -> Case:
     event for the reply, follows once the step ends. A case that is the person's already stays
     where it is."""
     if Status.REPLIED in TRANSITIONS[case.status]:
-        _move(conn, case, Status.REPLIED)
+        conn.execute("UPDATE cases SET status = ? WHERE id = ?", (Status.REPLIED.value, case.id))
     return get_case(conn, case.id)
 
 
 def put_back(conn: Connection, case: Case) -> Case:
-    """Undo `set_aside`: `case` is the case as it was before."""
-    _move(conn, case, case.status)
+    """Undo `set_aside`: `case` is the case as it was before. A case that has moved since, by
+    the person's own answer for one, stays as it is."""
+    conn.execute(
+        "UPDATE cases SET status = ? WHERE id = ? AND status = ?",
+        (case.status.value, case.id, Status.REPLIED.value),
+    )
     return get_case(conn, case.id)
-
-
-def _move(conn: Connection, case: Case, to: Status) -> None:
-    conn.execute("UPDATE cases SET status = ? WHERE id = ?", (to.value, case.id))
 
 
 def _stored(value: Any) -> Any:

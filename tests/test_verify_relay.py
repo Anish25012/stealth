@@ -375,7 +375,7 @@ def test_a_reminder_never_presses_the_button_again(world, second):
     assert read(world).verified == ["acme Ltd"]
     add_reply(world, second)
     report = read(world)
-    assert (report.verified, report.acknowledged, report.replies) == ([], ["acme Ltd"], [])
+    assert (report.verified, report.repeated, report.replies) == ([], ["acme Ltd"], [])
     assert [method for method, _url in world.asked].count("POST") == 1
     assert [url for _method, url in world.asked].count(ACME) == 1
 

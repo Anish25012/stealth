@@ -14,6 +14,7 @@ import io
 import json
 import re
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
@@ -443,8 +444,8 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
         else ADVICE.get(reading.kind, ""),
-        link=found if reading.trusted else None,
-        address=None if reading.trusted else found,
+        link=found if reading.origin.trusted else None,
+        address=None if reading.origin.trusted else found,
     )
 
 
@@ -496,6 +497,7 @@ EVENT_TEXT = {
     "sender_request_sent": "Stealth wrote again from your other address",
     "sender_request_skipped": "You chose not to write from your other address",
     "link_opening": "Autopilot went to open their confirmation link",
+    "link_replayed": "Stealth left the link in this old email unopened",
     "link_repeated": "They sent a confirmation link that Autopilot had already opened",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
@@ -609,8 +611,12 @@ class _TextOnly(HTMLParser):
 
 def html_to_text(html: str) -> str:
     parser = _TextOnly()
-    parser.feed(html)
-    lines = (line.strip() for line in "".join(parser.parts).splitlines())
+    try:
+        parser.feed(html)
+        text = "".join(parser.parts)
+    except AssertionError:  # broken HTML: the page must still open
+        text = classifier.without_tags(html)
+    lines = (line.strip() for line in text.splitlines())
     return "\n".join(line for line in lines if line)
 
 
@@ -633,11 +639,13 @@ def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
         raise ProfileError("That message isn't part of this case.")
     raw = _evidence_path(profile, row["path"]).read_bytes()
     parsed: EmailMessage = email.message_from_bytes(raw, policy=email.policy.default)
-    body_part = parsed.get_body(preferencelist=("plain", "html"))
     body = ""
-    if body_part is not None:
-        content = body_part.get_content()
-        body = html_to_text(content) if body_part.get_content_type() == "text/html" else content
+    with suppress(LookupError, ValueError, AttributeError, TypeError):  # an odd email
+        body_part = parsed.get_body(preferencelist=("plain", "html"))
+        if body_part is not None:
+            content = body_part.get_content()
+            html = body_part.get_content_type() == "text/html"
+            body = html_to_text(content) if html else content
     return ReadableMessage(
         subject=str(parsed.get("Subject", "")),
         sender=str(parsed.get("From", "")),
