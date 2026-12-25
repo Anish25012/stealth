@@ -1410,13 +1410,15 @@ def test_a_request_from_another_address_is_only_in_doubt_after_two_minutes(from_
     assert len(mail.to) == 1
 
 
-def test_two_senders_never_send_a_request_from_another_address_twice(from_another_address):
+@pytest.mark.parametrize("other", ["has finished", "is still sending"])
+def test_two_senders_never_send_a_request_from_another_address_twice(from_another_address, other):
     profile, _case = from_another_address
-    mail = Letters()
+    mail = Letters() if other == "has finished" else CutOff()
 
     class TakenMeanwhile(Letters):
         def connect(self):  # another program does the same, just before this one
-            senders.send_queued(profile, lambda _a: mail, NOTHING)
+            with contextlib.suppress(PowerCut):
+                senders.send_queued(profile, lambda _a: mail, NOTHING)
 
         def close(self):
             pass
@@ -1600,22 +1602,26 @@ def test_a_company_skipped_while_its_website_was_read_stays_skipped(profile, sto
     assert "readdress" not in str([e["payload"] for e in events.for_case(profile.conn, case.id)])
 
 
-def test_a_form_company_skipped_while_its_website_was_read_stays_skipped(profile, store):
+@pytest.mark.parametrize("skipped", [False, True])
+def test_a_form_company_skipped_while_its_website_was_read_stays_skipped(profile, store, skipped):
     go_to(START)
-    broker = replace(form_broker("formco"), domain="formco.example", category="data-aggregator")
-    brokers, site = registry(broker), Site(privacy_page("privacy@formco.example"))
+    broker = replace(form_broker(), domain="formco.test", category="other", region="GLOBAL")
+    brokers, site = registry(broker), Site(privacy_page("privacy@formco.test", "formco.test"))
     profile.save_settings(autopilot=True)
     engine.open_cases(profile, brokers, hold=True)
 
     def fetch(url):
         with store.open(profile.id) as window:
-            if find_case(window.conn, "formco").status is not Status.SKIPPED:
+            if skipped and find_case(window.conn, "formco").status is not Status.SKIPPED:
                 engine.skip(window, "formco")
         return site(url)
 
-    reach.run(profile, brokers, addresses.Lookups(fetch, FixedBlocklist()), Watch())
-    case = find_case(profile.conn, "formco")
-    assert case.status is Status.SKIPPED and case.method == "form"
+    report = reach.run(profile, brokers, addresses.Lookups(fetch, FixedBlocklist()), Watch())
+    status = find_case(profile.conn, "formco").status
+    if skipped:
+        assert status is Status.SKIPPED and report == reach.Report()
+    else:
+        assert status is Status.QUEUED and report.switched == ["formco Ltd"]
 
 
 def test_an_old_copy_of_a_case_changes_nothing(profile):

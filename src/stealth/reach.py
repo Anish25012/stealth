@@ -43,7 +43,8 @@ def due(profile: Profile) -> list[Case]:
 
 def _try_email(
     profile: Profile, case: Case, brokers: dict[str, Broker], lookups: addresses.Lookups
-) -> bool:
+) -> bool | None:
+    """Whether a letter is on its way to them instead. None if they no longer need one."""
     try:
         verdict, fetched_at = addresses.privacy_contact(
             case, brokers, lookups, addresses.bounced_before(profile, case)
@@ -80,7 +81,7 @@ def _try_email(
                         **evidence,
                     )
             except MovedOnError:
-                return False  # dealt with another way while their website was being read
+                return None  # dealt with another way while their website was being read
             return True
         reason = verdict.reason or "No privacy address passed every check."
     events.append(profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, reason=reason)
@@ -101,8 +102,9 @@ def run(
         case = next((c for c in due(profile) if c.id == listed.id), None)
         if case is None:
             continue  # the person has dealt with it since the list was made
-        if _try_email(profile, case, brokers, lookups):
+        switched = _try_email(profile, case, brokers, lookups)
+        if switched:
             report.switched.append(case.broker_name)
-        else:
+        elif switched is not None:
             report.held.append(case.broker_name)
     return report
