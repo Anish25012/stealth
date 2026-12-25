@@ -224,11 +224,18 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   (`cases/waiting.later_replies`). An acknowledgement then is only filed.
 - An email dated before the present round's letter never settles or answers anything
   (`sender.Origin.earlier`): it may answer the round before.
-- A mailbox is listed whole and read oldest first, one email at a time, at most 2,000 emails or ten
-  minutes a check (`processor._to_read`). While any are left, or a mailbox, its spam folder or
-  one email in it couldn't be read, no
-  company can be said not to have answered: no chase, repeat, complaint, new address or "ready for
-  the ICO" (`cycle._unheard`), and the summary says the rest is for next time.
+- A mailbox is listed whole and read one email at a time, oldest first (over IMAP, the inbox and
+  then the spam folder), at most 2,000 emails or ten minutes a check (`processor._to_read`). While
+  any are left, or the sending mailbox, a spam folder or one email couldn't be read, no company can
+  be said not to have answered: no chase, repeat, complaint, new address or "ready for the ICO"
+  (`cycle._unheard`), and the summary says the rest is for next time. The mailbox of another
+  address of theirs that won't open holds only the companies written to from that address.
+- An email that can't be fetched or saved at three checks, on three different days, is set aside
+  (`inbox/stuck.py`): it no longer counts as unread, and Needs you asks the person to look at it
+  in their mailbox. If it may be from one company, that company is held until they have. When
+  five or more fail and nothing else is read, the fault isn't in the emails, and none is counted.
+- A reply that only stops marketing emails is never called a deletion, nor offered as one click
+  (`responses.Reading.only_marketing`).
 - What an email or a website says is turned into words only by `core/charsets.decoded`: the
   sender's word for which letters it uses can break a page or freeze it.
 - One company's trouble never costs the others (`cases/fence.py`), nor one step's the next
