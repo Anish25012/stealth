@@ -266,6 +266,26 @@ only 4 of 612 have it. Left for later: a backup restored from before a visit reo
 link; OneTrust confirmation emails matched to no company are never shown (6+ form
 addresses are on onetrust.com).
 
+**Second review of the busy fixes (25 December, at 2c190e4): NOT YET.** Probes
+`stealth-051-rev2-busy\tests\test_busy2_probe_*.py` (copies in
+`stealth-051-busy\probes5\`; I reran the twice/told files: 30 fail as reported). Held
+up: three real processes on one profile (25 letters, none twice), a power cut at each
+step, 25 call-off combinations, no 500 with the database locked, Off during a send, the
+migration from a real 0.5.0 profile. Serious: (1) an email the server ACCEPTED goes
+again if the connection then drops (any error counted as "didn't go": SMTP after DATA, a
+bad QUIT after 250, a lost Gmail answer or 5xx): 16 of 16 went twice; (2) approved
+letters go while "Skip ticked companies" is open over the waiting form; (3) "Autopilot
+is off. Stealth stopped before sending anything else." can be untrue while a letter is
+connecting; (4) a reply to a letter in doubt is lost and a false complaint can follow;
+(5) a crash mid-complaint is recorded as "a formal complaint went" and never asked about;
+(6) going back to 0.5.0 re-sends a letter in doubt (0.5.0 opens schema 12 silently and
+doesn't know the `autopilot-off` file). Moderate: extra-address follow-ups in doubt
+(no two-minute rule, not under Needs you, not counted in the daily limit);
+`/settings/mailbox`, `/details/sender`, "Back up now" block the event loop; a let-go
+check can overwrite what the person did meanwhile (`state.transition` writes from an old
+copy); 35 of 51 removed rules went unnoticed by the busy tests. Round two of fixes is
+under way on `busy-051` (from 25302cb). The release notes need "don't go back to 0.5.0".
+
 **Web-form safety fixes built (`forms-051`, 5a72a41..38bbae9, 25 December; NOT merged,
 NOT in 0.5.1, not reviewed).** `forms/gate.py` (a CONNECT-only proxy: the form window's
 only way out; shut from the first typed character until Send, then one connection for
