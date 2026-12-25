@@ -601,7 +601,8 @@ def test_a_bounce_with_only_a_reference_goes_by_the_address_it_names(moved, addr
     )
     moved.imap.add(raw.encode())
     report = process_inbox(moved.profile, moved.mailbox, moved.brokers)
-    assert (report.bounces, report.doubtful) == (["acme Ltd"], []) if counts else ([], ["acme Ltd"])
+    # The other is about an address they aren't written to any more, so nothing is asked.
+    assert (report.bounces, report.doubtful) == (["acme Ltd"] if counts else [], [])
     assert moved.case().status is (Status.BOUNCED if counts else Status.SENT)
 
 

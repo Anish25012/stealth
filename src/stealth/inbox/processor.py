@@ -765,7 +765,10 @@ def _bounced(
             for path in old:
                 with suppress(OSError):  # still in use: a stray file, and nothing points to it
                     path.unlink(missing_ok=True)
-            if not known.settled and case.broker_name not in report.doubtful:
+            if (
+                waiting.unsure_bounce(profile.conn, case)
+                and case.broker_name not in report.doubtful
+            ):
                 report.doubtful.append(case.broker_name)
         return
     with one_step(profile.conn):

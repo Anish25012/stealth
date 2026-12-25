@@ -241,6 +241,20 @@ def test_the_question_is_over_once_they_say_what_a_later_email_means(world):  # 
     assert world.case().status is Status.SENT and not asked_about_it(world)
 
 
+def test_the_check_says_to_answer_only_when_there_is_a_question(world):  # noqa: F811
+    """Past the letters, a bounce changes nothing and nothing under Needs you asks about it."""
+    world.profile.save_settings(auto_complaints=True)
+    go_to(START + timedelta(days=45))
+    assert world.cycle().complaints == ["acme Ltd"]
+    go_to(START + timedelta(days=90))
+    world.cycle()
+    assert world.case().status is Status.ICO_READY
+    forge(world)
+    report = world.cycle()
+    assert len(of_kind(world, "unmatched_bounce")) == 1 and not asked_about_it(world)
+    assert report.inbox.doubtful == [] and "arrive" not in summary_line(report, 1)
+
+
 def test_a_question_about_another_address_isnt_asked(moved):  # noqa: F811
     """It names the one that they aren't written to any more."""
     forge(moved, COMPANY)
