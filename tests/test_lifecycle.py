@@ -16,12 +16,18 @@ from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, bounce_of, reply_to
-from stealth.inbox import responses
+from stealth.inbox import reread, responses
 from stealth.inbox.processor import process_inbox
 from stealth.mail.smtp_imap import ImapMailbox, SmtpTransport
 from stealth.profiles.models import MailAccount
 from stealth_app import views
-from tests.helpers import email_broker, form_broker, registry
+from tests.helpers import (
+    checked_by_gmail,
+    email_broker,
+    form_broker,
+    read_with_gmail,
+    registry,
+)
 
 START = date(2026, 1, 15)
 NO_SLEEP = lambda _s: None  # noqa: E731
@@ -1132,9 +1138,14 @@ def test_nothing_to_answer_is_refused(world):
         responses.send_response(world.profile, world.case(), world.transport)
 
 
-def _form_reply(world, url):
+def _form_reply(world, url, checks="acme.example", result="pass"):
+    """`checks`: the domain Gmail says the reply is from, or None for a reply it says nothing of."""
+    read_with_gmail(world.profile)
     world.cycle()
-    world.reply(text=f"Please use our online form at {url} to submit your request.")
+    letter = world.sent_to("privacy@acme.example").data
+    text = f"Please use our online form at {url} to submit your request."
+    raw = reply_to(letter, "privacy@acme.example", text, day=at(START))
+    world.imap.add(checked_by_gmail(raw, checks, result) if checks else raw)
     process_inbox(world.profile, world.mailbox, world.brokers)
     assert world.case().status is Status.REPLIED  # a form needs the person
     return views.suggestion(world.profile, world.case(), {"acme.example"})
@@ -1148,7 +1159,42 @@ def test_a_form_link_on_the_companys_own_site_is_offered(world):
 
 def test_a_form_link_anywhere_else_is_not(world):
     suggestion = _form_reply(world, "https://acme-example.phish.test/erase")
-    assert suggestion.kind == "form_required" and suggestion.link is None
+    assert suggestion.kind == "form_required"
+    assert suggestion.link is None and suggestion.address is None
+
+
+@pytest.mark.parametrize(
+    ("checks", "result"),
+    [(None, ""), ("evil.example", "pass"), ("acme.example", "fail"), ("acme.example", "none")],
+)
+def test_a_form_link_from_an_email_nobody_vouches_for_is_only_shown(world, checks, result):
+    """On the company's own site, but a page there can send you on to anywhere."""
+    url = "https://acme.example/redirect?to=https://evil.example/phish"
+    suggestion = _form_reply(world, url, checks, result)
+    assert suggestion.link is None and suggestion.address == url
+
+
+def test_a_form_link_in_an_email_that_answers_nothing_is_only_shown(world):
+    """From the company, but not about anything Stealth asked."""
+    read_with_gmail(world.profile)
+    world.cycle()
+    raw = (
+        b"From: privacy@acme.example\r\nMessage-ID: <1@acme.example>\r\n"
+        b"Date: Thu, 15 Jan 2026 12:00:00 +0000\r\nSubject: Our form\r\n\r\n"
+        b"Please use our online form at https://acme.example/erase to submit your request.\r\n"
+    )
+    world.imap.add(checked_by_gmail(raw, "acme.example"))
+    process_inbox(world.profile, world.mailbox, world.brokers)
+    suggestion = views.suggestion(world.profile, world.case(), {"acme.example"})
+    assert suggestion.link is None and suggestion.address == "https://acme.example/erase"
+
+
+def test_reading_a_reply_again_keeps_what_was_known_about_its_sender(world):
+    assert _form_reply(world, "https://acme.example/erase").link
+    case = world.case()
+    message_id, raw, stored = reread._latest(world.profile, case)
+    reread._keep(world.profile, message_id, reread._read(raw)[1], stored, reread.Report())
+    assert views.suggestion(world.profile, case, {"acme.example"}).link
 
 
 @pytest.mark.parametrize(
@@ -1165,7 +1211,8 @@ def test_a_form_link_anywhere_else_is_not(world):
 )
 def test_a_link_dressed_up_as_the_companys_own_site_is_not_offered(world, url):
     suggestion = _form_reply(world, url)
-    assert suggestion.kind == "form_required" and suggestion.link is None
+    assert suggestion.kind == "form_required"
+    assert suggestion.link is None and suggestion.address is None
 
 
 # Complaints that wait for the person's OK (the default) ---------------------------------------

@@ -212,5 +212,25 @@ def transition(
     return get_case(conn, case.id)
 
 
+def set_aside(conn: Connection, case: Case) -> Case:
+    """Show a case under Needs you before a step that might not finish, so that if Stealth is
+    stopped in the middle the person still sees the reply. `put_back`, or a `status_changed`
+    event for the reply, follows once the step ends. A case that is the person's already stays
+    where it is."""
+    if Status.REPLIED in TRANSITIONS[case.status]:
+        _move(conn, case, Status.REPLIED)
+    return get_case(conn, case.id)
+
+
+def put_back(conn: Connection, case: Case) -> Case:
+    """Undo `set_aside`: `case` is the case as it was before."""
+    _move(conn, case, case.status)
+    return get_case(conn, case.id)
+
+
+def _move(conn: Connection, case: Case, to: Status) -> None:
+    conn.execute("UPDATE cases SET status = ? WHERE id = ?", (to.value, case.id))
+
+
 def _stored(value: Any) -> Any:
     return value.isoformat() if isinstance(value, date) else value

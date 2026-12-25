@@ -8,8 +8,9 @@ with Stealth's best guess beside it. "We've received your request" and out-of-of
 filed on the case without asking anyone to read them.
 
 On Autopilot, a "click the link to confirm your request" email may have its link visited, under the
-stricter rules in `verify` (the company's own HTTPS site, one plain visit, no CAPTCHA). A form
-case's legal clock starts once that's done.
+stricter rules in `verify`: the mail provider vouches for the sender, the email is tied to the
+request (it answers our letter, or the company's web form was sent lately), the company's own HTTPS
+site, one visit, no CAPTCHA. A form case's legal clock starts once that's done.
 """
 
 from __future__ import annotations
@@ -20,17 +21,28 @@ import email.utils
 import hashlib
 import json
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage
 
 from stealth import autopilot, followups
 from stealth.cases.engine import OUTCOMES, apply_outcome, jurisdiction_of, mark_sent, save_message
-from stealth.cases.state import TRANSITIONS, Case, Status, all_cases, get_case, transition
+from stealth.cases.state import (
+    TRANSITIONS,
+    Case,
+    Status,
+    all_cases,
+    get_case,
+    put_back,
+    set_aside,
+    transition,
+)
 from stealth.core import clock
 from stealth.db import events
 from stealth.inbox import classifier, verify
 from stealth.inbox.classifier import Classification
+from stealth.mail import providers
 from stealth.mail.base import Mailbox
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
@@ -45,6 +57,9 @@ AWAITING_REPLY = {Status.SENT, Status.EXTENDED, Status.ID_REQUESTED, Status.COMP
 CAN_BOUNCE = {Status.SENT, Status.COMPLAINT_SENT}
 # Where a "click to confirm" link may be followed: waiting on a reply, or on a web form.
 CAN_VERIFY = AWAITING_REPLY | {Status.AWAITING_FORM, Status.REPLIED}
+# How long after a web form was sent, or may have been, a "confirm your request" email from that
+# company is taken to be about it. It answers no letter, so nothing else ties it to the request.
+FORM_DAYS = 14
 # What Stealth may record by itself from a clear reply. Web forms and "more details" always go
 # to the person: they need something only the person can do.
 ACTS_ON = (
@@ -214,6 +229,10 @@ def handle(
         account = profile.mail_account()
         own = account.address if account else ""
     own = own.lower()
+    # Which provider's checks to believe goes with the mailbox the message was read from. An
+    # extra mailbox is only ever iCloud or Yahoo, and neither can be relied on for this.
+    main = profile.mail_account()
+    authserv = providers.authserv_ids(main if main and main.address.lower() == own else None)
     message = email.message_from_bytes(raw, policy=email.policy.default)
     message_id = str(message.get("Message-ID") or hashlib.sha256(raw).hexdigest())
     if _seen(profile, message_id):
@@ -240,7 +259,16 @@ def handle(
         return
     case = get_case(profile.conn, case.id)
     reading = classifier.classify(str(message.get("Subject", "")), text, message)
-    path = _record(profile, case, raw, message_id, sender, message, "reply", reading, proven)
+    domains = matcher.domains[case.id]
+    tied = proven or _form_sent_lately(profile, case)
+    trusted = (
+        tied
+        and not verify.checks_failed(message)
+        and verify.vouched_for(message, domains, authserv)
+    )
+    path = _record(
+        profile, case, raw, message_id, sender, message, "reply", reading, proven, trusted
+    )
     events.append(
         profile.conn,
         "reply_received",
@@ -250,45 +278,162 @@ def handle(
         confident=reading.confident,
     )
     if follow_links and _verified(
-        profile, case, reading, proven, message, matcher.domains[case.id], get, report
+        profile, case, reading, tied, message, domains, get, report, authserv
     ):
         return
+    case = get_case(profile.conn, case.id)
     _act_on(profile, case, reading, proven, report, message_id, path, message)
+
+
+def _form_sent_lately(profile: Profile, case: Case) -> bool:
+    """The company's web form was sent, or may have been, in the last `FORM_DAYS` days:
+
+    - Stealth pressed send on it (`form_attempt`), whether or not the page confirmed that; or
+    - the case went from "web form to fill in" to sent, because the person said they had filled
+      it in or Stealth's own send was confirmed, for a form sent within those days.
+    """
+    if case.method != "form":
+        return False
+    today = clock.local_date(jurisdiction_of(profile).tz)
+    earliest = today - timedelta(days=FORM_DAYS)
+    for event in events.for_case(profile.conn, case.id):
+        day = clock.to_local_date(datetime.fromisoformat(event["at"]), jurisdiction_of(profile).tz)
+        if not earliest <= day <= today:
+            continue
+        if event["type"] == "form_attempt":
+            return True
+        if (
+            event["type"] == "status_changed"
+            and event["actor"] in ("you", "stealth")  # not by opening an earlier link
+            and event["payload"].get("before") == Status.AWAITING_FORM.value
+            and event["payload"].get("after") == Status.SENT.value
+            # "I sent it a month ago", recorded today, is still a month ago.
+            and case.last_request_on is not None
+            and earliest <= case.last_request_on
+        ):
+            return True
+    return False
+
+
+def _own_parts(message: EmailMessage) -> tuple[str, list[tuple[str, str]]]:
+    """The company's own words, subject included, from every readable part of the email; and the
+    links in it, each with the text it shows."""
+    words, anchors = [str(message.get("Subject", ""))], []
+    for part in message.walk():
+        payload = part.get_payload(decode=True)
+        if part.get_content_maintype() == "text" and isinstance(payload, bytes):
+            text = payload.decode(errors="replace")
+            words.append(classifier.own_words(text))
+            if part.get_content_subtype() == "html":
+                anchors += verify.anchors(text)
+    return "\n\n".join(words), anchors
+
+
+def _links_opened(profile: Profile, case: Case) -> tuple[set[str], set[str]]:
+    """The fingerprint of every link opened for a case, and of those that confirmed the request."""
+    opened, confirmed = set(), set()
+    for event in events.for_case(profile.conn, case.id):
+        if event["type"] == "link_opening":
+            opened.add(str(event["payload"].get("link_sha256")))
+        elif event["type"] == autopilot.EVENT:
+            confirmed.update(event["payload"].get("links", ()))
+    return opened, confirmed
 
 
 def _verified(
     profile: Profile,
     case: Case,
     reading: Classification,
-    proven: bool,
+    tied: bool,
     message: EmailMessage,
     domains: set[str],
     get: verify.Get | None,
     report: InboxReport,
+    authserv: Iterable[str] = (),
 ) -> bool:
-    """Follow a confirmation link if it's safe. True when that settled the email."""
+    """Follow a confirmation link if it's safe. True when that settled the email.
+
+    The email is on file by now, so the next check won't look at it again. The case goes to the
+    person first, and comes back only if the visit works: stopped at any point in between, the
+    reply is still under Needs you."""
     if not (reading.kind == classifier.VERIFY_LINK and reading.confident):
         return False
     if case.status not in CAN_VERIFY:
         return False
-    result = verify.follow(reading.urls, domains, message, get, proven=proven, confident=True)
-    if not result.done:
+    words, anchors = _own_parts(message)
+    opened, confirmed = _links_opened(profile, case)
+
+    def opening(mark: str) -> None:  # on record before anything leaves, so never opened twice
         events.append(
             profile.conn,
-            "verify_skipped",
+            "link_opening",
             case_id=case.id,
             actor=autopilot.ACTOR,
-            reason=result.why,
-            hops=result.hops,
-            pressed=result.pressed,
-            held=result.held,
+            link_sha256=mark,
         )
-        return False  # the person gets it, with the reason on the case
-    autopilot.record(profile, case, "verify", result.why, hops=result.hops, pressed=result.pressed)
-    if case.status is Status.AWAITING_FORM:
-        mark_sent(profile, case, jurisdiction_of(profile), actor=autopilot.ACTOR)
-    report.verified.append(case.broker_name)
-    return True
+
+    waits = case.status in AWAITING_REPLY
+    if waits:
+        set_aside(profile.conn, case)
+    result = verify.follow(
+        reading.urls,
+        domains,
+        message,
+        get,
+        proven=tied,
+        confident=True,
+        authserv=authserv,
+        words=words,
+        anchors=anchors,
+        opened=opened,
+        opening=opening,
+    )
+    if result.done or result.repeat in confirmed:
+        if result.done:
+            autopilot.record(
+                profile,
+                case,
+                "verify",
+                result.why,
+                hops=result.hops,
+                pressed=result.pressed,
+                links=result.opened,
+            )
+            report.verified.append(case.broker_name)
+        else:
+            events.append(
+                profile.conn,
+                "link_repeated",
+                case_id=case.id,
+                actor=autopilot.ACTOR,
+                reason=result.why,
+            )
+            report.acknowledged.append(case.broker_name)
+        if waits:
+            put_back(profile.conn, case)
+        elif case.status is Status.AWAITING_FORM and result.done:
+            mark_sent(profile, case, jurisdiction_of(profile), actor=autopilot.ACTOR)
+        return True
+    events.append(
+        profile.conn,
+        "verify_skipped",
+        case_id=case.id,
+        actor=autopilot.ACTOR,
+        reason=result.why,
+        hops=result.hops,
+        pressed=result.pressed,
+        held=result.held,
+    )
+    if waits:  # the case has moved already: the history says so, as for any reply to read
+        events.append(
+            profile.conn,
+            "status_changed",
+            case_id=case.id,
+            before=case.status.value,
+            after=Status.REPLIED.value,
+            reason="reply received",
+        )
+    return False  # the person gets it, with the reason on the case
 
 
 def _act_on(
@@ -379,6 +524,7 @@ def _record(
     kind: str,
     reading: Classification | None = None,
     proven: bool = False,
+    trusted: bool = False,
 ) -> str:
     path = save_message(
         profile,
@@ -389,12 +535,14 @@ def _record(
         rfc_message_id=message_id,
         sender=sender,
         subject=str(message.get("Subject", "")),
-        classification=json.dumps(_stored(reading, proven)) if reading else None,
+        classification=json.dumps(_stored(reading, proven, trusted)) if reading else None,
     )
     return str(path.relative_to(profile.folder))
 
 
-def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
+def _stored(
+    reading: Classification, proven: bool = False, trusted: bool = False
+) -> dict[str, object]:
     return {
         "kind": reading.kind,
         "confident": reading.confident,
@@ -406,6 +554,7 @@ def _stored(reading: Classification, proven: bool = False) -> dict[str, object]:
         "addresses": list(reading.addresses),
         "controllers": list(reading.controllers),
         "proven": proven,
+        "trusted": trusted,  # the sender is vouched for, and the email is tied to the request
         "expects_link": reading.expects_link,
         "marketing_only": reading.marketing_only,
     }

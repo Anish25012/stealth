@@ -3,7 +3,13 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from stealth.profiles.models import MICROSOFT_DOMAINS, PROVIDERS, Provider
+from stealth.profiles.models import (
+    GOOGLE_PROVIDER,
+    MICROSOFT_DOMAINS,
+    PROVIDERS,
+    MailAccount,
+    Provider,
+)
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,23 @@ def detect(address: str) -> Detected:
     if domain in MICROSOFT_DOMAINS or domain in MORE_MICROSOFT_DOMAINS:
         return Detected("microsoft", None, "Outlook or Hotmail")
     return Detected("other", None, "")
+
+
+def authserv_ids(account: MailAccount | None) -> frozenset[str]:
+    """The name this mailbox's provider signs its sender checks with (the first word of the
+    Authentication-Results header it adds). A header under any other name could be the sender's.
+
+    Gmail stamps `mx.google.com` on top of every message, over the API and IMAP alike. iCloud and
+    Yahoo aren't here: iCloud splits its checks over several headers and names, and Yahoo's name
+    changes from server to server, so neither can be told from a forged one with certainty.
+    """
+    if account is None:
+        return frozenset()
+    gmail = {GOOGLE_PROVIDER, f"{PROVIDERS['gmail'].key}-password"}
+    # Set up from the command line, a Gmail account is an ordinary one with Gmail's server.
+    if account.provider in gmail or account.imap_host == PROVIDERS["gmail"].imap_host:
+        return frozenset({"mx.google.com"})
+    return frozenset()
 
 
 def steps(provider_key: str) -> list[str]:
