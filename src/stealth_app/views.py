@@ -141,7 +141,7 @@ COMPLAINED = (
 COMPLAINT_WAITING = StatusInfo("Deadline passed", "you", "action")
 # Sent, and an email nothing ties to our letter says it didn't arrive: `waiting.unsure_bounce`.
 MAY_NOT_HAVE_ARRIVED = StatusInfo("May not have arrived", "you", "action")
-MAY_NOT_HAVE_ARRIVED_TEXT = "Stealth does nothing more about this company until you answer."
+MAY_NOT_HAVE_ARRIVED_TEXT = "Stealth sends this company nothing more until you answer."
 # On Autopilot: letters to core companies, and complaints after a refusal, go by themselves.
 AUTOPILOT_SENDS = StatusInfo("Autopilot sends soon", "progress", "waiting")
 AUTOPILOT_COMPLAINS = StatusInfo("Complaint going out", "progress", "waiting")
@@ -365,12 +365,16 @@ OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
 ]
 
 
-def outcomes_for(case: Case, *, link: bool = True) -> list[tuple[str, str]]:
+def outcomes_for(case: Case, *, link: bool = True, heard: bool = False) -> list[tuple[str, str]]:
     """The reply outcomes that make sense for this case right now. `link`: a "click to confirm"
-    email is waiting (`responses.link_to_confirm`)."""
+    email is waiting (`responses.link_to_confirm`). `heard`: they have written since the letter
+    bounced (`waiting.later_replies`), so it can be said what they meant."""
     if case.status in (Status.DRAFT, Status.QUEUED, Status.AWAITING_FORM, Status.SKIPPED):
         return []
-    allowed = TRANSITIONS[case.status]
+    bounced = case.status is Status.BOUNCED
+    if bounced and not heard:
+        return []
+    allowed = TRANSITIONS[Status.SENT if bounced else case.status]
     choices = []
     for value, target, label in OUTCOME_CHOICES:
         if value == "link_confirmed":
@@ -553,6 +557,8 @@ EVENT_TEXT = {
     "ico_complaint_drafted": "ICO complaint drafted",
     waiting.LINK_CONFIRMED: "You confirmed the request with the link they sent",
     waiting.BOUNCE_ANSWERED: "You said your letter to them didn't arrive",
+    waiting.BOUNCE_FILED: "An email said your letter couldn't be delivered, but nothing changed",
+    waiting.REPLY_READ: "You read an email they sent later",
     "note": "Your note",
 }
 MESSAGE_TEXT = {
@@ -687,6 +693,7 @@ class ReadableMessage:
     warning: str = ""  # when nothing vouches for who sent it
     link_note: str = ""  # what to do with the link it asks the person to use...
     link: str = ""  # ...and its address, to copy: shown as text, never as a link
+    missing: bool = False  # its file is gone: only what the database says of it is known
 
 
 def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
@@ -740,13 +747,28 @@ def _date_shown(message: Message, raw: bytes) -> str:
     return value
 
 
+MISSING_FILE = "This email's file is missing from this computer."
+
+
 def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
     row = profile.conn.execute(
         "SELECT * FROM message WHERE id = ? AND case_id = ?", (message_id, case.id)
     ).fetchone()
     if row is None:
         raise ProfileError("That message isn't part of this case.")
-    raw = _evidence_path(profile, row["path"]).read_bytes()
+    try:
+        raw = _evidence_path(profile, row["path"]).read_bytes()
+    except OSError:  # deleted, or somebody else's program has it
+        return ReadableMessage(
+            subject=row["subject"] or "",
+            sender=row["sender"] or "",
+            to="",
+            date="",
+            body=MISSING_FILE,
+            sha256=row["sha256"],
+            verified=False,
+            missing=True,
+        )
     body = "(Stealth couldn't read this email. Open it in your own mailbox to read it.)"
     # Nothing an email holds may stop the page being drawn, so its headers are read as they
     # arrived, and any failure is only that part's.

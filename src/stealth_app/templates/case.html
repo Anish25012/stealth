@@ -146,10 +146,10 @@
     <div class="notice">
       {{ icon("mail-open") }}
       <p><strong>An email says your letter to {{ case.broker_name }} didn't arrive, but Stealth couldn't match it to your letter.</strong>
-      Nothing has changed. <a href="/cases/{{ case.broker_id|urlencode }}/messages/{{ step.message_id }}">Read the email</a></p>
+      {% if arrived %}They have answered your letter, so it did. {% endif %}{% if not arrived_unsure %}Nothing has changed. {% endif %}<a href="/cases/{{ case.broker_id|urlencode }}/messages/{{ step.message_id }}">Read the email</a></p>
     </div>
     {% if arrived_unsure %}
-    <p>Is that right? Stealth does nothing more about this company until you answer.</p>
+    <p>Is that right? Stealth sends this company nothing more until you answer.</p>
     <div class="button-row">
     {% for value, label in [("yes", "Yes, it bounced"), ("no", "No, ignore it")] %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/bounce">

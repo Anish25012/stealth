@@ -418,7 +418,13 @@ class Scheduler:
             result = summary_line(report, needs)
             self._retry_at.pop(profile_id, None)
             inbox = report.inbox
-            news = bool(inbox.replies or inbox.resolved or inbox.bounces or report.ico_ready)
+            news = bool(
+                inbox.replies
+                or inbox.resolved
+                or inbox.bounces
+                or inbox.doubtful  # nothing goes to that company until they answer
+                or report.ico_ready
+            )
             if report.stopped:
                 # Today's check isn't done: the next look runs an ordinary one, as things are now.
                 return Outcome(profile_id, name, True, f"{report.stopped} {result}", needs, news)
