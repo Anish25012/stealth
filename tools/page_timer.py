@@ -24,9 +24,9 @@ given way to it. (The sidebar's highlight may slide a little longer.) A page may
 document or be put in place of the old one: both are timed the same way, so a build from before
 that change and one from after can be compared. "same_document" in the results says which it was,
 and "marked" is when the sidebar's link first showed as chosen, for clicks there. All come from
-the page's own clock, so this tool's speed doesn't matter. The mouse button is let go at once: a person holds
-it for about 80 ms more, which `--hold 80` adds. Leave the window uncovered while it runs: a
-covered window stops painting.
+the page's own clock, so this tool's speed doesn't matter. The mouse button is let go at once: a
+person holds it for about 80 ms more, which `--hold 80` adds. Leave the window uncovered while it
+runs: a covered window stops painting.
 
 If the window can't be driven, the same is measured in Edge and marked "Edge (fallback)";
 `--edge` asks for that.
@@ -346,7 +346,9 @@ class Checking:
     def __enter__(self) -> Checking:
         with self.app.workspace.store.open() as profile:
             profile.save_settings(daily_send_limit=100_000)
-        self.app.workspace.pause = lambda _seconds: self._stop.wait(self.gap) and None
+        # The app sleeps its 20 seconds in short pieces, giving way between them: each is cut down
+        # in proportion, so that a whole gap comes to `gap`.
+        self.app.workspace.pause = lambda piece: self._stop.wait(self.gap * piece / 20) and None
         self._thread.start()
         if not self._ready.wait(120):
             self._stop.set()
@@ -702,7 +704,10 @@ def _clicks(
         def every_step() -> None:
             for run in range(runs + 1):  # the first round fills the browser's cache: not kept
                 for step, start, link, where in steps:
-                    if start and page.evaluate("location.pathname") != start:
+                    on = page.evaluate("location.pathname")
+                    if on == link:  # the link to the page on show goes nowhere
+                        start = "/help"
+                    if start and on != start:
                         page.goto(app.server.base_url + start)
                         page.wait_for_timeout(300)
                     seen = clicker.click(link, inside=where) if link else clicker.back(where)
