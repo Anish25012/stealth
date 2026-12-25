@@ -135,6 +135,23 @@ the merged code by two fresh reviewers is running in `stealth-051-rev2-attacker`
 `stealth-051-rev2-safety` (probe files `tests/test_attack2_*.py`, `tests/test_safety2_*.py`).
 Not yet done from the queue: item 25 (`&amp;` in the form link).
 
+**Query reduction built (42c9560 on `speed-052`, 25 December; not merged).** Every page
+now asks a fixed 18 to 29 questions of the database whatever the number of companies
+(Data brokers 1090 to 19 at 150 companies, Dashboard 816 to 29); I re-measured the counts
+at 50 companies and ran `tests/test_query_growth.py` (in the normal suite now, about 30
+seconds). How: bulk loaders in the engine beside the one-case functions, and one
+per-request `stealth_app/snapshot.py` shared by the page and the sidebar count; `changing`
+and `start_job` use the new `dashboard.opened_afresh`. 1,625 pages compared byte for byte
+with the old code at 150 companies: no differences (`tools/page_saver.py`). **When merging
+with `busy-051`: its new `saving` and `the_profile` must call `opened_afresh`, not
+`opened`**, or a save could act on remembered data; git will not flag one of them. Still
+grows only with `flow.AVAILABLE` or `tasks.LINK_BUTTON` patched on (`events.for_case` in
+`tasks.py`): load those in bulk before either is switched on. No timings yet: the machine
+has been busy; run `tools/page_timer.py <profile> --out <file>` when it is quiet. Needs a
+fresh review before it is merged. Then: the page-change work (item 7 of the plan in the
+worker's report: fetch and swap `main`, snapshots for Back in memory only; and the
+250 ms of lost clicks from `::view-transition-group(root)`).
+
 **Speed groundwork done (e43c956 on `speed-052`).** `tools/big_profile.py`,
 `tools/page_timer.py`, `tests/test_query_growth.py`; counts checked at 50 companies. The
 query reduction is being built on the same branch (read paths only, pages byte for byte
