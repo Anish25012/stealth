@@ -451,7 +451,6 @@ def test_their_form_is_a_link_only_in_an_email_that_is_surely_theirs(
     )
     suggested = views.suggestion(world.profile, world.case(), {"acme.example"})
     assert suggested.link == (link if clickable else None)
-    assert suggested.address == (link if origin else None)
 
 
 @pytest.mark.parametrize("gmail", [True, False])

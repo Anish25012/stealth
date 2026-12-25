@@ -12,6 +12,7 @@ import io
 import json
 import re
 import zipfile
+from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -440,11 +441,28 @@ class Suggestion:
     confident: bool
     outcome: str | None  # the answer to preselect, if it's one of the choices
     advice: str
-    # A web form's address, only when it's on the company's own website. `link` can be opened:
-    # the email is vouched for, addressed to the person and answers our letter. `address`, from
-    # any other email, is only shown.
-    link: str | None
-    address: str | None = None
+    link: str | None  # a web form's address, where `can_show` allows it
+    theirs: bool = True  # the email counts as the company's own words
+
+
+def _own_domains(case: Case, known: Iterable[str] = ()) -> set[str]:
+    """The company's own: its website, others Stealth's list gives it, and its contact's."""
+    domains = {d.lower() for d in (*known, case.broker_domain) if d}
+    if case.contact:
+        domains.add(case.contact.rsplit("@", 1)[-1].lower())
+    return {d for d in domains if not classifier.PUBLIC_MAIL.fullmatch(d)}
+
+
+def can_show(url: str, origin: sender.Origin, domains: set[str]) -> bool:
+    """Whether an address in an email may be shown for the person to use, as a link or as text.
+
+    Only when the email is vouched for, addressed to them and answers our letter, and the address
+    is on the company's own website. The first isn't enough: a contact form on that website
+    signs, and sends to anyone, whatever a stranger types in it."""
+    # The same test the inbox makes before it opens a link itself: plain HTTPS on the
+    # company's own name, with no sign-in part, odd port or backslash. A browser reads
+    # "https://elsewhere.test\\@company.example/" as elsewhere.test.
+    return origin.trusted and origin.proven and verify.safe_url(url, domains, reserved=True)
 
 
 def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | None:
@@ -456,17 +474,10 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         return None
     choices = {value for value, _label in outcomes_for(case)}
     outcome = SUGGESTED_OUTCOME.get(reading.kind)
-    domains = {d.lower() for d in domains} | {case.broker_domain.lower()}
-    if case.contact:
-        domains.add(case.contact.rsplit("@", 1)[-1].lower())
-    domains = {d for d in domains if not classifier.PUBLIC_MAIL.fullmatch(d)}
-    # The same test the inbox makes before it opens a link itself: plain HTTPS on the
-    # company's own name, with no sign-in part, odd port or backslash. A browser reads
-    # "https://elsewhere.test\\@company.example/" as elsewhere.test.
-    found = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
-    if reading.kind != classifier.FORM_REQUIRED:
-        found = None
-    openable = reading.origin.trusted and reading.origin.proven
+    link = None
+    if reading.kind == classifier.FORM_REQUIRED:
+        own = _own_domains(case, domains)
+        link = next((u for u in reading.urls if can_show(u, reading.origin, own)), None)
     return Suggestion(
         kind=reading.kind,
         label=reading.label,
@@ -477,8 +488,8 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
         else ADVICE.get(reading.kind, ""),
-        link=found if openable else None,
-        address=None if openable else found,
+        link=link,
+        theirs=reading.origin.counts,
     )
 
 
@@ -680,27 +691,25 @@ class ReadableMessage:
 
 def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
     """What to tell the person about a confirmation link left for them, and its address if it's
-    one Stealth can show. Nothing for an email that failed its sender checks."""
+    one Stealth can show (`can_show`)."""
     if (
         reading is None
         or reading.kind != classifier.VERIFY_LINK
         or case.status not in (*READS_REPLIES, Status.AWAITING_FORM)
-        or reading.origin.sender == sender.FAILED
     ):
         return "", ""
-    if reading.origin.sender == sender.UNCONFIRMED:
+    if not (reading.origin.trusted and reading.origin.proven):
         return (
-            "If you're sure it's from them, open the email in your own mailbox to use its link.",
+            "This email has a link that Stealth won't show you, because it can't be sure who wrote "
+            "it. Go to their website yourself instead, from your own bookmarks or a search.",
             "",
         )
-    domains = {case.broker_domain.lower()} if case.broker_domain else set()
+    domains = _own_domains(case)
     try:
-        link = verify.link_to_copy(
-            reading.urls, domains, vouched=reading.origin.sender == sender.CONFIRMED
-        )
+        link = verify.link_to_copy(reading.urls, domains)
     except ValueError:
         link = None
-    if link is None:
+    if link is None or not can_show(link, reading.origin, domains):
         return "Open the email in your own mailbox to use its link.", ""
     return "To use the link in this email, copy this address into your web browser:", link
 

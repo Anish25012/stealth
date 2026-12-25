@@ -764,15 +764,13 @@ def confirmation_links(urls: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(links))
 
 
-def link_to_copy(urls: Iterable[str], domains: set[str], *, vouched: bool) -> str | None:
+def link_to_copy(urls: Iterable[str], domains: set[str]) -> str | None:
     """The one confirmation link in an email, to show the person as text, or None if it isn't
-    plain which one that is or what it does. Unless the sender is vouched for, only a link on
-    the company's own website."""
+    plain which one that is or what it does, or it isn't on the company's own website."""
     links = _candidates(urls, domains, confident=True)
     if len(links) != 1 or not links[0].isascii() or _wrong_address(links[0], domains):
         return None
-    allowed = {_hostname(links[0])} if vouched else domains
-    return links[0] if safe_url(links[0], allowed, reserved=True) else None
+    return links[0] if safe_url(links[0], domains, reserved=True) else None
 
 
 _UNKNOWN_SENDER = "Stealth couldn't confirm the email really came from them"
@@ -1275,6 +1273,8 @@ _NO_SIZE = re.compile(
     r"(?:^|;)(?:(?:opacity|font-size|width|height|max-width|max-height):0(?:\.0*)?(?:[a-z]{2,4}|%)?|"
     r"opacity:0?\.[0-2]\d*|opacity:[0-2]?\d%|font-size:(?:[0-3]?\.\d+|[0-3])(?:px|pt)|"
     r"(?:left|top|right|bottom|text-indent):-(?:\d{3,}(?:\.\d*)?[a-z]{0,4}|"
+    r"\d{2}(?:\.\d*)?(?:em|rem|vw|vh|%)))(?:!important)?(?:;|$)"
+)
 # Words in no colour at all, though not a heading filled with a pattern of colours instead.
 _NO_COLOUR = re.compile(
     r"(?:^|;)(?:color|-webkit-text-fill-color):(?:transparent|"
@@ -1290,8 +1290,6 @@ def _no_colour(style: str) -> bool:
     colours = dict(re.findall(r"(?:^|(?<=;))(color|background(?:-color)?):([^;!]{1,40})", style))
     behind = colours.get("background-color", colours.get("background"))
     return behind is not None and colours.get("color") == behind
-    r"\d{2}(?:\.\d*)?(?:em|rem|vw|vh|%)))(?:!important)?(?:;|$)"
-)
 
 
 def _hides(tag: str, a: dict[str, str]) -> bool:
@@ -1305,10 +1303,10 @@ def _hides(tag: str, a: dict[str, str]) -> bool:
         or not _HIDING_CLASSES.isdisjoint(a.get("class", "").lower().split())
         or "display:none" in style
         or "visibility:hidden" in style
-        or _CUT_AWAY.search(style) is not None
-        or _no_colour(style)
         or "visibility:collapse" in style
         or _NO_SIZE.search(style) is not None
+        or _CUT_AWAY.search(style) is not None
+        or _no_colour(style)
         or "\\" in style
         or "/*" in style  # written to be hard to read
     )
@@ -1369,9 +1367,9 @@ def _style_hides(style: str) -> bool:
             "display:none" in style,
             "visibility:hidden" in style,
             "visibility:collapse" in style,
-            _no_colour(style),
             _NO_SIZE.search(style),
             _CUT_AWAY.search(style),
+            _no_colour(style),
         )
     )
 

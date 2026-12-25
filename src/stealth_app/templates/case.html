@@ -47,11 +47,9 @@
       {{ icon("sparkles") }}
       <div>
         <p><strong>Stealth's reading: {{ suggestion.label|lower }}.</strong>{% if not suggestion.confident %} It isn't sure, so check the reply yourself.{% endif %}</p>
-        {% if suggestion.quote and (not reply or reply.body|length > 400) %}<p class="reading-quote">“{{ suggestion.quote }}”</p>{% endif %}
+        {% if suggestion.quote and (not reply or reply.body|length > 400) %}<p class="reading-quote">{% if not suggestion.theirs %}The email says: {% endif %}“{{ suggestion.quote }}”</p>{% endif %}
         {% if suggestion.advice %}<p>{{ suggestion.advice }}</p>{% endif %}
         {% if suggestion.link %}<p>Their form: <a href="{{ suggestion.link }}" target="_blank" rel="noopener noreferrer">{{ suggestion.link }}</a> (opens in your web browser)</p>
-        {% elif suggestion.address %}<p>The email gives this address: {{ suggestion.address }}</p>
-        <p>Stealth couldn't confirm that the email is theirs and answers your request, so the address isn't a link.</p>
         {% elif suggestion.kind == "form_required" %}<p>Stealth won't link to an address in an email it can't check. Use the privacy page on {{ case.broker_domain }} instead.</p>{% endif %}
       </div>
     </div>

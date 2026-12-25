@@ -159,13 +159,21 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
     if reading is not None:
         lines.append(f"Stealth's reading of their last reply: {reading.label.lower()}.")
         if reading.quote:
-            lines.append(f"The sentence that decided it: \u201c{reading.quote}\u201d")
+            says = "The sentence that decided it" if reading.origin.counts else "The email says"
+            lines.append(f"{says}: \u201c{reading.quote}\u201d")
         if not reading.origin.proven and reading.origin.sender in ("", sender.UNCHECKED):
             lines.append(
                 "The email wasn't in the same conversation as your letter, so Stealth can't be "
                 "sure who sent it."
             )
     return lines
+
+
+def _who(name: str, reading: responses.Reading | None) -> str:
+    """Whose words these are: the company's only when something says so."""
+    if reading is None or reading.origin.counts or reading.origin.sender == sender.CONFIRMED:
+        return name
+    return f"Someone who says they're {name}"
 
 
 def _reply(profile: Profile, row: views.Row) -> Task:
@@ -185,6 +193,7 @@ def _reply(profile: Profile, row: views.Row) -> Task:
 
 def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) -> Task:
     case, name = row.case, row.case.broker_name
+    who = _who(name, reading)
     why = _why(row, reading)
     link = _link_left(profile, case, reading)
     if link:
@@ -208,7 +217,7 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             f"sender-{case.id}",
             name,
             DECISION,
-            f"{name} only searched the address your letter came from. If you use other "
+            f"{who} only searched the address your letter came from. If you use other "
             "email addresses, add them to Your details so Stealth can ask about those too.",
             3,
             "Add an address",
@@ -241,7 +250,9 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             f"form-{case.id}",
             name,
             DECISION,
-            f"{name} wants you to use its web form instead of email.",
+            f"{who} wants you to use a web form instead of email."
+            if who != name
+            else f"{name} wants you to use its web form instead of email.",
             5,
             "See what they said",
             _case_url(case),
@@ -252,7 +263,7 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             f"refused-{case.id}",
             name,
             DECISION,
-            f"{name} has refused. Decide whether to complain.",
+            f"{who} has refused. Decide whether to complain.",
             3,
             "Read their reply",
             _case_url(case),
@@ -275,12 +286,12 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             why=why,
         )
     if reading and reading.unreadable:
-        text = f"{name} replied, but Stealth couldn't read the email."
+        text = f"{who} replied, but Stealth couldn't read the email."
     elif reading and reading.kind != classifier.UNKNOWN:
-        text = f"{name} replied. Stealth's reading: {reading.label.lower()}"
+        text = f"{who} replied. Stealth's reading: {reading.label.lower()}"
         text += "." if reading.confident else ", but it isn't sure."
     else:
-        text = f"{name} replied and Stealth couldn't tell what it means."
+        text = f"{who} replied and Stealth couldn't tell what it means."
     return Task(
         f"read-{case.id}",
         name,
@@ -305,7 +316,7 @@ def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
         f"id-{case.id}",
         name,
         DECISION,
-        f"{name} wants {wants} before it acts. {decide}",
+        f"{_who(name, reading)} wants {wants} before it acts. {decide}",
         5,
         "See what they asked for",
         _case_url(case),
