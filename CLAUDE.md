@@ -102,9 +102,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   for the country code and the first letter already had it. Complaints go only for real
   refusals: "we can only find people by a device ID" (`classifier.CANT_IDENTIFY`) is held
   nothing (Article 11), never a complaint. Phone numbers in letters are always international
-  (`render.international`). A bounce counts only if it carries our letter's Message-ID or
-  reference (`processor.Matcher.match_bounce`); any other is filed and shown on the company's
-  page, and changes nothing. Bounces (`addresses.py`): Autopilot reads the company's own site
+  (`render.international`). A bounce counts by itself only if it carries our letter's Message-ID
+  or reference (`processor.Matcher.match_bounce`). Any other about the company's present address
+  is one question under Needs you ("Yes, it bounced" / "No, ignore it"), however many come; until
+  it's answered, or a reply answers our letter, there is no chase, complaint or "ready for the
+  ICO" (`cases/waiting.unsure_bounce`). "No" stands until another letter goes. Bounces (`addresses.py`): Autopilot reads the company's own site
   once per bounced address and writes again only to an address passing the four checks below;
   a "we're a processor" reply that names exactly one other company's address gets that company
   written to as a company the person added (same checks, name and email only), and the first
@@ -162,16 +164,18 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Confirmation links (`inbox/verify.py`): any link, direct or through an email service, is opened
   only if all of this holds; anything else goes to Needs you, without a clickable link.
   - The sender is vouched for (`inbox/sender.py`): the mailbox's own provider says DKIM or DMARC
-    passed for the company's own domain, no check failed, and there is one From header, with one
-    address, on that domain. Headers are read raw, once, by a strict tokenizer (`_clauses`): an
+    passed for the company's own domain, neither DMARC nor the company's own signature failed
+    (forwarding breaks SPF, and a mailing service's signature is its own affair), and there is
+    one From header, with one address, on that domain. Headers are read raw, once, by a strict tokenizer (`_clauses`): an
     encoded word, a backslash, a quote in a comment or anywhere but round a listed value of the
-    right shape means "not confirmed". It's addressed (To or Cc) to one of the person's own
-    addresses. Only the top Authentication-Results header counts, and only under that provider's
+    right shape means "not confirmed". It's addressed, in its one To header, to one of the
+    person's own addresses. Only the top Authentication-Results header counts, and only under that provider's
     name (`providers.authserv_ids`). Only Gmail's is known for certain, so with an iCloud, Yahoo
     or other mailbox no link is opened.
-  - The email is tied to the request: it answers our letter (thread or reference), or the
-    company's web form was sent, or may have been, in the last 14 days
-    (`processor._form_sent_lately`). An answer to our letter alone proves nothing about who sent it.
+  - The email answers our letter (thread or reference), which alone proves nothing about who sent
+    it. A confirmation email for a web form is always left for the person, whatever its age, until
+    they say what they did (`verify.FORM_TIE_ALLOWED` is `False`: anyone can fill in the same form
+    for them). There is no second try once the form is recorded.
   - Its own words are about a removal or data request, with nothing about an account, a
     newsletter, a payment, sharing, or cancelling, not even below a drawn quote line. No page
     on the company's site is opened whose host, path or query says it does something else, at
@@ -179,24 +183,29 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   - One candidate link, every hop HTTPS and public with the checked address pinned, at most five
     redirects (an email service may pass it along inside itself, never to another service), the
     final page on the company's own domain, one visit. On shared hosts and mail providers
-    (`_SHARED`, `PUBLIC_MAIL`) only the exact name listed is the company's own.
+    (`sender.SHARED`, `PUBLIC_MAIL`) only the exact name listed is the company's own.
   - The page is confirmed only if a sentence in sight says so, plainly, about the request, with no
     "will", "if" or "once", and nothing on it, hidden parts included, refuses, asks for more
     (ID, a code, another email) or leaves a form or button (a site search and a cookie notice
-    don't count). A sentence the page's own `<style>` block hides confirms nothing; external style
+    don't count). "Received" or "submitted" counts only if nothing on the page mentions another
+    email, link, call or step. A sentence the page's own `<style>` block hides confirms nothing; external style
     sheets and scripts aren't seen. When in doubt it isn't confirmed.
   - A button is pressed only on a page with one form, nothing in it but tokens, and a sentence that
     says it confirms the removal. Once pressed, every later message says so.
   - Each page of theirs is opened once for the whole profile: its address's SHA-256 is recorded
     just before the visit (`link_opening`), and the case waits under Needs you until it works.
-    Links and tokens are never logged. "I've confirmed it myself" puts the case back to waiting,
-    deadline unchanged.
+    Links and tokens are never logged. "I've confirmed it myself" is offered only while such an
+    email waits, and deals with that email only: the case goes back to what it was waiting for,
+    deadline unchanged, or stays with the person if another reply waits (`cases/waiting.replies`).
+- Reading an email never stops or freezes the check (`inbox/parsing.py` has the limits). One that
+  can't be read is remembered by its fingerprint and not read again; if it says it's from a
+  company, the person is shown it.
 - Replies from an unconfirmed sender wait for the person (`sender.Origin.counts`): when a check
   failed, or in a Gmail mailbox unless Gmail vouches for the sender, Stealth settles, answers and
   chases nothing by itself, and says so beside the reply. An acknowledgement is still filed,
   unless a check failed.
 - A link in an email about a web form can be clicked on the company page only if that email is
-  vouched for and tied to the request; otherwise its address is shown as plain text.
+  vouched for, addressed to the person and answers our letter; otherwise its address is shown as plain text.
 - Form-only companies: email first (`stealth/reach.py`: an address from the company's own
   privacy or contact page, read in that run, passing the four checks, source link kept; never
   guessed, and never for people-search sites); then the form. Bounced addresses follow the same
@@ -210,7 +219,8 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   paying, creating an account, agreeing to marketing, ICO complaints.
 - **Held back in 0.5.0, for everyone, until a second safety review** (planned for 0.5.1):
   filling in web forms at all (`flow.AVAILABLE`), links that go through another site
-  (`verify.RELAYS_ALLOWED`) and pressing a confirm button (`verify.PRESS_ALLOWED`). All three
+  (`verify.RELAYS_ALLOWED`), pressing a confirm button (`verify.PRESS_ALLOWED`) and, from 0.5.1,
+  links in an email tied to the person only by a web form (`verify.FORM_TIE_ALLOWED`). All four
   are `False` in code and nothing in the app sets them; each case goes to Needs you instead.
   Their own tests switch them on with the `held_back_features_on` fixture;
   `tests/test_held_back.py` proves what ships. Don't switch one on without the review.
