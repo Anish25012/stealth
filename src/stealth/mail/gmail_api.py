@@ -204,10 +204,12 @@ class GmailApiMailbox:
     def sent_letters(self) -> list[IncomingMail]:
         """Every letter Stealth sent from this account: they all carry "[Ref STL-...]".
 
-        From the account itself, so a sent copy (Google sign-in) or a BCC copy (app password)
-        both count. Callers check the reference properly; this only narrows the search.
+        Gmail keeps a sent copy however the letter went, by Google sign-in or an app password.
+        Only those count (`IncomingMail.sent`): anyone can send an email that says it's from the
+        person. Callers check the reference properly; this only narrows the search.
         """
-        return self.search('from:me subject:"Ref STL" -in:drafts -in:trash', spam=False)
+        query = 'in:sent from:me subject:"Ref STL" -in:drafts -in:trash'
+        return [mail for mail in self.search(query, spam=False) if mail.sent]
 
     def search(self, query: str, *, spam: bool) -> list[IncomingMail]:
         """Every message matching a Gmail search, oldest first, never from the bin."""
@@ -248,9 +250,9 @@ class GmailApiMailbox:
             raw=raw,
             thread_id=str(message.get("threadId", "")),
             mailbox_id=str(message.get("id", "")),
+            sent="SENT" in labels,
         )
 
-            sent="SENT" in labels,
     # Rebuilding a lost profile (stealth.rebuild) ------------------------------------------------
 
     def thread(self, thread_id: str) -> list[IncomingMail]:

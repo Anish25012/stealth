@@ -1,5 +1,6 @@
 """Rebuild from Gmail: cases recreated from sent letters, with their dates and replies."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from email.utils import format_datetime
@@ -38,7 +39,7 @@ def letter(to, ref, when, *, kind="Erasure request and objection under UK GDPR",
     subject = f"{kind} [Ref {ref}]"
     msgid = f"<{ref}-{n}@example.org>"
     raw = _mail(OWN, to, subject, when, "Please erase my data.", msgid=msgid)
-    return IncomingMail(raw, thread_id=f"t-{ref}")
+    return IncomingMail(raw, thread_id=f"t-{ref}", sent=True)
 
 
 def reply(sender, ref, when, text, *, n=1, threaded=True):
@@ -86,6 +87,19 @@ def test_letters_become_cases_with_their_original_dates(profile):
     assert [c.company for c in report.cases] == ["acme Ltd"]
     sent = profile.conn.execute("SELECT occurred_at FROM message WHERE direction = 'out'")
     assert [r[0][:10] for r in sent] == ["2026-10-01"]
+
+
+def test_an_email_that_only_says_its_from_you_is_no_letter_of_yours(profile):
+    """Its "From" line can be forged. Gmail's own mark on what the person sent can't be."""
+    forged = [
+        replace(letter("privacy@beta.example", "STL-DEADBEEF", _at(2026, 9, 1)), sent=False),
+        replace(letter("anything@acme.example", "STL-DEADBEE0", _at(2026, 12, 5)), sent=False),
+    ]
+    real = letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 10, 1))
+    rebuild.rebuild(profile, FakeGmail([real, *forged]), BROKERS)
+    (case,) = all_cases(profile.conn)
+    assert (case.ref, case.contact) == ("STL-0000AAAA", "privacy@acme.example")
+    assert case.deadline_on == date(2026, 11, 1)
 
 
 def test_replies_are_read_again_and_settle_cases(profile):
