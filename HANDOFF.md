@@ -347,6 +347,37 @@ to round five, except the reviewer's relaxation 1 (aligned SPF pass without DMAR
 counts for settling): a new trust rule, left for 0.5.2. The first check after
 updating must be measured again on round five (`scratchpad\rev4-safety\up.py`).
 
+**Round five of the link fixes (25 December): merged, release tip 64c4524; fifth review
+started.** `links-051` 9765c55..e5eb540 (22 commits; it already held `busy-051` round
+two). Every item of both fourth reviews is done: F1 to F11 and the dedupe doubt; S1 to
+S3, M2 to M6, m1 to m8, the untrue sentences, and tests for the seven unnoticed rules.
+What changed most: a mailbox is listed whole and read oldest first, one email at a time,
+at most 2,000 emails or ten minutes a check, and while any are left nothing that rests
+on silence happens (`processor._to_read`, `cycle._unheard`); each company and each step
+of the check is fenced (`cases/fence.py`, `cycle._step`); every email is remembered by a
+fingerprint once read; an email dated before the present letter settles nothing; a
+bounce changes nothing if they answered since, if it names only other addresses, or if
+it is about an earlier letter; a reply after a bounce is put to the person; an address
+from an email is shown only when the email is surely the company's and the address is on
+its own site (`views.can_show`); website reads have deadlines (`core/within.py`); new
+command `stealth bounce`. My checks on e5eb540: ruff, format, mypy clean; the fourth
+reviewers' probes (`probes6`, `probes7`, run from inside `tests/`) all pass except
+`test_safety4_more::test_many_unreadable` (wants 5 or fewer remembered emails, gets 13:
+deliberate, emails still in the mailbox stay remembered); **whole suite exit 0**
+(`scratchpad\suite-e5eb540.txt`); the merge into release was clean. The worker's
+measurement of updating a made-up 0.5.0 profile: day 1, first check, ONE letter 0.5.0
+would not have sent (to a new address from the company's site after a real 4.x.x "gave
+up" bounce for exactly the address written to, about the newest letter, never answered;
+0.5.0 acted only on 5.x.x), which I accept and the release notes now say; day 60, no
+emails and 10 companies ready for the ICO against 11 (the eleventh waits for its bounce
+question); day 95, nothing. Left for 0.5.2: a reply to a company already ready for the
+ICO is announced but the Needs-you item doesn't mention it (same in 0.5.0). The fifth
+fresh review is running at 64c4524: attacker in `stealth-051-rev5-attacker`
+(`tests/test_attack5_*.py`), ordinary use in `stealth-051-rev5-safety`
+(`tests/test_safety5_*.py`), scratch folders `scratchpad\rev5-attacker` and
+`scratchpad\rev5-safety`. The busy worker was told to merge `links-051` (e5eb540) into
+`busy-051` before going further with round three.
+
 **Third review of the busy fixes (25 December, at 9765c55): NOT YET; round three
 started.** Probes in `stealth-051-rev3-busy\tests\test_busy3_probe_*.py` (copied to
 `stealth-051-busy\probes8\`); I reran them: 27 fail, as reported. Serious: (1) the
