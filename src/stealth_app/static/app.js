@@ -14,7 +14,7 @@ document.querySelectorAll("[data-back]").forEach((button) => {
 // What Stealth is doing. A daily check can take many minutes, so every page says when one is
 // running (the note in the toolbar), and a form that has to wait its turn waits here, on the same
 // page, with what was typed left alone. `data-anytime` forms never wait; `data-alone` ones can't
-// go in a gap between two emails, only when the work is over.
+// go in a gap between two emails, only when the work is over (but their `data-gap` button can).
 const askStatus = async (query = "") => {
   try {
     const answer = await fetch(`/status${query}`, { signal: AbortSignal.timeout(5000) });
@@ -61,7 +61,7 @@ function ourTurn(form, button) {
   return false;
 }
 async function waitForTurn(form, button) {
-  const alone = "alone" in form.dataset;
+  const alone = "alone" in form.dataset && !("gap" in (button?.dataset || {}));
   const page = "busy" in form.dataset; // the page that is only for waiting
   const wait = { over: false };
   turnWaits.set(form, wait);
@@ -83,7 +83,7 @@ async function waitForTurn(form, button) {
       const text =
         `${now.say} ${saves ? "Your change will be saved" : "This will go ahead"} as soon as ` +
         `${alone ? "that's done" : "there's a gap"}. Keep this page open.`;
-      if (!wait.note.isConnected) placeNote(form, wait.note); // a page that updates itself drops it
+      if (!wait.note.isConnected) placeNote(form, button, wait.note); // a page that updates itself drops it
       const line = wait.note.querySelector("p");
       if (line.textContent !== text) line.textContent = text;
     }
@@ -111,11 +111,10 @@ function waitingNote(button, stop) {
   });
   return note;
 }
-function placeNote(form, note) {
-  // Right under the form's buttons.
-  const rows = form.querySelectorAll(".button-row");
-  if (rows.length) rows[rows.length - 1].after(note);
-  else form.after(note);
+function placeNote(form, button, note) {
+  // Right under the button pressed, or under the form if its buttons have no row of their own.
+  const row = button?.closest(".button-row");
+  (row && row !== form && form.contains(row) ? row : form).after(note);
 }
 // The page for a form that was sent but had to wait: it goes again by itself when it can. Not
 // for ever, though, if it keeps coming back here: then it's up to "Try again".

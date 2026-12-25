@@ -829,7 +829,15 @@ def add_box(tab):
 def test_a_form_waits_on_the_same_page_and_then_saves_itself(tab):
     tab.goto(tab.base + "/details")
     assert tab.locator("[data-at-work]").inner_text() == ""
+    places = (
+        "[...document.querySelectorAll('.toolbar, .back, .toolbar form, .demo-chip, main > *')]"
+        ".map((e) => Object.values(e.getBoundingClientRect().toJSON()).join())"
+    )
+    before = tab.evaluate(places)
     hold = tab.lock.take(READING)
+    tab.evaluate("askStatus()")
+    assert tab.locator("[data-at-work]").inner_text() == READING
+    assert tab.evaluate(places) == before  # it came without moving anything
     form = add_box(tab)
     form.locator("[name=value]").fill("020 7946 0123")
     form.locator("button[type=submit]").click()
@@ -840,17 +848,23 @@ def test_a_form_waits_on_the_same_page_and_then_saves_itself(tab):
     assert note.locator("[role=status]").count() == 1 and tab.locator("[role=alert]").count() == 0
     assert form.locator("[name=value]").input_value() == "020 7946 0123"
     assert tab.url == tab.base + "/details"
-    # The note on every page came by itself, and nothing sticks out sideways.
-    tab.wait_for_function("document.querySelector('[data-at-work]').textContent.trim() !== ''")
-    assert tab.locator("[data-at-work]").inner_text() == READING
     assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
     tab.wait_for_timeout(1500)
     assert tab.url == tab.base + "/details"
     hold.release()
     tab.wait_for_url("**/details?note=added")
     assert "020 7946 0123" in tab.inner_text("main")
-    tab.wait_for_function("document.querySelector('[data-at-work]').textContent.trim() === ''")
+    tab.wait_for_function("() => document.querySelector('[data-at-work]').textContent.trim() === ''")
     assert tab.problems == []
+
+
+def test_the_note_comes_and_goes_by_itself(tab):
+    tab.goto(tab.base + "/cases")
+    note = "() => document.querySelector('[data-at-work]').textContent.trim()"
+    with tab.lock.take(READING):
+        tab.wait_for_function(f"{note} === 'Checking for replies'")
+    tab.wait_for_function(f"{note} === ''")
+    assert tab.url == tab.base + "/cases" and tab.problems == []
 
 
 def test_a_waiting_form_can_be_called_off(tab):
@@ -864,6 +878,34 @@ def test_a_waiting_form_can_be_called_off(tab):
         assert form.locator("[name=value]").input_value() == "020 7946 0123"
     tab.wait_for_timeout(1500)
     assert tab.url == tab.base + "/details"
+
+
+def test_skipping_goes_in_a_gap_but_sending_waits(tab):
+    """To stop a letter going, there may be no time to wait for the whole check."""
+    tab.goto(tab.base + "/approve")
+    hold = tab.lock.take(SENDING)
+    gap, over = threading.Event(), threading.Event()
+
+    def in_the_gap(_seconds):
+        gap.set()
+        assert over.wait(60)
+
+    thread = threading.Thread(target=lambda: hold.pause(0.1, in_the_gap))
+    thread.start()
+    assert gap.wait(10)
+    tab.locator("button[value=approve]").click()
+    note = tab.locator(".waiting-turn")
+    note.wait_for()
+    assert "as soon as that's done" in note.inner_text()
+    note.locator("button").click()
+    tab.locator("[data-open=skip-sheet]").click()
+    with tab.expect_navigation():
+        tab.locator("button[value=skip]").click()
+    assert "didn't work" not in tab.inner_text("main")
+    over.set()
+    thread.join(10)
+    hold.release()
+    assert tab.problems == []
 
 
 def test_a_setting_saves_at_once_in_the_middle_of_a_check(tab):
