@@ -135,6 +135,35 @@ the merged code by two fresh reviewers is running in `stealth-051-rev2-attacker`
 `stealth-051-rev2-safety` (probe files `tests/test_attack2_*.py`, `tests/test_safety2_*.py`).
 Not yet done from the queue: item 25 (`&amp;` in the form link).
 
+**Second review of the link fixes (25 December): NOT YET for both switches.** The fresh
+attacker forged the new sender check: Python decodes `=?u8?b?…?=` inside
+Authentication-Results, and Gmail repeats the envelope address in a comment, so a crafted
+address closes the comment and adds `dkim=pass header.i=@company`. With that, a link is
+opened even with both switches off, and a forged email gets a clickable link. Also: a
+genuine company email to someone else can be replayed; redirects skip the "address does
+something else" check; "received… click here to finish" reads as confirmed; one odd HTML
+email (`<![1`) or one very long word stops or freezes the daily check every day
+(`classifier.plain_text`, `EMAIL_RE`, `processor.FINAL_RECIPIENT`: older code, live); a
+forged reply quoting our letter settles a case; no warning is shown beside a reply whose
+checks failed. Proofs: `stealth-051-rev2-attacker\tests\test_attack2_*.py` (copies in
+`stealth-051-links\probes2\`). I reran them.
+
+- **Pressing a confirm button stays off in 0.5.1** (`verify.PRESS_ALLOWED`): 40 of 40
+  hostile pages were pressed; it needs an allow-list design and its own review.
+- Round two of fixes is being made on `links-051` (from ccfec36): raw header reading, From
+  on the company's domain, addressed to the person, the check at every hop, the crash and
+  the slow patterns, stricter "done", warnings beside unconfirmed replies, nothing
+  automatic from a reply whose checks failed (on Gmail: only from a vouched one).
+- **Relays (`verify.RELAYS_ALLOWED`) go on only if a third review passes them.** Otherwise
+  0.5.1 ships with all three link switches off and these fixes in.
+
+**"Stealth is busy" merged (ccfec36).** `busy-051` is in `release-0.5.1`; ruff, format and
+mypy pass on the merge. The whole suite has NOT yet been run to the end on the merged code
+(a run was started and stopped at 48% with no failures so far). A fresh reviewer is
+working in `stealth-051-rev-busy`. `speed-052` has `release-0.5.1` merged in (a9a5668);
+the growth test then failed (the link fixes added a per-company query to the sidebar
+count) and the speed worker is fixing that.
+
 **Query reduction built (42c9560 on `speed-052`, 25 December; not merged).** Every page
 now asks a fixed 18 to 29 questions of the database whatever the number of companies
 (Data brokers 1090 to 19 at 150 companies, Dashboard 816 to 29); I re-measured the counts
