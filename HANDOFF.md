@@ -211,6 +211,21 @@ Autopilot write again to another address and restart the deadline; a bounce will
 only when it carries our Message-ID or reference. Then: merge, whole suite, third review
 (attacker and ordinary use) with `RELAYS_ALLOWED` on; pressing stays off.
 
+**App-like page changes built (`nav-052`, 82fdd24, 25 December; for 0.5.2, not merged,
+not reviewed, not timed).** `static/app.js` fetches the whole page and swaps `<main>`,
+the toolbar's left, the title and the sidebar's state; Back and forward come from a
+`Map` in memory (20 pages; `history.state` holds only an id; nothing new on disk); the
+page-change view transition and the fade-in are gone; `tests/test_navigation.py` (37
+tests). The author's whole-suite run: only the reply-timing failure. It was built on
+eafe2f8, BEFORE the busy fixes changed `app.js` (the waiting-form code): merging
+`release-0.5.1` into it will conflict there and must be done by hand, then the busy
+browser tests and the navigation tests run together. Timings: none yet. When the PC is
+quiet and the window uncovered: `bash C:/Users/anish/projects/stealth-052-nav-timing.sh`
+(10 rounds, before and after, idle and during a check; it writes `before.json` and
+`after.json` in the session scratchpad named inside it: change `SP` if that folder has
+gone). If "during a check" misses 200 ms, start the fetch on pointer-down. Then the three
+fresh agents (normal user, designer, speed reviewer), two rounds at most.
+
 **Fresh review of the query reduction (25 December, at eafe2f8): one fault, fixed.** The
 Dashboard could show "Nothing has happened yet" or too few lines when a check opened
 cases between two of the page's reads (`newest.steps`); fixed in 333501e on `speed-052`,
