@@ -184,6 +184,21 @@ window; skipping several letters stops at the first already gone; two waiting fo
 lost; queued letters still read "Approved" after Off. A fresh worker is fixing all of
 them on `busy-051` (from 7ac6167); it needs a second review before it counts.
 
+**Fresh review of the query reduction (25 December, at eafe2f8): one fault, fixed.** The
+Dashboard could show "Nothing has happened yet" or too few lines when a check opened
+cases between two of the page's reads (`newest.steps`); fixed in 333501e on `speed-052`,
+with the reviewer's tests kept (`tests/test_snapshot_checks.py`,
+`tests/test_snapshot_random.py`) and the memo no longer remembering anything read inside
+an open write. The reviewer compared 3,198 pages on 12 odd profiles (same, except that
+221 pages that were a 500 with a missing reply file now open) and found no stale data.
+Still to do there: add the routes the growth test doesn't visit to
+`tools/page_timer.py:pages` (`/details/follow-up`, `/scan/{id}`, `/companies/add/{id}`,
+`/recovery/{id}`, `/forms/{id}`, the setup steps, `/settings/mailbox`, company pages in
+every status); a company page with a missing reply file is still a 500
+(`views.latest_reply`), as in 0.5.0. Plan: once the link and busy fix rounds are merged
+into `release-0.5.1`, merge that into `speed-052`, rerun the growth and page comparisons,
+and put the query reduction into 0.5.1 if it is clean; page changes (`nav-052`) are 0.5.2.
+
 **Small queue items.** 31 done (c1d9005: the daily summary calls only letters the person
 approved "approved"). 25 is in round two of the link fixes. 30 (a reply that arrives for
 a case already at "Ready for the ICO" isn't shown under Needs you) is NOT quick: it needs
