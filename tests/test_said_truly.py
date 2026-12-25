@@ -73,3 +73,18 @@ def test_a_deletion_is_still_one_click(world):  # noqa: F811
     task = to_do(world)["acme Ltd"]
     assert (task.group, task.button) == (tasks.QUICK, "Yes, that's right")
     assert task.text == "acme Ltd says it has deleted your data. Check that's right."
+
+
+# A refusal isn't a missed deadline ------------------------------------------------------------
+
+
+def test_a_refusal_is_said_to_be_one(world, pages):  # noqa: F811
+    world.profile.save_settings(autopilot=False)
+    says(world, REFUSED, 3)
+    case = world.case()
+    assert case.status is Status.REFUSED
+    (row,) = [r for r in views.rows(world.profile) if r.case.id == case.id]
+    assert (row.info.label, row.info.group) == ("Refused", "you")
+    assert to_do(world)["acme Ltd"].text == "acme Ltd has refused. Decide whether to complain."
+    page = text_of(pages.get("/cases/acme"))
+    assert "Deadline passed" not in page and "Take it further" in page

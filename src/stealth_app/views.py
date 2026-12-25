@@ -172,7 +172,8 @@ def overdue(case: Case, today: date) -> bool:
 def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
     """The badge and list for a case. A missed deadline needs the person, unless complaints
     go automatically; on Autopilot, core drafts and refusals don't need them either."""
-    if can_complain(case, today) and not autopilot.complaints_automatic(settings):
+    late = overdue(case, today) and can_complain(case, today)
+    if late and not autopilot.complaints_automatic(settings):
         return COMPLAINT_WAITING
     if autopilot.handles_draft(settings, case):
         return AUTOPILOT_SENDS
