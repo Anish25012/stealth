@@ -14,10 +14,11 @@ import pytest
 
 pytest.importorskip("playwright.sync_api")
 
+from tools import screenshots
+
 from stealth_app import appearance
 from tests.test_busy import READING, add_box
 from tests.test_motion import browser, enter  # noqa: F401
-from tools import screenshots
 
 SIDEBAR = [
     "/", "/cases", "/brokers", "/scan", "/protect", "/needs", "/reports", "/settings", "/help",
@@ -71,7 +72,8 @@ def stamped(page) -> bool:
 def there(page, path: str) -> None:
     """Wait until the page at `path` is on screen: the address and the content together."""
     page.wait_for_function(
-        "(path) => location.pathname + location.search === path && document.querySelector('main h1')"
+        "(path) => location.pathname + location.search === path"
+        " && document.querySelector('main h1')"
         " && (typeof shown === 'undefined' || (shown === path && !going))",
         arg=path,
     )
@@ -163,7 +165,7 @@ def test_the_new_page_is_solid_and_at_its_top_in_its_first_frame(page):
 def test_no_click_is_lost_while_a_page_changes(page):
     open_page(page, "/")
     for turn in range(20):
-        first, second = random.Random(turn).sample(SIDEBAR[1:], 2)  # noqa: S311
+        first, second = random.Random(turn).sample(SIDEBAR[1:], 2)
         spots = [
             page.locator(f'.sidebar .nav a[href="{path}"]').bounding_box()
             for path in (first, second)
@@ -233,9 +235,9 @@ def test_the_sidebar_answers_before_the_page_does(page, held):
 def test_a_quick_page_never_dims_the_old_one(page):
     open_page(page, "/")
     page.evaluate(
-        """() => { window.dimmed = 0; window.took = 0; new MutationObserver((all) => {
+        """() => { window.dimmed = 0; new MutationObserver((all) => {
           dimmed += all.filter((m) => m.target.matches?.("main.leaving")).length;
-        }).observe(document.body, {attributes: true, subtree: true, attributeFilter: ["class"]}) }"""
+        }).observe(document.body, {attributes: true, subtree: true}) }"""
     )
     # The answer is made up, so that how busy this computer is doesn't matter.
     body = page.request.get(page.base + "/help").text()
@@ -416,7 +418,8 @@ def test_a_password_typed_and_left_is_forgotten(page):
     )
     follow_link(page, "/help")
     assert page.evaluate(
-        "[...kept.values()].map((p) => p.main.querySelector('#pw')?.value).filter((v) => v !== undefined)"
+        "[...kept.values()].flatMap((p) => [...p.main.querySelectorAll('#pw')])"
+        ".map((box) => box.value)"
     ) == [""]
 
 
@@ -692,7 +695,8 @@ def test_the_theme_change_stops_taking_clicks_when_it_stops_showing(page):
     open_page(page, "/")
     page.click(".theme-switch button[value=light]")
     page.wait_for_function(
-        "() => document.getAnimations().some((a) => a.effect?.pseudoElement?.includes('view-transition'))"
+        "() => document.getAnimations()"
+        ".some((a) => a.effect?.pseudoElement?.includes('view-transition'))"
     )
     longest = page.evaluate(
         "Math.max(...document.getAnimations()"
@@ -806,7 +810,7 @@ def test_a_page_put_in_place_is_the_page_the_browser_would_load(browser):  # noq
             whole[path] = page.evaluate(LOOK)
         open_page(page, "/help")
         page.evaluate("window.token = document.querySelector('[name=csrf]').value")
-        for path in random.Random(5).sample(paths, len(paths)):  # noqa: S311
+        for path in random.Random(5).sample(paths, len(paths)):
             follow_link(page, "/scan" if path != "/scan" else "/help")
             follow_link(page, path)
             page.wait_for_timeout(30)
@@ -821,7 +825,7 @@ def test_a_page_put_in_place_is_the_page_the_browser_would_load(browser):  # noq
 
 @pytest.mark.parametrize("theme", ["dark", "light"])
 def test_a_long_walk_finds_nothing_wrong(browser, theme):  # noqa: F811
-    chance = random.Random(f"walk-{theme}")  # noqa: S311
+    chance = random.Random(f"walk-{theme}")
     with screenshots.demo_server() as server:
         appearance.set_theme(theme)
         page = new_tab(browser, server, color_scheme=theme)
