@@ -229,6 +229,11 @@ def _send_complaints(
     remaining = max(0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction))
     report.complaints_held = max(0, len(due) - remaining)
     failed = 0
+
+    def has_room() -> bool:
+        used = engine.sent_today(profile, jurisdiction) + failed
+        return used < profile.settings().daily_send_limit
+
     todays = due[:remaining]
     for number, listed in enumerate(todays):
         delay = settings.send_delay_seconds
@@ -249,22 +254,33 @@ def _send_complaints(
             or deliveries.find(profile.conn, case.id) is not None
         ):
             continue
-        used = engine.sent_today(profile, jurisdiction) + failed
-        if used >= settings.daily_send_limit:
+        if not has_room():
             report.complaints_held += len(todays) - number
             return
         watch.sent()
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
+
+        def on_sent(case: Case, grievance: str = grievance) -> None:
+            if on_autopilot:
+                refused = grievance == engine.REFUSED
+                why = "they refused" if refused else "no reply by the deadline"
+                autopilot.record(profile, case, "complaint", why)
+
         try:
-            sent = engine.send_complaint(
+            engine.send_complaint(
                 profile,
                 case,
                 transport,
                 grievance=grievance,
                 actor=actor,
-                may_go=lambda: automatic(profile.settings()) and not watch.autopilot_off(),
+                may_go=lambda: watch.carry_on() and automatic(profile.settings()),
+                room=has_room,
+                on_sent=on_sent,
             )
+        except deliveries.DayFullError:
+            report.complaints_held += len(todays) - number
+            return
         except MailSendError:
             failed += 1
             report.complaints_held += 1
@@ -276,9 +292,6 @@ def _send_complaints(
         ):
             continue  # it changed since the list was made (sent or settled elsewhere): move on
         report.complaints.append(case.broker_name)
-        if on_autopilot:
-            reason = "they refused" if grievance == engine.REFUSED else "no reply by the deadline"
-            autopilot.record(profile, sent, "complaint", reason)
 
 
 MailFor = Callable[[Profile, MailAccount], tuple[Transport, Mailbox]]
@@ -365,9 +378,10 @@ def run_cycle(
     `addresses`. Without them, bounces and named controllers wait for the person.
 
     With `watch` (the desktop app too), it says what it is doing, lets the person's own changes
-    in between emails, and waits the way the app does, not with `sleep`. If Autopilot was on
-    and is switched off part-way, nothing more is sent, of any kind: what Autopilot had lined
-    up goes back to the person, and `CycleReport.stopped` says so.
+    in between emails, and waits the way the app does, not with `sleep`. If Autopilot is
+    switched off part-way, nothing more is sent, of any kind: what Autopilot had lined up goes
+    back to the person, what the person approved goes at the next check, and
+    `CycleReport.stopped` says so.
     """
     report = CycleReport()
     watch = watch or Watch(sleep)
@@ -455,7 +469,6 @@ def _run(
         if case.id in approved:
             what = "repeat" if case.round > 1 else "request"
             autopilot.record(profile, case, what, f"sent to {case.contact}")
-            report.autopilot_sent.append(case.broker_name)
 
     report.send = engine.send_requests(
         profile,
@@ -466,6 +479,8 @@ def _run(
         watch=watch,
         on_sent=on_sent,
     )
+    by_autopilot = {case.broker_name for case in batch}
+    report.autopilot_sent = [name for name in report.send.sent if name in by_autopilot]
     if not watch.carry_on():
         return
     settings = profile.settings()

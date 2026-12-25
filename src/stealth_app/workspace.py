@@ -90,6 +90,15 @@ class OffSwitch:
 
     def __init__(self) -> None:
         self._off: set[str] = set()
+        self._stops: dict[str, int] = {}
+
+    def stop_work(self, profile_id: str) -> None:
+        """Autopilot was on until now: whatever is being sent for them stops where it is."""
+        self._stops[profile_id] = self.stops(profile_id) + 1
+
+    def stops(self, profile_id: str) -> int:
+        """How often that has happened, so work can tell whether it has since it began."""
+        return self._stops.get(profile_id, 0)
 
     def __contains__(self, profile_id: str) -> bool:
         return profile_id in self._off
@@ -351,9 +360,14 @@ class Job:
 
 
 def watch_for(workspace: Workspace, hold: Hold, profile: Profile) -> AppWatch:
-    """For a daily check of this person: it gives way, and hears that Autopilot is off."""
-    hold.whose = profile.id
-    return AppWatch(hold, workspace.sleep, lambda: profile.id in workspace.switched_off)
+    """For anything that sends emails for this person: it gives way, and hears that Autopilot
+    is off."""
+    off = workspace.switched_off
+    watch = AppWatch(
+        hold, workspace.sleep, lambda: profile.id in off, lambda: off.stops(profile.id)
+    )
+    hold.whose = profile.id  # from here on, a press of Off is sure to reach it
+    return watch
 
 
 Work = Callable[[Job], None]

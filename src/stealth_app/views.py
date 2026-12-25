@@ -539,6 +539,7 @@ EVENT_TEXT = {
     "delivery_shown": "Stealth found that an email that may not have gone did go",
     "delivery_again": "An email that may not have gone is to be sent again",
     "delivery_failed": "You said an email that may have gone didn't go",
+    deliveries.UNSETTLED: "Nobody said whether an email that may have gone did go",
     "ico_complaint_drafted": "ICO complaint drafted",
     waiting.LINK_CONFIRMED: "You confirmed the request with the link they sent",
     waiting.BOUNCE_ANSWERED: "You said your letter to them didn't arrive",

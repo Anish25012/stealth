@@ -1,8 +1,9 @@
 """Before each thing a piece of work sends: may it still?
 
 The person can switch Autopilot off, or change the mailbox letters come from, while a check waits
-between two emails. Either ends the work there and then. This can only ever stop something
-going: it never allows anything the work wouldn't have done.
+between two emails, or connects for the next one. Either ends the work there and then, emails
+that the person approved included: those stay approved, and go at the next check. This can only
+ever stop something going: it never allows anything the work wouldn't have done.
 """
 
 from __future__ import annotations
@@ -44,12 +45,16 @@ class Guard(Watch):
     def autopilot_off(self) -> bool:
         return self._watch.autopilot_off()
 
+    def told_to_stop(self) -> bool:
+        return self._watch.told_to_stop()
+
     def carry_on(self) -> bool:
         if not self._watch.carry_on():
             return False
         if self.stopped is None:
-            if self._on_autopilot and (
-                self._watch.autopilot_off() or not autopilot.is_on(self._profile.settings())
+            if self._watch.told_to_stop() or (
+                self._on_autopilot
+                and (self._watch.autopilot_off() or not autopilot.is_on(self._profile.settings()))
             ):
                 self.stopped = AUTOPILOT_OFF
             elif self._profile.mail_account() != self._account:

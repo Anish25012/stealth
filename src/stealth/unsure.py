@@ -17,7 +17,7 @@ import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from stealth import autopilot, emails, followups, senders
 from stealth.cases import deliveries, engine
@@ -55,26 +55,38 @@ class Unsure:
     case: Case
     kind: str  # a key of WHAT
     at: datetime | None  # when it was being sent
+    mark: str  # which email this is, so that an answer from an old page can't be about another
     addresses: tuple[str, ...] = ()  # for a request from another address: which
+    raw: bytes | None = None  # the email itself, of those two kinds
 
     @property
     def what(self) -> str:
         return WHAT[self.kind]
 
 
-def find(profile: Profile) -> list[Unsure]:
-    """Every email that may have gone, one for each company."""
+def every(profile: Profile) -> list[Unsure]:
+    """Every email that may have gone."""
     found = [
-        Unsure(get_case(profile.conn, d.case_id), d.what, d.started_at)
+        Unsure(get_case(profile.conn, d.case_id), d.what, d.started_at, d.message_id)
         for d in deliveries.under_way(profile.conn)
         if d.unsure
     ]
-    for case, address in senders.unsure(profile):
-        found.append(Unsure(case, OTHER_ADDRESS, None, (address,)))
+
+    def one(kind: str, case: Case, at: datetime | None, to: tuple[str, ...], raw: Any) -> None:
+        mark = " ".join([kind, at.isoformat() if at else "", *to])
+        found.append(Unsure(case, kind, at, mark, to, raw))
+
+    for each in senders.unsure(profile):
+        one(OTHER_ADDRESS, each.case, each.at, (each.address,), each.raw)
     for item in emails.unsure(profile):
-        found.append(Unsure(item.case, EXTRA_ADDRESS, None, tuple(item.addresses)))
+        one(EXTRA_ADDRESS, item.case, item.at, tuple(item.addresses), item.raw)
+    return found
+
+
+def find(profile: Profile) -> list[Unsure]:
+    """The emails to ask about now: one for each company, then the next."""
     first: dict[int, Unsure] = {}
-    for each in found:
+    for each in every(profile):
         first.setdefault(each.case.id, each)
     return list(first.values())
 
@@ -83,14 +95,24 @@ def for_case(profile: Profile, case: Case) -> Unsure | None:
     return next((u for u in find(profile) if u.case.id == case.id), None)
 
 
+def asked_about(profile: Profile, case: Case, mark: str) -> Unsure | None:
+    """The email an answer is about: `mark` is what the page that asked said. None if that one
+    has been settled since, or if the page didn't say and there is more than one."""
+    found = [u for u in every(profile) if u.case.id == case.id]
+    if not mark:
+        return found[0] if len(found) == 1 else None
+    return next((u for u in found if u.mark == mark), None)
+
+
 def on_its_way(profile: Profile) -> list[Case]:
-    """The companies an email is going to at this moment."""
-    going = [
+    """The companies an email is going to at this moment, however long it has been going."""
+    going = [get_case(profile.conn, i) for i in deliveries.handing_over(profile.id)]
+    going += [
         get_case(profile.conn, d.case_id)
         for d in deliveries.under_way(profile.conn)
         if not d.unsure
     ]
-    going += [case for case, _address in senders.unsure(profile, on_the_way=True)]
+    going += [item.case for item in senders.unsure(profile, on_the_way=True)]
     going += [item.case for item in emails.unsure(profile, on_the_way=True)]
     return list({case.id: case for case in going}.values())
 
@@ -115,6 +137,10 @@ def it_went(profile: Profile, unsure: Unsure) -> None:
     """The person says it arrived: record it as sent on the day it was being sent."""
     with one_step(profile.conn):
         case = get_case(profile.conn, unsure.case.id)
+        if asked_about(profile, case, unsure.mark) is None:
+            return  # its answer came in the meantime
+        if unsure.raw is not None and unsure.at is not None:
+            engine.file_copy(profile, case, unsure.kind, unsure.raw, unsure.at)
         if unsure.kind == OTHER_ADDRESS:
             for address in unsure.addresses:
                 senders.went(profile, case, address, actor="you")
@@ -122,8 +148,7 @@ def it_went(profile: Profile, unsure: Unsure) -> None:
             emails.went(profile, case, list(unsure.addresses), actor="you")
         else:
             delivery = deliveries.find(profile.conn, case.id)
-            if delivery is None:
-                return  # its answer came in the meantime
+            assert delivery is not None  # looked at above, in this same step
             _went(profile, case, delivery, actor="you")
         _note(profile, case, "delivery_went", f"you said that {unsure.what} went")
 
@@ -161,9 +186,11 @@ def _went(profile: Profile, case: Case, delivery: deliveries.Delivery, *, actor:
 
 def _move_on(profile: Profile, case: Case, delivery: deliveries.Delivery, actor: str) -> None:
     law, by_autopilot = engine.jurisdiction_of(profile), autopilot.queued_it(profile, case)
-    day = clock.to_local_date(delivery.started_at, law.tz)
+    today = clock.local_date(law.tz)
+    # Not a day still to come: the computer's clock was wrong then, and has been put right.
+    day = min(clock.to_local_date(delivery.started_at, law.tz), today)
     if delivery.what == REQUEST:
-        on = None if day == clock.local_date(law.tz) else day
+        on = None if day == today else day
         case = engine.mark_sent(profile, case, law, actor=actor, on=on)
         if by_autopilot:
             what = "repeat" if case.round > 1 else "request"
@@ -226,28 +253,31 @@ def send_again(profile: Profile, unsure: Unsure) -> bool:
     didn't go). A letter joins the queue as theirs. False if its answer came meanwhile."""
     with one_step(profile.conn):
         case, again = get_case(profile.conn, unsure.case.id), goes_again(profile, unsure)
+        if asked_about(profile, case, unsure.mark) is None:
+            return False
         if unsure.kind == OTHER_ADDRESS:
-            queued = [senders.retry(profile, case, a) for a in unsure.addresses]
-            if not any(queued):
-                return False
+            for address in unsure.addresses:
+                senders.retry(profile, case, address)
         elif unsure.kind == EXTRA_ADDRESS:
-            if not emails.retry(profile, [case.id]):
-                return False
+            emails.put_back(profile, case, list(unsure.addresses))
         else:
             delivery = deliveries.find(profile.conn, case.id)
-            if delivery is None:
-                return False
+            assert delivery is not None  # looked at above, in this same step
             deliveries.forget(profile.conn, delivery)
             if delivery.what == REQUEST and autopilot.queued_it(profile, case):
                 # Theirs now, so it goes even if Autopilot has been switched off since.
                 case = transition(profile.conn, case, Status.DRAFT, reason="it may not have gone")
                 engine.approve(profile, [case.broker_id])
-        if again:
-            _note(profile, case, "delivery_again", f"you had {unsure.what} sent again")
+        if again:  # the first try may well have gone, so it keeps its place in that day's limit
+            at = unsure.at.isoformat() if unsure.at else None
+            reason = f"you had {unsure.what} sent again"
+            _note(profile, case, "delivery_again", reason, tried_at=at)
         else:
             _note(profile, case, "delivery_failed", f"you said that {unsure.what} didn't go")
         return True
 
 
-def _note(profile: Profile, case: Case, type_: str, reason: str, actor: str = "you") -> None:
-    events.append(profile.conn, type_, case_id=case.id, actor=actor, reason=reason)
+def _note(
+    profile: Profile, case: Case, type_: str, reason: str, actor: str = "you", **extra: Any
+) -> None:
+    events.append(profile.conn, type_, case_id=case.id, actor=actor, reason=reason, **extra)

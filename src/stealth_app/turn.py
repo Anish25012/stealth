@@ -74,7 +74,7 @@ class Hold:
     def __init__(self, turn: Turn, what: str | None, patience: float | None) -> None:
         self._turn = turn
         self.what = what
-        self.whose: str | None = None  # the profile a check is for
+        self.whose: str | None = None  # the profile it sends emails for: a check, or a job
         self.patience = patience
         self.gone = False  # let go of, by the turn or by itself
         self.stuck = False  # let go of by the turn, because nothing had been heard
@@ -277,8 +277,9 @@ class Turn:
                 return Status(busy=busy)
             return Status(busy=busy, doing=named.what, left=named.left())
 
-    def checking(self, profile_id: str) -> bool:
-        """Whether a check of this person is under way (between emails counts)."""
+    def sending_for(self, profile_id: str) -> bool:
+        """Whether anything that sends emails for this person is under way: a check, or letters
+        they have approved. Between two emails counts."""
         with self.changed:
             return any(h and h.whose == profile_id for h in (self.holder, *self.aside))
 
@@ -323,11 +324,15 @@ class AppWatch(Watch):
         hold: Hold,
         sleep: Callable[[float], None],
         switched_off: Callable[[], bool] = lambda: False,
+        times_stopped: Callable[[], int] = lambda: 0,
     ) -> None:
+        """`times_stopped`: how often Autopilot has been switched off, for `told_to_stop`."""
         super().__init__(sleep)
         self._hold = hold
         self._wait = sleep
         self._switched_off = switched_off
+        self._times_stopped = times_stopped
+        self._began = times_stopped()
 
     def say(self, doing: str) -> None:
         self._hold.say(doing)
@@ -343,3 +348,6 @@ class AppWatch(Watch):
 
     def autopilot_off(self) -> bool:
         return self._switched_off()
+
+    def told_to_stop(self) -> bool:
+        return self._times_stopped() != self._began

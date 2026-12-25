@@ -10,7 +10,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
-from stealth import emails, senders
+from stealth import emails, senders, unsure
 from stealth.cases.engine import jurisdiction_of, sent_today
 from stealth.core.errors import ProfileError, StealthError
 from stealth.mail import providers
@@ -22,6 +22,7 @@ from stealth_app import setup_wizard
 from stealth_app.dashboard import (
     Posted,
     State,
+    approved_and_waiting,
     changing,
     first,
     letters_watch,
@@ -30,6 +31,7 @@ from stealth_app.dashboard import (
     read_form,
     redirect,
     render,
+    saying_who_was_written_to,
     start_job,
 )
 from stealth_app.workspace import Job
@@ -212,21 +214,32 @@ def install(app: FastAPI, state: State) -> None:
     def _send(profile: Profile, job: Job) -> None:
         transport, _mailbox = state.workspace.mail(profile)
         watch = letters_watch(state, profile, job)
-        sent, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
+        already = {case.id for case in unsure.everywhere(profile)}
+        with saying_who_was_written_to(profile, job):
+            sent, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
+        doubt = [c.broker_name for c in unsure.everywhere(profile) if c.id not in already]
         for name in sent:
             job.lines.append(f"Told {name} about your other address.")
+        for name in doubt:
+            job.lines.append(
+                f"Sending to {name} failed partway, so it may or may not have gone. Stealth will "
+                "ask you about it, and won't send it again unless you say so."
+            )
         for name in failed:
             job.lines.append(
-                f"Sending to {name} failed partway, so it may or may not have gone. "
-                "Stealth won't send it again unless you say so on Your details."
-            )
-        if waiting:
-            job.lines.append(
-                f"{waiting} more will go on the following days, within your daily limit."
+                f"The email to {name} was turned away, so it didn't go. Stealth will try again at "
+                "the next check."
             )
         if watch.stopped:
-            job.lines.append(watch.stopped)
-        elif not sent and not failed and not waiting:
+            job.lines.append(f"{watch.stopped} {approved_and_waiting(profile)}".strip())
+        elif waiting > len(failed) and doubt:
+            job.lines.append(f"{waiting} more will go at the next check, within your daily limit.")
+        elif waiting > len(failed):
+            job.lines.append(
+                f"{waiting - len(failed)} more will go on the following days, within your daily "
+                "limit."
+            )
+        elif not sent and not failed and not doubt:
             job.lines.append("Nothing needed sending.")
 
     @app.get("/details", response_class=HTMLResponse)
@@ -412,7 +425,9 @@ def install(app: FastAPI, state: State) -> None:
         chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
 
         def retry(profile: Profile) -> None:
-            emails.retry(profile, chosen & {item.case.id for item in emails.unsure(profile)})
+            for item in unsure.every(profile):
+                if item.kind == unsure.EXTRA_ADDRESS and item.case.id in chosen:
+                    unsure.send_again(profile, item)
 
         job = start_job(state, TELLING, _send, "/details", alone=True, first=retry)
         return redirect(f"/jobs/{job.id}")

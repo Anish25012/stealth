@@ -451,6 +451,9 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         parts.append(f"{len(report.autopilot_sent)} sent by Autopilot")
     if report.followups:
         parts.append(views.plural(len(report.followups), "follow-up") + " sent by Autopilot")
+    if report.email_followups:
+        told = views.plural(len(report.email_followups), "email")
+        parts.append(f"{told} sent about your other addresses")
     found = len(report.addresses.readdressed) + len(report.addresses.redirected)
     if found:
         parts.append(f"{found} new address(es) found by Autopilot")

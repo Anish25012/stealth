@@ -76,8 +76,14 @@ class Watch:
         """Whether the person has just switched Autopilot off, saved yet or not."""
         return False
 
+    def told_to_stop(self) -> bool:
+        """Whether Autopilot was switched off at any time since this work began. That stops the
+        work, whatever it is sending and whoever asked for it."""
+        return False
+
     def carry_on(self) -> bool:
-        """Asked before every email, form and link: whether this work may still do it."""
+        """Asked before every email, form and link: whether this work may still do it. And once
+        more when an email is ready and only handing it over is left (`engine._go`)."""
         self.check()
         return True
 
