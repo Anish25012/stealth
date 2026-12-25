@@ -324,6 +324,27 @@ pages that say "denied"/"unsuccessful"/"retain" read as confirmed. F7: quadratic
 Round five of fixes is under way on `links-051` (from f5e8bcd). The ordinary-use
 reviewer (`stealth-051-rev4-safety`) has not reported yet.
 
+**Busy fixes, round two (25 December): merged, release tip 9765c55.** `busy-051`
+7d4811b..5e05f2c, then my merge of release into it (five files clashed: `cycle.py`,
+`inbox/processor.py`, `dashboard.py`, `views.py`, `scheduler.py`; the script I used is
+`scratchpad\resolve_busy_merge.py`, from the worker's own trial merge) and a
+fast-forward of `release-0.5.1`. **The whole suite on 9765c55: exit 0.** All nine
+must-fix items and the smaller ones are done: one sending rule in `mail/base.py`
+(`DIDNT_GO`, `hand_over`, `MayHaveGoneError`: only a clear refusal or a failure to
+connect or sign in means "didn't go"); a waiting form holds while another sheet is
+open; connect, note, last look at Off, send; a reply or bounce with the email's
+Message-ID proves it went; complaints get a `delivery` note; `migrate` refuses a
+newer database; extra-address emails get the two-minute rule, a Needs-you item and
+count to the limit; slow routes moved off the event loop; `state.transition` is
+conditional and raises `MovedOnError`. No migration added. I reran the second
+reviewer's probes on 5e05f2c: five fail, each explained by a deliberate change.
+Decision taken (6b): NO setting was added to make 0.5.0 refuse an updated profile,
+because 0.5.0 answers an unknown setting with a 500 on every page, not a clean
+refusal; the release note "don't go back to 0.5.0" is the only protection (told to
+the maintainer). **Third review of the busy work started** at 9765c55
+(`stealth-051-rev3-busy`). The link worker has been told to merge `busy-051` into
+`links-051` during round five.
+
 **Second review of the busy fixes (25 December, at 2c190e4): NOT YET.** Probes
 `stealth-051-rev2-busy\tests\test_busy2_probe_*.py` (copies in
 `stealth-051-busy\probes5\`; I reran the twice/told files: 30 fail as reported). Held
