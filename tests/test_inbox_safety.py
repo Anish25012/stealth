@@ -273,6 +273,23 @@ def test_an_answer_given_while_the_link_is_open_is_kept(world, monkeypatch, answ
     assert of_type(world, "status_changed")[-1]["after"] == "removed"
 
 
+def test_an_answer_given_during_a_visit_is_kept_when_another_reply_waited(world, monkeypatch):  # noqa: F811
+    world.answers = [Response(500)]
+    add_reply(world, ACME)
+    read(world)
+    assert world.case().status is Status.REPLIED
+    add_reply(world, ACME + "&step=two")
+
+    def fetch(_request):
+        engine.confirm(world.profile, "acme", "removed")
+        return OK
+
+    monkeypatch.setattr(v, "_fetch", fetch)
+    monkeypatch.setattr(v, "_bounded", lambda call, _deadline: call())
+    assert read(world).verified == ["acme Ltd"]
+    assert world.case().status is Status.REMOVED
+
+
 # Links, once each ---------------------------------------------------------------------------------
 
 

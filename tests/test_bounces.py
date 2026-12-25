@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from stealth import rebuild
+from stealth import cycle, rebuild
 from stealth.cases import engine
 from stealth.cases.state import Status, find_case
 from stealth.core.errors import ProfileError
@@ -346,6 +346,7 @@ def test_nothing_is_said_or_sent_about_them_while_the_question_waits(world, page
         go_to(START + timedelta(days=day))
         report = world.cycle()
         assert not (report.complaints or report.complaints_waiting or report.ico_ready)
+        assert cycle.complaints_awaiting_approval(world.profile) == []
         page = text_of(pages.get("/cases/acme"))
         assert SAYS in page and "Nothing has changed." in page and "formal complaint" not in page
     assert len(asked_about_it(world)) == 1

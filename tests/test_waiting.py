@@ -309,12 +309,13 @@ def test_a_services_own_page_never_confirms(world, monkeypatch):  # noqa: F811
     assert len(world.asked) == 1 and "acme Ltd" in to_do(world)
 
 
-def test_an_email_whose_parts_together_are_too_long_is_never_sure():
-    lines = b"Our office is in London.\r\n"
-    parts = [b"We have deleted all of your personal data.\r\n", *[lines * 10_000] * 3]
-    raw = b"From: a@acme.example\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n"
-    raw += b"".join(b"--b\r\nContent-Type: text/plain\r\n\r\n" + part for part in parts)
-    text = processor._body_text(processor.parsing.parse(raw + b"--b--\r\n"))
+def test_what_was_cut_off_before_reading_is_never_forgotten():
+    """The end of an over-long email is dropped before it's read, and that is always said."""
+    raw = b"From: a@acme.example\r\nContent-Type: text/html\r\n\r\n"
+    raw += b"<p>We have deleted all of your personal data.</p>\r\n"
+    raw += (b"<p title='" + b"x" * 1_000 + b"'>Hello.</p>\r\n") * 600 + b"Only in part."
+    text = processor._body_text(processor.parsing.parse(raw))
+    assert "Only in part" not in text
     reading = processor.classifier.classify("Re", text)
     assert reading.cut and not reading.confident
 

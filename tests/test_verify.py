@@ -261,6 +261,7 @@ def test_any_failure_in_any_header_counts_where_no_provider_is_known():
         "dkim=pass header.i=@evil.example; spf=pass smtp.helo=x;dkim=pass header.i=@acme.example",
         "dkim=pass header.i=@evil.example; spf=pass smtp.helo=x ;dkim=pass header.i=@acme.example",
         "dkim=pass header.i=@evil.example; spf=pass smtp.helo=x; dkim=pass header.i=@acme.example",
+        "spf=pass smtp.helo=x;dmarc=pass header.from=acme.example",
     ],
 )
 def test_words_the_sender_chose_never_name_the_signer(results):
