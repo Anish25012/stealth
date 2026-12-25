@@ -32,6 +32,7 @@ def new_tab(browser, server, **options):  # noqa: F811
     tab.on("pageerror", lambda error: tab.problems.append(str(error)))
     tab.on("console", lambda m: tab.problems.append(m.text) if m.type == "error" else None)
     tab.base = server.base_url
+    tab.server = server
     tab.lock = server.dashboard.workspace.lock
     enter(tab, server)
     tab.lock = server.dashboard.workspace.lock  # the demo's
@@ -467,6 +468,8 @@ def test_a_slip_still_leads_back_to_the_form(page):
     with page.expect_navigation():
         form.locator("button[type=submit]").click()
     assert "doesn't look like a phone number" in page.inner_text("main")
+    # An answer to a form can't be asked for again, so it is never a page to go back to in place.
+    assert page.evaluate("'fullLoad' in document.body.dataset")
     page.click("[data-back]")
     page.wait_for_url("**/details")
     assert add_box(page).locator("[name=value]").input_value() == "abc"
@@ -662,6 +665,41 @@ def test_forms_wait_their_turn_on_a_page_put_in_place(page):
     assert "020 7946 0123" in page.inner_text("main")
     page.wait_for_function(f"{note} === ''")
     assert page.problems == []
+
+
+def test_the_offer_of_an_update_is_asked_about_once_at_a_time(page):
+    page.server.dashboard.updates_pending = lambda: True  # what makes a page ask
+    asked, answer, later = [], {"status": 202}, []
+
+    def offer(route):
+        asked.append(1)
+        route.fulfill(content_type="text/html", **answer)
+
+    page.route("**/updates/offer", offer)
+    page.route("**/updates/later", lambda route: (later.append(1), route.fulfill(status=204)))
+    open_page(page, "/")
+    for path in ["/help", "/people", "/cases", "/help", "/people"]:
+        follow_link(page, path)
+    assert len(asked) <= 2  # not once for every page
+    answer.update(
+        status=200,
+        body='<dialog class="sheet"><form method="post"><input type="hidden" name="csrf" value="x">'
+        '<button formmethod="dialog">Not now</button></form></dialog>',
+    )
+    sheet = page.locator("dialog[open]")
+    sheet.wait_for()
+    page.evaluate("history.back()")  # it goes with its page, and that isn't an answer
+    there(page, "/help")
+    page.wait_for_function("() => document.title.startsWith('Help')")
+    sheet.wait_for()  # so the next page asks
+    assert sheet.count() == 1 and later == []
+    page.server.dashboard.updates_pending = lambda: False
+    page.click("dialog[open] button")
+    page.wait_for_function("() => !document.querySelector('dialog[open]')")
+    follow_link(page, "/people")
+    page.wait_for_timeout(300)
+    assert later == [1] and page.locator("body > dialog").count() == 0
+    assert stamped(page) and page.problems == []
 
 
 def test_a_form_sent_beats_a_page_asked_for_just_before(page, held):
