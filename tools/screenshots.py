@@ -308,6 +308,7 @@ def _shoot_theme(
                 page.locator('form:has(#add-email) button[type="submit"]').click()
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
+            page.wait_for_url("**/messages/*")  # it comes in place of the company's page
         elif name == "job":
             page.get_by_role("button", name="Check now").click()
             # The job page refreshes itself until the cycle is done; shoot the result.

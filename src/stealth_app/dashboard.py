@@ -139,6 +139,12 @@ def offered_update(state: State) -> str | None:
     return version
 
 
+# Pages the window always loads whole, never swaps in place (`data-full-load`, see app.js): the
+# setup steps and Google's sign-in, which hold a recovery code, passwords and a run of steps that
+# mustn't be kept or gone back to; and the style guide, which has a stylesheet of its own.
+FULL_LOAD = ("/setup", "/settings/google", "/styleguide")
+
+
 def render(
     request: Request,
     name: str,
@@ -167,6 +173,10 @@ def render(
         theme=appearance.theme(),
         working=state.workspace.lock.status().doing,
         path=request.url.path,
+        # An error, or the answer to a form, can't be asked for again as a page either.
+        full_load=status_code != 200
+        or request.method != "GET"
+        or request.url.path.startswith(FULL_LOAD),
         jurisdiction=jurisdiction,
         **context,
     )

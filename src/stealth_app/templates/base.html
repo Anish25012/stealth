@@ -12,7 +12,7 @@
 <script src="/static/app.js?v={{ static_v }}" defer></script>
 {% block head %}{% endblock %}
 </head>
-<body{% block body_attrs %}{% endblock %}>
+<body{% if full_load %} data-full-load{% endif %}{% block body_attrs %}{% endblock %}>
 <a class="skip" href="#main">Skip to main content</a>
 <div class="app">
   <aside class="sidebar">

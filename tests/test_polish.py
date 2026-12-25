@@ -108,10 +108,12 @@ def test_needs_you_leads_back_to_needs_you(page):  # noqa: F811
     page.goto(page.base + "/needs")
     link = page.locator('.task a[href^="/cases/"][href$="from=needs"]').first
     link.click()
+    page.wait_for_url("**/cases/*from=needs")  # the page changes in place, a moment later
     assert page.inner_text("a.back").strip() == "Needs you"
     assert page.locator('input[name="from"][value="needs"]').count() >= 1
     page.goto(page.base + "/cases")
     page.locator('a[href^="/cases/"]').first.click()
+    page.wait_for_url("**/cases/*")
     assert page.inner_text("a.back").strip() == "Requests"
 
 
@@ -264,6 +266,7 @@ def test_an_email_shows_its_date_the_way_the_app_writes_dates(page):  # noqa: F8
     if link.count() == 0:
         pytest.skip("no stored email to open")
     link.click()
+    page.wait_for_url("**/messages/*")
     head = page.inner_text(".page-head")
     assert "+0000" not in head and "December 2026" in head
 
@@ -277,6 +280,7 @@ def test_one_by_one_keeps_its_place(page):  # noqa: F811
         pytest.skip("the third thing isn't a company page")
     assert link.get_attribute("href").endswith("from=one-2")
     link.click()
+    page.wait_for_url("**/cases/*from=one-2")
     assert page.get_attribute("a.back", "href") == "/needs/one?at=2"
     assert page.get_attribute('main input[name="from"]', "value") == "one-2"
     assert dashboard.after({"from": ["one-2"]}, "x") == "/needs/one?at=2"
@@ -285,6 +289,7 @@ def test_one_by_one_keeps_its_place(page):  # noqa: F811
     approve = page.locator('.task a[href^="/approve"]')
     if approve.count():
         approve.click()
+        page.wait_for_url("**/approve*")
         assert page.get_attribute("a.back", "href") == "/needs/one?at=0"
 
 
