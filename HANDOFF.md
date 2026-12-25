@@ -416,6 +416,24 @@ letter already queued to a new address still goes while mail is unread), H (9 of
 waiting). Round six starts from `busy-051` 05ce2b8 on `links-051`. The fifth
 ordinary-use review is still running.
 
+**Fourth review of the busy fixes (25 December, at dbe0b8f): NOT YET, one small
+blocker; round four started.** Probes in `stealth-051-rev4-busy\tests\
+test_busy4_probe_*.py` (copied to `stealth-051-busy\probes11\`); I reran them: 8 fail,
+as reported. A (the blocker; new, mild): `dashboard.set_autopilot` looks for emails on
+their way only after writing the marker and saving, so an email the server accepts in
+that gap (about 0.2 s) goes unnamed and the page says "Stealth stopped before sending
+anything else"; fix: read `engine.last_message` first thing in `_hold_off` and name
+everything in `engine.written_to_since`. B (moderate; 0.5.0 worse): a question that
+lapses gives its place in the day's limit back. C to E are wording: "one outage means
+one question" holds only per kind of email; a reply proves an email in doubt went only
+if it carries that email's Message-ID; "go at the next check" ignores the daily limit.
+F: small things by reading. G: 11 rules no test noticed. What held: 129 process kills
+across all 12 kinds of email (0 duplicates, 0 lost without a question, 0 limit
+breaches), 24 three-process races, Off in 85 combinations, a 0.5.0 profile sending the
+same emails over 9 days, every settings form saved during a real check in a real
+browser with no error page. All sent to the busy worker (branch `busy-051`, from
+05ce2b8) as a short round four. After it: a narrow fresh check of that diff only.
+
 **The update check would have failed on GitHub; fixed, and a dry run from source
 passes.** 0.5.1 reads an IMAP mailbox by UID (`UID SEARCH`, `UID FETCH`), and the update
 check's local mail servers were the released version's (`serve.py` runs with 0.5.0's
