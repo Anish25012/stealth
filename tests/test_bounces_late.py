@@ -412,6 +412,8 @@ def test_a_reply_after_it_was_settled_is_shown_until_they_open_it(world, pages):
     assert CALL in text_of(pages.get(sent.headers["location"]))
     assert "You read an email they sent later" in text_of(pages.get("/cases/acme"))
     assert to_do(world) == []
+    helpdesk(world, GOT_IT, number=11)  # which needs nothing, and brings nothing back
+    assert to_do(world) == []
     helpdesk(world, number=10)  # another one is another thing to read
     assert len(to_do(world)) == 1
     go_to(world.case().next_action_on + timedelta(days=31))
