@@ -3,6 +3,7 @@ of the email it came in. Every page goes through the visit itself. Made-up sites
 
 import time
 from base64 import urlsafe_b64encode
+from contextlib import suppress
 from email.message import EmailMessage
 from random import Random
 
@@ -142,6 +143,72 @@ NOT_DONE = {
 @pytest.mark.parametrize("name", NOT_DONE)
 def test_a_page_that_isnt_finished_is_left(visit, name):  # noqa: F811
     assert not judge(visit, NOT_DONE[name]).done
+
+
+HIDING = [
+    ".x{display:none}",
+    ".x { visibility : hidden }",
+    "p.x{opacity:0}",
+    ".a .x{font-size:0px}",
+    ".y,.x{position:absolute;left:-9999px}",
+    ".x{clip:rect(0,0,0,0)}",
+    ".x{clip-path:inset(50%)}",
+    "@media (max-width:600px){.y{color:red}.x{display:none}}",
+    "/* .z{} */ .x/* a } b */{color:red;display:none!important}",
+    ".x:not(.active){display:none}",
+    "#i{display:none}",
+    "@charset 'utf-8';.x{display:none}",
+]
+
+
+@pytest.mark.parametrize("rule", HIDING)
+@pytest.mark.parametrize("last", [False, True])
+def test_a_sentence_the_pages_own_style_hides_confirms_nothing(visit, rule, last):  # noqa: F811
+    said = "<p class='y x' id=i>Your removal request has been <b>confirmed</b>.</p>"
+    around = f"<div class='x' id=i><section>{DONE}</section></div>"
+    style = f"<style>{rule}</style>"
+    for body in (said, around):
+        if "p.x" in rule and body is around:
+            continue
+        page = "{0}{1}" if not last else "{1}{0}"
+        assert not judge(visit, page.format(style, body)).done
+        # Another sentence, in sight, still does.
+        assert judge(visit, page.format(style, body) + DONE).done
+
+
+@pytest.mark.parametrize(
+    "rule",
+    [
+        ".other{display:none}",
+        ".x.other{display:none}",
+        ".x .other{display:none}",
+        ".x::after{display:none}",
+        ".x:before{opacity:0}",
+        "a.x{display:none}",
+        ".x{display:block;margin-left:-10px;clip:auto;opacity:0.9}",
+        "/* .x{display:none} */",
+    ],
+)
+def test_a_style_rule_for_something_else_hides_nothing(visit, rule):  # noqa: F811
+    style = f"<style>{rule}</style>"
+    assert judge(visit, style + f"<div class='x'>{DONE}</div>").done
+
+
+def test_what_a_style_rule_hides_still_counts_against_a_page(visit):  # noqa: F811
+    style = "<style>.x{display:none}</style>"
+    for more in (
+        "<p class=x>This link has expired.</p>",
+        "<button class=x>Confirm my request</button>",
+        "<form class=x action=/go method=post><button>Go</button></form>",
+    ):
+        assert not judge(visit, style + DONE + more).done
+    # Nor does taking a word out make a sentence say something else.
+    once = "<p><span class=x>Once</span> your removal request has been confirmed.</p>"
+    assert not judge(visit, style + once).done
+    # An account in a hidden menu still makes "email verified" doubtful.
+    verified = "<p>Your email address has been verified for your removal request.</p>"
+    assert judge(visit, style + verified).done
+    assert not judge(visit, style + verified + "<p class=x>Your account</p>").done
 
 
 ONE_RULE = {
@@ -417,11 +484,36 @@ def test_the_visit_is_made_only_for_the_right_sender_reader_and_words(made_up):
 
 
 def test_judging_the_longest_page_and_address_is_quick(visit):  # noqa: F811
-    for piece in ("your request to ", "not a b c ", "cookie ", "please a b ", "if ", "id "):
+    for piece in (
+        "your request to ",
+        "not a b c ",
+        "cookie ",
+        "please a b ",
+        "if ",
+        "id ",
+        "<style>",
+        "<style>.x{display:none}",
+        "<style>/*",
+        "<style>{(((",
+        "<style>a[[[",
+        "<i class=x>",
+    ):
         text = piece * (v.MAX_BYTES // len(piece))
         began = time.process_time()
         judge(visit, text[: v.MAX_BYTES - len(TOP) - len(END)])
         assert time.process_time() - began < 2
+    # As many rules as are read, on as many elements as fit.
+    rules = "".join(f".x{n}.y{{display:none}}" for n in range(v.MAX_RULES))
+    began = time.process_time()
+    judge(visit, f"<style>{rules}</style>" + "<b class='x1 z y'>a</b>" * 9_000)
+    assert time.process_time() - began < 2
+    more = f"<style>{rules}.a{{display:none}}</style>"
+    assert "too large" in judge(visit, more + DONE).why
+    for piece in ("(", "[", "\\", ".a", "#a", " ", ",", ":a", ".a{display:none}", "{", "/*"):
+        began = time.process_time()
+        with suppress(v._Stop):
+            v._hiding_rules("<style>" + piece * (200_000 // len(piece)) + "{display:none}")
+        assert time.process_time() - began < 2, piece
     began = time.process_time()
     v._wrong_address("https://a.test/?" + "aB3" * 30_000, {"a.test"})
     v._wrong_address("https://a.test/" + "%25" * 30_000, {"a.test"})

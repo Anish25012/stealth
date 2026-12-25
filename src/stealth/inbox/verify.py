@@ -391,22 +391,28 @@ def _wants_more(everything: str) -> bool:
     return False
 
 
-def _done(words: str, everything: str | None = None) -> bool:
+_MASKED = "\ue000"  # where words were that a style rule hides
+
+
+def _done(words: str, everything: str | None = None, plain: str | None = None) -> bool:
     """Whether a page says the request is confirmed, and asks for nothing more. `words` is its
-    visible text, one line for each block, and `everything` its hidden text too."""
+    visible text, one line for each block, and `everything` its hidden text too. `plain`: its
+    visible text with a mark where a style rule hides some: only that can confirm."""
+    plain = words if plain is None else plain
     if _wants_more(words if everything is None else everything):
         return False
     flat = _flat(words)
     # An email address is only ever verified "for the request" on a page that is about one.
     email_counts = (
-        _ABOUT.search(flat) or re.search(r"\b(?:your|this) request\b", flat)
+        _ABOUT.search(_flat(plain)) or re.search(r"\b(?:your|this) request\b", _flat(plain))
     ) and not _wrong_topic(flat, _WRONG_PAGE)
-    for sentence in _sentences(words, statements=True):
+    for sentence in _sentences(plain, statements=True):
         sentence = _HARMLESS.sub(" ", sentence).strip()
         if len(sentence) > MAX_SENTENCE:
             return False
         if (
-            _CONDITIONAL.search(sentence)
+            _MASKED in sentence
+            or _CONDITIONAL.search(sentence)
             or _NEGATIVE.search(sentence)
             or _WRONG_DONE.search(sentence)
         ):
@@ -1057,6 +1063,78 @@ def _hides(tag: str, a: dict[str, str]) -> bool:
     )
 
 
+# The same, with an area cut to nothing or the whole thing moved out of view.
+_CUT_AWAY = re.compile(
+    r"(?:^|;)(?:clip:rect\((?:0|1px)|clip-path:(?:inset\((?:50|100)%|circle\(0|polygon\(00)|"
+    r"margin-(?:left|top):-\d{3,}|transform:(?:translate(?:x|y|3d)?\(-\d{3,}|scale\(0\)))"
+)
+MAX_RULES = 300
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """What one hiding rule in a page's own <style> applies to: an element with all of these."""
+
+    tag: str
+    id: str
+    classes: frozenset[str]
+
+    def covers(self, tag: str, a: dict[str, str]) -> bool:
+        return (
+            self.tag in ("", tag)
+            and self.id in ("", a.get("id", "").strip())
+            and self.classes.issubset(a.get("class", "").split())
+        )
+
+
+def _style_hides(style: str) -> bool:
+    style = "".join(style.lower().split())
+    return any(
+        (
+            "display:none" in style,
+            "visibility:hidden" in style,
+            "visibility:collapse" in style,
+            _NO_SIZE.search(style),
+            _CUT_AWAY.search(style),
+        )
+    )
+
+
+def _hiding_rules(page: str) -> frozenset[_Rule]:
+    """The classes and ids the page's own style blocks hide. Not a reader of style sheets: it
+    doesn't ask which rule wins, or for which screen. Doubt counts as hidden."""
+    rules: set[_Rule] = set()
+    for block in re.split(r"<style\b", page, flags=re.I)[1:]:
+        sheet = re.split(r"</style", block.partition(">")[2], maxsplit=1, flags=re.I)[0]
+        kept = "".join(part.partition("*/")[2] for part in ("*/" + sheet).split("/*"))
+        for rule in kept.split("}"):
+            before, _, style = rule.rpartition("{")
+            if not _style_hides(style):
+                continue
+            selectors = before.rpartition("{")[2].rpartition(";")[2]
+            selectors = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", "", selectors)
+            for selector in selectors.split(","):
+                last = (re.split(r"[\s>+~]+", selector.strip()) or [""])[-1]
+                if re.search(r"::|:(?:before|after|first-l)", last, re.I):
+                    continue  # a decoration, not the element
+                name = re.sub(r"(?<!\\):[\w-]+", "", last)
+                ids = re.findall(r"#((?:\\.|[\w-])+)", name)
+                classes = re.findall(r"\.((?:\\.|[\w-])+)", name)
+                if len(ids) > 1 or not (ids or classes):
+                    continue
+                tag = re.match(r"[\w-]*", name)
+                rules.add(
+                    _Rule(
+                        tag.group().lower() if tag else "",
+                        "".join(ids).replace("\\", ""),
+                        frozenset(c.replace("\\", "") for c in classes),
+                    )
+                )
+                if len(rules) > MAX_RULES:
+                    raise _Stop("the page was too large to check")
+    return frozenset(rules)
+
+
 _TYPED = _set("text search email tel number password url date")
 _SEARCHES = _set("q s query search keyword keywords")
 _GOES_ON = re.compile(r"(?:continue|proceed|next(?: step)?|finish)\W*")
@@ -1070,6 +1148,7 @@ class _Form:
     method: str
     search: bool  # it says that's what it is
     words: list[str] = field(default_factory=list)
+    plain: list[str] = field(default_factory=list)  # as `_Page.plain`
     inputs: list[tuple[str, str]] = field(default_factory=list)  # (type, name) of each in sight
     sends: bool = False
 
@@ -1093,11 +1172,16 @@ class _Page(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self.open: list[tuple[str, bool]] = []  # each open element, and whether it's out of sight
+        # Each open element, and whether it's out of sight: for certain, and by a style rule.
+        self.open: list[tuple[str, bool, bool]] = []
+        self.rules: frozenset[_Rule] = frozenset()
         self.count: dict[str, int] = {}
         self.pieces: list[str] = []  # every word, seen or not, with a mark at each tag
         self.seen: list[str] = []  # the words in sight, a new line at each block
         self.outside: list[str] = []  # of those, the ones outside any form that asks
+        # The same, with a mark in place of what a style rule hides. It counts against the page,
+        # and never for it: a script, or another rule, may bring it into view.
+        self.plain: list[str] = []
         self.everything: list[str] = []  # the words, seen or not, but no scripts or styles
         self.form: _Form | None = None  # the one being read
         self.cookies: int | None = None  # how deep the cookie notice being read is
@@ -1120,6 +1204,7 @@ class _Page(HTMLParser):
     def read(self, text: str) -> None:
         if len(text.split()) + sum(text.count(c) for c in "\"'/") > MAX_PARTS:
             raise _Stop("the page was too large to check")
+        self.rules = _hiding_rules(text)
         # Fed once and never closed: closing makes the parser start again at every "<" of an
         # unfinished tag, which on a hostile page takes minutes. An unfinished tag is refused.
         self.feed(text + " ")
@@ -1148,10 +1233,14 @@ class _Page(HTMLParser):
     def hidden(self) -> bool:
         return bool(self.open) and self.open[-1][1]
 
+    @property
+    def masked(self) -> bool:
+        return bool(self.open) and self.open[-1][2]
+
     def _close(self, tag: str) -> None:
         """Close the nearest open `tag`, and everything left open inside it."""
         while self.count.get(tag):
-            name, _hidden = self.open.pop()
+            name, _hidden, _masked = self.open.pop()
             self.count[name] -= 1
             if self.cookies is not None and len(self.open) <= self.cookies:
                 self._end_link()
@@ -1168,6 +1257,9 @@ class _Page(HTMLParser):
         self.seen.append(words)
         if self.cookies is not None:
             self.cookie_words.append(words)
+        plain = _MASKED if self.masked and words.strip() else words
+        into = self if self.form is None else self.form
+        into.plain.append(plain)
         (self.outside if self.form is None else self.form.words).append(words)
 
     def _break(self, tag: str) -> None:
@@ -1182,6 +1274,7 @@ class _Page(HTMLParser):
             self.asks = self.asks or not form.only_searches()
         else:  # nothing to fill in or press: some sites put the whole page in one
             self.outside += form.words
+            self.plain += form.plain
 
     def _end_cookies(self) -> None:
         """Its buttons are nothing to do with the request, unless it says otherwise: some sites
@@ -1230,7 +1323,12 @@ class _Page(HTMLParser):
         ):
             self.cookies = len(self.open)
         if tag not in _VOID:
-            self.open.append((tag, out_of_sight))
+            masked = (
+                self.masked
+                or any(rule.covers(tag, a) for rule in self.rules)
+                or _style_hides(a.get("style", ""))
+            )
+            self.open.append((tag, out_of_sight, masked))
             self.count[tag] = self.count.get(tag, 0) + 1
         if not out_of_sight:
             self._look_for_buttons(tag, a)
@@ -1402,7 +1500,7 @@ def _check_page(
         raise _Stop("the page asks you to prove you're not a robot")
     # A page that still has a button to press is never finished, whatever else it says. If it
     # also says it's done, which of the two is true is anyone's guess: never press after success.
-    done = _done("".join(page.outside), "".join(page.everything))
+    done = _done("".join(page.outside), "".join(page.everything), "".join(page.plain))
     if done and page.moves_on:
         raise _Stop("the page opens another one, so Stealth couldn't be sure")
     if done and page.asks:
