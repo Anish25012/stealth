@@ -22,6 +22,9 @@
   </div>
 </section>
 {% endif %}
+{% if gone %}
+<div class="notice" role="status">{{ icon("info") }}<div>{% for line in gone %}<p>{{ line }}</p>{% endfor %}</div></div>
+{% endif %}
 {% if letters %}
 <form method="post" action="/approve" data-alone>
   {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}

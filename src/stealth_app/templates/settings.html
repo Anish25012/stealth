@@ -96,7 +96,7 @@
     </div>
   </div>
   {% include "_autopilot_text.html" %}
-  <form method="post" action="/settings/autopilot" data-anytime>
+  <form method="post" action="/settings/autopilot" data-anytime="always">
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-autopilot">Autopilot</label>

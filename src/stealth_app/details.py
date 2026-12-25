@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
@@ -390,9 +391,13 @@ def install(app: FastAPI, state: State) -> None:
     async def send_code(request: Request) -> Response:
         form = await read_form(request)
         address = first(form, "address")
-        with changing(state) as profile:
-            transport, _mailbox = state.workspace.mail(profile)
-            emails.start_check(profile, address, transport)
+
+        def send() -> None:
+            with changing(state) as profile:
+                transport, _mailbox = state.workspace.mail(profile)
+                emails.start_check(profile, address, transport)
+
+        await asyncio.to_thread(send)  # a slow mail server must not hold up every other page
         return _back("code-sent")
 
     @app.post("/details/email/confirm")

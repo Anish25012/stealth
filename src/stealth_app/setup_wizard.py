@@ -42,6 +42,7 @@ from stealth.setup import Consent, new_profile
 from stealth_app import autostart
 from stealth_app.dashboard import (
     State,
+    can_write,
     changing,
     first,
     opened,
@@ -541,7 +542,8 @@ def install(app: FastAPI, state: State) -> None:
             return redirect("/settings")
         answer = sign_in.poll()
         turn = our_turn() if answer is not None else None
-        if answer is None or turn is None:
+
+        def not_yet() -> Response:
             return render(
                 request,
                 "setup_google.html",
@@ -550,7 +552,14 @@ def install(app: FastAPI, state: State) -> None:
                 cancel_url="/settings/google/cancel",
                 cancel_label="Cancel",
             )
+
+        if answer is None or turn is None:
+            return not_yet()
         with turn, the_profile(state) as profile:
+            try:
+                can_write(profile)  # before using up Google's answer, which works only once
+            except BusyError:
+                return not_yet()  # and the page looks again by itself
             reconnecting.pop("current", None)
             address, token = gmail_api.finish_sign_in(sign_in, answer)  # errors show as a page
             previous = profile.mail_account()

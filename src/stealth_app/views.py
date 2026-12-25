@@ -500,6 +500,8 @@ EVENT_TEXT = {
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",
+    "delivery_went": "You said an email that may not have gone did go",
+    "delivery_again": "An email that may not have gone is to be sent again",
     "ico_complaint_drafted": "ICO complaint drafted",
     "note": "Your note",
 }
