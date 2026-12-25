@@ -480,6 +480,11 @@ def inbox(profile_id: ProfileOption = None) -> None:
         typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
     for name in report.bounces:
         typer.secho(f"  {name}: the address bounced.", fg=typer.colors.YELLOW)
+    for name in report.doubtful:
+        typer.echo(
+            f"  An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
+            "to your letter. Nothing has changed."
+        )
 
 
 @app.command()

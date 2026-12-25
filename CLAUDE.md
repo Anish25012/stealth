@@ -102,7 +102,9 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   for the country code and the first letter already had it. Complaints go only for real
   refusals: "we can only find people by a device ID" (`classifier.CANT_IDENTIFY`) is held
   nothing (Article 11), never a complaint. Phone numbers in letters are always international
-  (`render.international`). Bounces (`addresses.py`): Autopilot reads the company's own site
+  (`render.international`). A bounce counts only if it carries our letter's Message-ID or
+  reference (`processor.Matcher.match_bounce`); any other is filed and shown on the company's
+  page, and changes nothing. Bounces (`addresses.py`): Autopilot reads the company's own site
   once per bounced address and writes again only to an address passing the four checks below;
   a "we're a processor" reply that names exactly one other company's address gets that company
   written to as a company the person added (same checks, name and email only), and the first

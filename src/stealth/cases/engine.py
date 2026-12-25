@@ -856,6 +856,7 @@ def _timeline(profile: Profile, case: Case, jurisdiction: Jurisdiction) -> list[
         ("out", "complaint"): "Formal complaint sent",
         ("in", "reply"): "Reply received",
         ("in", "bounce"): "Email bounced",
+        ("in", "unmatched_bounce"): "Email saying the letter didn't arrive (not confirmed)",
     }
     lines = []
     for row in rows:

@@ -28,7 +28,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
-from html import escape
+from html import escape, unescape
 
 from stealth import autopilot, followups
 from stealth.cases.engine import (
@@ -70,6 +70,8 @@ REF_RE = re.compile(r"STL-[0-9A-F]{8}")
 BOUNCE_SENDERS = re.compile(r"^(mailer-daemon|postmaster|mail-daemon)@", re.IGNORECASE)
 # A DSN status of 5.x.x is permanent. 4.x.x is "still trying", which is not a dead contact.
 PERMANENT_STATUS = re.compile(r"^Status:\s*5\.\d+\.\d+", re.IGNORECASE | re.MULTILINE)
+# One that isn't a report for machines says it in the other server's words: "550 5.1.1 ...".
+PERMANENT_WORDS = re.compile(r"\b5\d\d[ -]#?5\.\d{1,3}\.\d{1,3}\b|This is a permanent error", re.I)
 FINAL_RECIPIENT = re.compile(
     r"^Final-Recipient:[^;\n]{0,100}(?:\n[ \t][^;\n]{0,100})?;\s{0,10}(\S{1,320})",
     re.IGNORECASE | re.MULTILINE,
@@ -105,6 +107,7 @@ def outcome_of(kind: str) -> str:
 class InboxReport:
     replies: list[str] = field(default_factory=list)  # for a person to read
     bounces: list[str] = field(default_factory=list)
+    doubtful: list[str] = field(default_factory=list)  # filed: a bounce that isn't surely ours
     unmatched: int = 0
     resolved: list[tuple[str, str]] = field(default_factory=list)  # (company, what it meant)
     acknowledged: list[str] = field(default_factory=list)  # filed: nothing to do
@@ -180,16 +183,30 @@ class Matcher:
         hits = [c for c in self.cases if _domain_matches(sender_domain, self.domains[c.id])]
         return (hits[0] if len(hits) == 1 else None), False
 
-    def match_bounce(self, text: str) -> Case | None:
-        ref = REF_RE.search(text)
+    def match_bounce(self, message: Message, text: str) -> tuple[Case | None, bool]:
+        """The case a bounce is about, and whether it provably is: it carries our letter's
+        Message-ID or reference, in its own headers or in what it returns of the letter. An
+        address proves nothing: anyone who knows the company's can write "it didn't arrive"."""
+        parts = list(message.walk())
+        ids = [
+            value
+            for part in parts
+            for name in ("In-Reply-To", "References", "Message-ID")
+            for value in senders.raw_headers(part, name)
+        ]
+        for message_id in re.findall(r"<[^<>\s]{3,300}>", "\n".join([*ids, unescape(text)])):
+            if message_id in self.sent_ids:
+                return self.by_id[self.sent_ids[message_id]], True
+        ref = REF_RE.search("\n".join([*map(senders.subject, parts), text]))
         if ref and ref.group() in self.by_ref:
-            return self.by_ref[ref.group()]
+            return self.by_ref[ref.group()], True
         recipient = FINAL_RECIPIENT.search(text)
-        target = recipient.group(1).lower() if recipient else ""
+        named = (recipient.group(1) if recipient else text).lower()
         for case in self.cases:
-            if case.contact and case.contact.lower() == target:
-                return case
-        return None
+            contact = re.escape((case.contact or "").lower())
+            if contact and re.search(rf"(?<![\w.+-]){contact}(?![\w-]|\.\w)", named):
+                return case, False
+        return None, False
 
 
 def _is_bounce(message: EmailMessage, sender: str) -> bool:
@@ -197,6 +214,12 @@ def _is_bounce(message: EmailMessage, sender: str) -> bool:
         message.get_content_type() == "multipart/report"
         and message.get_param("report-type") == "delivery-status"
     ) or bool(BOUNCE_SENDERS.match(sender))
+
+
+def _permanent(message: EmailMessage, text: str) -> bool:
+    if PERMANENT_STATUS.search(text):
+        return True
+    return message.get_content_type() != "multipart/report" and bool(PERMANENT_WORDS.search(text))
 
 
 def _seen(profile: Profile, message_id: str) -> bool:
@@ -362,8 +385,12 @@ def _read(
     message = found.message
     text = _body_text(message)
     if _is_bounce(message, found.sender):
-        case = matcher.match_bounce(text) if PERMANENT_STATUS.search(text) else None
-        return replace(found, case=case, bounced=True)
+        found = replace(found, bounced=True)
+        if not _permanent(message, text):
+            return found
+        case, proven = matcher.match_bounce(message, text)
+        known = senders.check(message, matcher.domains[case.id], authserv) if case else ""
+        return replace(found, case=case, proven=proven, known=known)
     case, proven = matcher.match(message, found.sender, text)
     if case is None:
         return found
@@ -390,6 +417,12 @@ def _bounced(profile: Profile, raw: bytes, found: Found, report: InboxReport) ->
     if found.case is None:
         return
     case = get_case(profile.conn, found.case.id)
+    if not found.proven:
+        # It may be real, or anyone's: on file for the person to see, and nothing else changes.
+        if case.last_request_on is not None:
+            _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
+            report.doubtful.append(case.broker_name)
+        return
     with together(profile.conn):
         _record(profile, case, raw, found, "bounce")
         _flag_contact(profile, case)

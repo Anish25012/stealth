@@ -518,6 +518,7 @@ MESSAGE_TEXT = {
     ("out", "extra_email"): "Told them about your other email address",
     ("in", "reply"): "Reply received",
     ("in", "bounce"): "Email bounced",
+    ("in", "unmatched_bounce"): "An email says your letter didn't arrive",
 }
 
 
@@ -875,6 +876,9 @@ class Step:
     tone: str  # "good", "waiting", "action", "problem", "accent" or ""
     glyph: str
     message_id: int | None = None
+    # The latest email, if it says the letter didn't arrive and carries nothing of ours: anyone
+    # could have sent it, so the person is told and nothing else happens.
+    doubtful: ReadableMessage | None = None
 
 
 def _look(entry: Entry) -> tuple[str, str]:
@@ -922,6 +926,8 @@ def story(profile: Profile, case: Case) -> list[Step]:
         for e in entries
         if e.message_id and e.who != "Stealth"
     }
+    latest = messages(profile, case)[-1:]
+    doubtful = latest[0]["id"] if latest and latest[0]["kind"] == "unmatched_bounce" else None
     steps = []
     opening, before = EVENT_TEXT["link_opening"], ""
     for entry in entries:
@@ -955,6 +961,9 @@ def story(profile: Profile, case: Case) -> list[Step]:
                 tone=tone,
                 glyph=glyph,
                 message_id=entry.message_id,
+                doubtful=readable(profile, case, doubtful)
+                if doubtful and entry.message_id == doubtful
+                else None,
             )
         )
     steps.reverse()

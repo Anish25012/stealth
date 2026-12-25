@@ -413,7 +413,9 @@ def _outcome(profile: Profile, case: Case, ref: str, planned: list[Planned]) -> 
     item = next(p for p in planned if p.ref == ref)
     tz = jurisdiction_of(profile).tz
     replies = profile.conn.execute(
-        "SELECT count(*) AS n FROM message WHERE case_id = ? AND direction = 'in'", (case.id,)
+        "SELECT count(*) AS n FROM message WHERE case_id = ? AND direction = 'in' "
+        "AND kind != 'unmatched_bounce'",
+        (case.id,),
     ).fetchone()["n"]
     return Outcome(
         company=case.broker_name,
