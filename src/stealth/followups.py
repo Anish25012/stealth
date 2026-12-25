@@ -95,7 +95,7 @@ def _already(profile: Profile, case: Case, kind: str) -> bool:
             continue
         if event["type"] == deliveries.UNSETTLED and payload.get("by") == autopilot.ACTOR:
             asked = payload.get("what")
-            if asked == deliveries.COMPLAINT:
+            if asked in (deliveries.REQUEST, deliveries.COMPLAINT):
                 continue
         elif event["type"] == autopilot.EVENT and payload.get("what") in ("response", "chase"):
             asked = payload.get("asked")

@@ -182,8 +182,8 @@ def save_message(
 
 def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
     """How many of the day's places are taken. An email that may have gone has taken one, and
-    keeps it whatever the person says: "It went" files its copy as of when it was sent, and
-    "Send it again anyway" leaves the first try in the history."""
+    keeps it whatever the person says: "It went" files its copy as of when it was sent, "Send it
+    again anyway" leaves the first try in the history, and so does an outcome they record."""
     conn, today = profile.conn, clock.local_date(jurisdiction.tz)
     rows = conn.execute(
         "SELECT occurred_at FROM message WHERE direction = 'out' "
@@ -193,7 +193,9 @@ def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
         "UNION ALL SELECT sent_at FROM email_followup WHERE state = 'sending' "
         "GROUP BY case_id, sent_at "
         "UNION ALL SELECT json_extract(payload, '$.tried_at') FROM event "
-        "WHERE type = 'delivery_again'"
+        "WHERE type IN ('delivery_again', 'delivery_unsettled') AND NOT EXISTS ("
+        # It was still on its way as its case moved on, and then it went.
+        "SELECT 1 FROM message WHERE rfc_message_id = json_extract(payload, '$.message_id'))"
     )
     return sum(
         clock.to_local_date(datetime.fromisoformat(at), jurisdiction.tz) == today

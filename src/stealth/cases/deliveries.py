@@ -204,18 +204,19 @@ def drop_outlived(conn: Connection, case: Case) -> None:
     """The case has moved on: a note about an email from before no longer matters, and the
     email's text isn't kept in it. (An email still on its way is filed all the same.) The history
     says that nobody ever said whether it went, which also stops Autopilot sending another
-    (`followups`)."""
+    (`followups`), and keeps its place in that day's limit (`engine.sent_today`)."""
     for delivery in noted(conn):
         if delivery.case_id != case.id or delivery.still_fits(case):
             continue
         forget(conn, delivery)
-        if delivery.what != REQUEST:
-            events.append(
-                conn,
-                UNSETTLED,
-                case_id=case.id,
-                what=delivery.what,
-                by=delivery.actor,
-                round=delivery.case_round,
-                reason="their case moved on, so Stealth stopped asking",
-            )
+        events.append(
+            conn,
+            UNSETTLED,
+            case_id=case.id,
+            what=delivery.what,
+            by=delivery.actor,
+            round=delivery.case_round,
+            tried_at=delivery.started_at.isoformat(),  # for its place in that day's limit
+            message_id=delivery.message_id,
+            reason="their case moved on, so Stealth stopped asking",
+        )
