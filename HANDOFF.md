@@ -164,7 +164,18 @@ wall-clock limit on a loaded machine; the slow pattern behind it is being fixed 
 two of the link fixes). A fresh reviewer is
 working in `stealth-051-rev-busy`. `speed-052` has `release-0.5.1` merged in (a9a5668);
 the growth test then failed (the link fixes added a per-company query to the sidebar
-count) and the speed worker is fixing that.
+count); fixed in eafe2f8 (`events.for_cases`, one read of the histories per page; every
+page 19 to 30 queries at 50 and at 150 companies; 2,675 pages byte for byte the same as
+a9a5668). I reran the growth test: exit 0. Two more jobs then started from eafe2f8:
+app-like page changes on `nav-052` (worktree `stealth-052-nav`), and a fresh review of
+the query reduction in `stealth-052-rev-speed` (probes `tests/test_speed_probe_*.py`).
+Neither is merged. Timings in the real window are still to be taken on a quiet machine.
+
+**Small queue items.** 31 done (c1d9005: the daily summary calls only letters the person
+approved "approved"). 25 is in round two of the link fixes. 30 (a reply that arrives for
+a case already at "Ready for the ICO" isn't shown under Needs you) is NOT quick: it needs
+a per-case history read in `tasks.py`, which two other branches are changing. Left for
+0.5.2, with the bulk reads.
 
 **Query reduction built (42c9560 on `speed-052`, 25 December; not merged).** Every page
 now asks a fixed 18 to 29 questions of the database whatever the number of companies
