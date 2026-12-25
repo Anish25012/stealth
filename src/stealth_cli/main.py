@@ -19,7 +19,7 @@ import typer
 from stealth import __version__, autopilot, backup, checklist, cycle, emails, unsure
 from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
-from stealth.cases.state import Case, Status, all_cases
+from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import paths
 from stealth.core.errors import StealthError
 from stealth.core.jurisdictions import for_country
@@ -469,7 +469,7 @@ def inbox(profile_id: ProfileOption = None) -> None:
     with _profile(profile_id) as profile:
         _, mailbox = open_mail(profile)
         report = process_inbox(profile, mailbox, _brokers())
-        ids = {case.broker_name: case.broker_id for case in all_cases(profile.conn)}
+        cases = {case.broker_name: case for case in all_cases(profile.conn)}
     # Every reply Stealth matched counts, including the ones it settled by itself: printing only
     # those left for a person said "0 replies" right after a case was closed as removed.
     total = len(report.resolved) + len(report.acknowledged) + len(report.replies)
@@ -479,14 +479,20 @@ def inbox(profile_id: ProfileOption = None) -> None:
     for name in report.acknowledged:
         typer.echo(f"  {name}: acknowledged your request. The deadline still stands.")
     for name in report.replies:
-        typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
+        if (
+            cases[name].status is Status.BOUNCED
+            or Status.REMOVED in TRANSITIONS[cases[name].status]
+        ):
+            typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
+        else:  # settled, or not written to yet: `confirm` has nothing to record
+            typer.echo(f"  Reply from {name}: read it in your mailbox. There's nothing to confirm.")
     for name in report.bounces:
         typer.secho(f"  {name}: the address bounced.", fg=typer.colors.YELLOW)
     for name in report.doubtful:
         typer.echo(
             f"  An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
             "to your letter. Nothing more goes to them until you say whether it's right: "
-            f"`stealth bounce {ids[name]} --yes` or `--no`."
+            f"`stealth bounce {cases[name].broker_id} --yes` or `--no`."
         )
     if report.unreadable:
         typer.secho(

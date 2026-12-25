@@ -107,3 +107,26 @@ def test_a_reply_nobody_answered_is_said_to_be_waiting(world):  # noqa: F811
     now, tray = in_one_line(check(world, CALL))
     assert "Replies from: acme Ltd. They're under Needs you." in now
     assert "1 new reply to read" in tray
+
+
+# `stealth inbox`, for a reply that nothing was waiting for ------------------------------------
+
+
+@pytest.mark.parametrize("settled", [True, False])
+def test_the_command_line_says_to_confirm_only_what_can_be_confirmed(
+    world,  # noqa: F811
+    monkeypatch,
+    settled,
+):
+    if settled:
+        transition(world.profile.conn, world.case(), Status.REMOVED, reason="test")
+    world.reply("acme", CALL)
+    monkeypatch.setattr(main, "_profile", lambda *_a, **_k: nullcontext(world.profile))
+    monkeypatch.setattr(main, "open_mail", lambda _p: (world.transport, world.mailbox))
+    monkeypatch.setattr(main, "_brokers", lambda: world.brokers)
+    said = " ".join(CliRunner().invoke(main.app, ["inbox"]).output.split())
+    assert "Reply from acme Ltd: read it" in said
+    assert ("then run `stealth confirm`" in said) is not settled
+    assert ("in your mailbox. There's nothing to confirm." in said) is settled
+    done = CliRunner().invoke(main.app, ["confirm", "acme", "removed"])
+    assert (done.exit_code == 0) is not settled
