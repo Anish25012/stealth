@@ -355,9 +355,12 @@ def send_due(
             raise
         except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
             continue  # somebody else got to it first, or Autopilot is off since the last look
-        except (MayHaveGoneError, deliveries.DayFullError):
+        except deliveries.DayFullError:
+            break
+        except MayHaveGoneError:
             # Counted by its note, and the person is asked. Whatever is wrong with the line would
             # only make the same question of the next company: it goes at the next check.
+            watch.in_doubt = True
             break
         except StealthError:
             failed.append(item.case.broker_name)

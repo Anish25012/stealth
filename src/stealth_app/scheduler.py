@@ -428,6 +428,9 @@ class Scheduler:
             if report.stopped:
                 # Today's check isn't done: the next look runs an ordinary one, as things are now.
                 return Outcome(profile_id, name, True, f"{report.stopped} {result}", needs, news)
+            if report.in_doubt:  # the line dropped: as when it can't connect, the rest soon
+                self._retry_at[profile_id] = now + RETRY_AFTER
+                return Outcome(profile_id, name, True, result, needs, news)
             profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
             return Outcome(profile_id, name, True, result, needs, news)
 

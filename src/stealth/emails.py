@@ -544,7 +544,10 @@ def send_queued(
             )
         except Stopped:
             raise
-        except (deliveries.CalledOffError, MayHaveGoneError):
+        except deliveries.CalledOffError:
+            break
+        except MayHaveGoneError:
+            watch.in_doubt = True
             break
         except StealthError:
             failed.append(item.case.broker_name)
