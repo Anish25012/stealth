@@ -93,8 +93,7 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   letters to core companies in daily batches within the limit, repeat requests, and complaints
   after a missed deadline or a refusal, logging each as an `autopilot` event ("Sent
   automatically"). It also opens "click to confirm your request" links, only under the rules in
-  `inbox/verify.py` (company's own HTTPS domain, threaded or provider-vouched sender, one GET, page
-  says confirmed, no CAPTCHA); anything else goes to Needs you. Follow-ups (`followups.py`),
+  `inbox/verify.py` (see "Confirmation links" below); anything else goes to Needs you. Follow-ups (`followups.py`),
   once per round and only for proven replies: Article 12(6) pushback on ID requests that name no
   documents, the first letter's details on "more details", a chase on opt-out-only answers
   (deadline unchanged); and, in UK letters only, "an email request is valid" to a pointer at a
@@ -158,10 +157,29 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   the company stays in the usual 60/90-day re-check. "We only searched the address you wrote
   from" (`classifier.SENDER_ONLY`) is never "held nothing": Stealth writes again from each
   other address whose mailbox the person connected for that (`stealth/senders.py`).
-- Confirmation links through an email service (`inbox/verify.py`): followed only for a proven
-  sender, one candidate link, every hop HTTPS and public with the checked address pinned, at
-  most five redirects, the final page on the company's own domain, one visit; only a clearly
-  labelled confirm button with nothing but hidden fields is pressed. Tokens are never logged.
+- Confirmation links (`inbox/verify.py`): any link, direct or through an email service, is opened
+  only if all of this holds; anything else goes to Needs you, without a clickable link.
+  - The sender is vouched for: the mailbox's own provider says DKIM or DMARC passed for the
+    company's own domain, and no check failed. Only the top Authentication-Results header counts,
+    and only under that provider's name (`providers.authserv_ids`). Only Gmail's is known for
+    certain, so with an iCloud, Yahoo or other mailbox no link is opened.
+  - The email is tied to the request: it answers our letter (thread or reference), or the
+    company's web form was sent, or may have been, in the last 14 days
+    (`processor._form_sent_lately`). An answer to our letter alone proves nothing about who sent it.
+  - Its own words are about a removal or data request, with nothing about an account, a
+    newsletter, a payment, or cancelling.
+  - One candidate link, every hop HTTPS and public with the checked address pinned, at most five
+    redirects (an email service may pass it along inside itself, never to another service), the
+    final page on the company's own domain, one visit. On shared hosts and mail providers
+    (`_SHARED`, `PUBLIC_MAIL`) only the exact name listed is the company's own.
+  - The page is confirmed only if a sentence in sight says so, plainly, about the request, with no
+    "will", "if" or "once", and no form or confirm button is left on it.
+  - A button is pressed only on a page with one form, nothing in it but tokens, and a sentence that
+    says it confirms the removal. Once pressed, every later message says so.
+  - Each link is opened once per case: its SHA-256 is recorded first (`link_opening`), and the case
+    waits under Needs you until the visit works. Links and tokens are never logged or stored.
+- A link in an email about a web form can be clicked on the company page only if that email is
+  vouched for and tied to the request; otherwise its address is shown as plain text.
 - Form-only companies: email first (`stealth/reach.py`: an address from the company's own
   privacy or contact page, read in that run, passing the four checks, source link kept; never
   guessed, and never for people-search sites); then the form. Bounced addresses follow the same

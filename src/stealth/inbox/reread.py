@@ -187,9 +187,10 @@ def _keep(
     report: Report,
 ) -> None:
     proven = bool(stored.get("proven", False))
+    trusted = bool(stored.get("trusted", False))
     profile.conn.execute(
         "UPDATE message SET classification = ? WHERE id = ?",
-        (json.dumps(_stored(reading, proven)), message_id),
+        (json.dumps(_stored(reading, proven, trusted)), message_id),
     )
     report.readings_updated += 1
 
