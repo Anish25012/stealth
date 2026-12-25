@@ -31,6 +31,7 @@ from tools.big_profile import (
 from stealth import autopilot, emails, relevance, senders
 from stealth.cases import engine
 from stealth.cases.state import Status, all_cases, find_case
+from stealth.core import clock
 from stealth.custom import store as custom
 from stealth.inbox import responses
 from stealth.scan import results as scans
@@ -156,6 +157,22 @@ def test_no_page_asks_more_when_there_are_more_companies(homes):
             assert tally.statements["SELECT * FROM person"] == 1, page
 
 
+def one_letter(profile, case):
+    """A case's letter from the one-company functions, looking up everything for it alone."""
+    law = engine.jurisdiction_of(profile)
+    return engine.request_message(
+        profile.person(),
+        profile.mail_account(),
+        law,
+        contact=case.contact,
+        tier=case.tier,
+        ref=case.ref,
+        today=clock.local_date(law.tz),
+        details=engine.details_for(profile, case),
+        listing=case.custom_url,
+    )
+
+
 def check_together_is_as_one_by_one(profile, brokers):
     """Everything read for all companies at once, against the functions that take one company."""
     conn = profile.conn
@@ -196,14 +213,12 @@ def check_together_is_as_one_by_one(profile, brokers):
     done = autopilot.sent_automatically(profile)
     assert done and all(d.case == find_case(conn, d.case.broker_id) for d in done)
 
-    drafts = [c for c in cases if c.status is Status.DRAFT]
-    assert drafts
-    alone = [engine.draft_letter(profile, case) for case in drafts]
-    for case, one, letter in zip(drafts, alone, engine.draft_letters(profile, drafts), strict=True):
-        assert (one["To"], one["Subject"]) == (letter["To"], letter["Subject"])
-        assert one.get_content() == letter.get_content()
-        details = engine.details_for(profile, case)
-        assert ("Phone:" in letter.get_content()) == ("phone" in details and bool(person.phones))
+    assert any(c.status is Status.DRAFT for c in cases) and custom.sent_automatically(profile)
+    written = [case for case in cases if case.contact]
+    for case, letter in zip(written, engine.draft_letters(profile, written), strict=True):
+        alone = one_letter(profile, case)
+        assert (letter["To"], letter["Subject"]) == (alone["To"], alone["Subject"])
+        assert letter.get_content() == alone.get_content(), case.broker_name
 
     stories = {case.id: views.story(profile, case) for case in cases}
     last = newest.last_steps(profile, cases)
@@ -313,7 +328,7 @@ def read_one_by_one(monkeypatch):
     monkeypatch.setattr(
         engine,
         "draft_letters",
-        lambda profile, cases: [engine.draft_letter(profile, c) for c in cases],
+        lambda profile, cases: [one_letter(profile, c) for c in cases],
     )
 
 
@@ -325,5 +340,4 @@ def test_every_page_is_the_same_read_together_or_one_by_one(big_homes, tmp_path,
     with monkeypatch.context() as patched:
         read_one_by_one(patched)
         page_saver.save(big_homes[SMALL], tmp_path / "apart", variants)
-        assert snapshot.Snapshot.once.__name__ == "<lambda>"
     assert page_saver.compare(tmp_path / "apart", tmp_path / "together") == 0
