@@ -34,6 +34,82 @@ def judge(visit, body):  # noqa: F811
     return visit(Response(200, TOP + body + END))[0]
 
 
+# Pages that say no -------------------------------------------------------------------------------
+
+PROCESSED = "<p>Your removal request has been processed.</p>"
+NO = {
+    "denied": "<p>Your removal request has been processed. Outcome: denied.</p>",
+    "unsuccessful": "<p>Your removal request has been processed: unsuccessful.</p>",
+    "not successful": f"{PROCESSED}<p>It was not successful.</p>",
+    "ineligible": f"{PROCESSED}<p>You are ineligible for removal.</p>",
+    "not eligible": f"{PROCESSED}<p>This listing is not eligible.</p>",
+    "retain": f"{PROCESSED}<p>We will retain your data.</p>",
+    "retained": f"{PROCESSED}<p>Your record has been retained.</p>",
+    "keep": f"{PROCESSED}<p>We will continue to store your details.</p>",
+    "duplicate": f"{DONE}<p>It was closed as a duplicate.</p>",
+    "closed": f"{PROCESSED}<p>Your case is closed.</p>",
+    "on hold": f"{DONE}<p>It is on hold.</p>",
+    "cancelled": f"{PROCESSED}<p>It was cancelled.</p>",
+    "not approved": f"{PROCESSED}<p>It was not approved.</p>",
+    "german refusal": f"<p>Ihre Anfrage wurde abgelehnt.</p>{DONE}",
+    "german": f"<p>Wir haben Ihre Daten nicht gel\u00f6scht.</p>{DONE}",
+    "french": f"<p>Nous avons gard\u00e9 vos informations.</p>{DONE}",
+    "spanish": f"<p>No hemos borrado los datos.</p>{DONE}",
+    "polish": f"<p>Twoje dane nie zosta\u0142y usuni\u0119te.</p>{DONE}",
+    "russian": f"<p>\u0412\u0430\u0448 \u0437\u0430\u043f\u0440\u043e\u0441 "
+    f"\u043e\u0442\u043a\u043b\u043e\u043d\u0451\u043d.</p>{DONE}",
+}
+
+
+@pytest.mark.parametrize("name", NO)
+def test_a_page_that_says_no_or_cant_be_read_is_not_taken_for_yes(visit, name):  # noqa: F811
+    assert not judge(visit, NO[name]).done
+
+
+@pytest.mark.parametrize(
+    "style",
+    [
+        "color:transparent",
+        "color: rgba(0, 0, 0, 0)",
+        "color:#0000",
+        "color:#ffffff00",
+        "-webkit-text-fill-color:transparent",
+        "color:#fff;background:#fff",
+        "opacity:0",
+        "opacity:.01",
+        "font-size:0",
+        "font-size:1px",
+        "visibility:hidden",
+        "display:none",
+        "position:absolute;left:-9999px",
+        "position:absolute;top:-99em",
+        "transform:scale(0)",
+        "clip-path:inset(100%)",
+    ],
+)
+def test_words_nobody_can_see_confirm_nothing(visit, style):  # noqa: F811
+    said = "Your removal request has been confirmed."
+    assert not judge(visit, f'<p style="{style}">{said}</p>').done
+    assert not judge(visit, f"<style>.x{{{style}}}</style><p class=x>{said}</p>").done
+    assert judge(visit, f'<p>{said}</p><p style="{style}">Welcome back.</p>').done
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<p>Deutsch Fran\u00e7ais Espa\u00f1ol Italiano</p>",
+        "<p>\u0420\u0443\u0441\u0441\u043a\u0438\u0439</p><p>\u4e2d\u6587</p>",
+        "<p>We will keep your data safe.</p>",
+        "<p>La Poste Data Services</p>",
+        '<h1 style="color:transparent;background:linear-gradient(red,blue);'
+        '-webkit-background-clip:text">Company</h1>',
+    ],
+)
+def test_an_ordinary_page_is_still_read_as_yes(visit, extra):  # noqa: F811
+    result = judge(visit, DONE + extra)
+    assert result.done, result.why
+
+
 # Pages that say it's done -------------------------------------------------------------------------
 
 SAID = {

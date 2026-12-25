@@ -181,6 +181,11 @@ _WANTS_MORE = re.compile(
 )
 _REFUSES = re.compile(
     r"\b(?:declined|rejected|refused|unable|cannot|fail(?:ed|ure)?|errors?|expired|(?<!/)invalid|"
+    r"den(?:ied|ies|ial)|(?:un|not )successful(?:ly)?|ineligible|not eligible|"
+    r"retain(?:s|ed|ing)?|retention|duplicates?|closed|on hold|(?<!be )cancell?ed|withdrawn|"
+    r"disapproved|not (?:approved|accepted|granted|possible|able)|"
+    r"(?:we|will|must|may|shall|still) (?:\w+ ){0,2}(?:keep|hold|store)(?:ing)? "
+    r"(?!your (?:data|information|details) (?:safe|secure))(?:your|the|this|some|any|all|it|them)|"
     r"no longer valid|went wrong|try again|pending|not yet|yet to)\b|"
     r"\b(?:not|never|\w+n't)(?: \w+){0,3} (?:confirm|verif|validat|process|complet|receiv|submit|"
     r"remov|delet|eras|accept|find|found)\w*|"
@@ -191,7 +196,11 @@ _REFUSES = re.compile(
     r"\bsuppression list\b|"
     # The link has run out, or there was a mistake, in French, German, Spanish and Italian.
     r"\bexpir(?:\u00e9e?|ad[oa]|at[oa])\b|\babgelaufen\b|\bung\u00fcltig\w*|\bcaducad[oa]\b|"
-    r"\binvalide\b|\berreur\b|\bfehler\w*|\bscadut[oa]\b"
+    r"\binvalide\b|\berreur\b|\bfehler\w*|\bscadut[oa]\b|"
+    # And "refused", in those, Dutch, Portuguese and Polish.
+    r"\babgelehnt\w*|\babgewiesen\w*|\bverweigert\w*|\b(?:refus|rejet)\u00e9e?s?\b|"
+    r"\brechazad[oa]s?\b|\bdenegad[oa]s?\b|\b(?:rifiutat|respint)[oaie]\b|\bafgewezen\b|"
+    r"\bgeweigerd\b|\b(?:recusad|negad|rejeitad)[oa]s?\b|\bodrzucon\w*"
 )
 # "We have received your request" is said as well by a page that is waiting for something. Alone,
 # it is enough only where nothing else speaks of how far the request has got.
@@ -511,6 +520,38 @@ def _wants_more(everything: str) -> bool:
     return False
 
 
+# Small words of English, and of the other languages a page may turn up in. Those that are a word
+# in English too ("die", "on", "per") are in neither.
+_ENGLISH = _set(
+    "the your you we our us has been have of and for this it is not will are with request requests "
+    "thank thanks was by from be privacy data all rights cookie cookies policy contact terms "
+    "personal information confirmed removal home about help"
+)
+_NOT_ENGLISH = _set(
+    "der das und ist wurde wurden ihre ihr ihrer ihren nicht wir sie f\u00fcr eine einen einer "
+    "haben hat werden wird mit auf bitte von zu ein dass k\u00f6nnen leider anfrage antrag "
+    "le la les est \u00e9t\u00e9 votre vos vous nous une dans sur avec pour pas demande avons "
+    "el los las su sus ha sido una con por que solicitud hemos para del lo "
+    "il \u00e8 stata stato della sua suo richiesta abbiamo non gli di "
+    "het een uw niet wij van voor verzoek werd zijn hebben op "
+    "foi seu n\u00e3o pedido uma os sua da dos "
+    "si\u0119 zosta\u0142 zosta\u0142a nie tw\u00f3j twoje jest wniosek "
+    "har ikke din er og vi av som til har inte och \u00e4r"
+)
+
+
+def _not_english(sentence: str) -> bool:
+    """Whether a sentence is in another language, so Stealth can't tell what it says. A name, or
+    the menu that offers the page in other languages, isn't a sentence in one."""
+    letters = [c for c in sentence if c.isalpha()]
+    others = [c for c in letters if c > "\u024f"]
+    words = re.findall(r"[^\W\d_]+", sentence)
+    if len(others) > len(letters) / 2:  # another alphabet, or one with no spaces between words
+        return len(words) > 2 or len(others) > (5 if others[0] > "\u2e80" else 12)
+    foreign = sum(w in _NOT_ENGLISH for w in words)
+    return len(words) > 2 and foreign > sum(w in _ENGLISH for w in words)
+
+
 _MASKED = "\ue000"  # where words were that a style rule hides
 
 
@@ -528,6 +569,8 @@ def _done(
     plain = words if plain is None else plain
     if _wants_more(words if everything is None else everything):
         return False
+    if any(_not_english(sentence) for sentence in _sentences(words)):
+        return False  # it could say anything, and the English part be about something else
     flat = _flat(words)
     # An email address is only ever verified "for the request" on a page that is about one.
     email_counts = (
@@ -1230,7 +1273,24 @@ def _sometimes(a: dict[str, str]) -> bool:
 
 _NO_SIZE = re.compile(
     r"(?:^|;)(?:(?:opacity|font-size|width|height|max-width|max-height):0(?:\.0*)?(?:[a-z]{2,4}|%)?|"
-    r"(?:left|top|right|bottom|text-indent):-\d{3,}(?:\.\d*)?[a-z]{0,4})(?:!important)?(?:;|$)"
+    r"opacity:0?\.[0-2]\d*|opacity:[0-2]?\d%|font-size:(?:[0-3]?\.\d+|[0-3])(?:px|pt)|"
+    r"(?:left|top|right|bottom|text-indent):-(?:\d{3,}(?:\.\d*)?[a-z]{0,4}|"
+# Words in no colour at all, though not a heading filled with a pattern of colours instead.
+_NO_COLOUR = re.compile(
+    r"(?:^|;)(?:color|-webkit-text-fill-color):(?:transparent|"
+    r"(?:rgb|hsl)a?\([^()]{1,40}[,/]0?(?:\.0*)?%?\)|#[0-9a-f]{3}0(?![0-9a-f])|#[0-9a-f]{6}00)"
+)
+
+
+def _no_colour(style: str) -> bool:
+    if "background-clip:text" in style and "gradient(" in style:
+        return False
+    if _NO_COLOUR.search(style):
+        return True
+    colours = dict(re.findall(r"(?:^|(?<=;))(color|background(?:-color)?):([^;!]{1,40})", style))
+    behind = colours.get("background-color", colours.get("background"))
+    return behind is not None and colours.get("color") == behind
+    r"\d{2}(?:\.\d*)?(?:em|rem|vw|vh|%)))(?:!important)?(?:;|$)"
 )
 
 
@@ -1245,6 +1305,8 @@ def _hides(tag: str, a: dict[str, str]) -> bool:
         or not _HIDING_CLASSES.isdisjoint(a.get("class", "").lower().split())
         or "display:none" in style
         or "visibility:hidden" in style
+        or _CUT_AWAY.search(style) is not None
+        or _no_colour(style)
         or "visibility:collapse" in style
         or _NO_SIZE.search(style) is not None
         or "\\" in style
@@ -1307,6 +1369,7 @@ def _style_hides(style: str) -> bool:
             "display:none" in style,
             "visibility:hidden" in style,
             "visibility:collapse" in style,
+            _no_colour(style),
             _NO_SIZE.search(style),
             _CUT_AWAY.search(style),
         )
