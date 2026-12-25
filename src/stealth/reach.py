@@ -1,13 +1,15 @@
 """Try a published privacy contact once before asking someone to fill in a form."""
 
+import time
 from dataclasses import dataclass, field
 
 from stealth import addresses, autopilot
 from stealth.cases import engine
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, MovedOnError, Status, all_cases, transition
 from stealth.core import clock
 from stealth.core.errors import StealthError
-from stealth.core.watch import Watch
+from stealth.core.watch import Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import one_step
 from stealth.profiles.store import Profile
@@ -49,6 +51,8 @@ def _try_email(
         verdict, fetched_at = addresses.privacy_contact(
             case, brokers, lookups, addresses.bounced_before(profile, case)
         )
+    except Stopped:
+        raise
     except StealthError as exc:
         reason = exc.message
     else:
@@ -96,13 +100,25 @@ def run(
 ) -> Report:
     report = Report()
     watch = watch or Watch()
+    end = time.monotonic() + addresses.STEP_WITHIN
     for listed in due(profile):
-        if not watch.step():
-            break
+        if time.monotonic() > end or not watch.step():
+            break  # any others are looked for at the next check
         case = next((c for c in due(profile) if c.id == listed.id), None)
         if case is None:
             continue  # the person has dealt with it since the list was made
-        switched = _try_email(profile, case, brokers, lookups)
+        try:
+            switched = _try_email(profile, case, brokers, lookups)
+        except Exception as exc:  # it still counts as the one try: see `addresses.run`
+            keep_to(exc, "an address for a web form couldn't be looked for")
+            events.append(
+                profile.conn,
+                EVENT,
+                case_id=case.id,
+                actor=autopilot.ACTOR,
+                reason=addresses.FAILED,
+            )
+            switched = False
         if switched:
             report.switched.append(case.broker_name)
         elif switched is not None:

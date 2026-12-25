@@ -464,7 +464,7 @@ def send(
 @guarded
 def inbox(profile_id: ProfileOption = None) -> None:
     """Check your mailbox for replies. Your mailbox is only ever read, never changed."""
-    from stealth.inbox.processor import process_inbox
+    from stealth.inbox.processor import MORE_MAIL, process_inbox
 
     with _profile(profile_id) as profile:
         _, mailbox = open_mail(profile)
@@ -486,6 +486,8 @@ def inbox(profile_id: ProfileOption = None) -> None:
             f"  An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
             "to your letter. Nothing has changed."
         )
+    if report.left:
+        typer.secho(MORE_MAIL, fg=typer.colors.YELLOW)
 
 
 @app.command()
@@ -639,6 +641,8 @@ def cycle_command(live: LiveOption = False, profile_id: ProfileOption = None) ->
         typer.echo(f"{waiting} held back by your daily limit, for later runs.")
     if report.needs_you:
         typer.secho(f"Needs you: {', '.join(report.needs_you)}", fg=typer.colors.YELLOW)
+    for line in report.warnings():
+        typer.secho(line, fg=typer.colors.YELLOW)
     _print_complaints_waiting(to_approve)
 
 

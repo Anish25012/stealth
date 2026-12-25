@@ -31,6 +31,7 @@ from starlette.responses import Response
 
 from stealth import __version__, addresses, alerts, autopilot, backup, cycle, unsure
 from stealth.cases import deliveries, engine, waiting
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
@@ -580,7 +581,17 @@ def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage 
             grievance=grievance,
             details=engine.details_for(profile, case),
         )
-    except StealthError:
+    except Exception as exc:  # the page is still wanted without it
+        keep_to(exc, "a complaint couldn't be written")
+        return None
+
+
+def _answer_draft(profile: Profile, case: Case, asked: str) -> EmailMessage | None:
+    """Stealth's answer to what they asked, to read before sending it."""
+    try:
+        return responses.response_message(profile, case, asked)
+    except Exception as exc:
+        keep_to(exc, "an answer couldn't be written")
         return None
 
 
@@ -682,7 +693,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             going = deliveries.find(profile.conn, case.id)
             stopped_partway = unsure.for_case(profile, case)
             asked = views.can_respond(profile, case)
-            draft = responses.response_message(profile, case, asked) if asked else None
+            draft = _answer_draft(profile, case, asked) if asked else None
             today = views.today_for(profile)
             settings = profile.settings()
             origin = request.query_params.get("from")
@@ -1467,7 +1478,7 @@ def _start_date(value: str | None) -> str | None:
 
 
 def _cycle_summary(report: cycle.CycleReport) -> list[str]:
-    lines = report.form_lines.copy()
+    lines = report.form_lines + report.warnings()
     for company, meaning in report.inbox.resolved:
         lines.append(f"{company} replied: {meaning[0].lower()}{meaning[1:]}. Stealth recorded it.")
     if report.inbox.verified:

@@ -21,6 +21,7 @@ from pathlib import Path
 
 from stealth import autopilot
 from stealth.cases import deadlines, deliveries, waiting
+from stealth.cases.fence import keep_to
 from stealth.cases.state import (
     TRANSITIONS,
     Case,
@@ -33,7 +34,13 @@ from stealth.cases.state import (
     transition,
 )
 from stealth.core import clock
-from stealth.core.errors import MailSendError, MayHaveGoneError, ProfileError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    MayHaveGoneError,
+    ProfileError,
+)
 from stealth.core.jurisdictions import Jurisdiction, for_country
 from stealth.core.paths import ensure_private_dir
 from stealth.core.watch import SEND_SECONDS, Watch
@@ -607,20 +614,20 @@ def send_requests(
         if sent_today(profile, jurisdiction) + len(report.failed) >= settings.daily_send_limit:
             report.held_back += len(todays) - number
             break
-        assert case.contact
-        message = request_message(
-            person,
-            account,
-            jurisdiction,
-            contact=case.contact,
-            tier=case.tier,
-            ref=case.ref,
-            today=today,
-            details=_details(profile, case.broker_id, brokers.get(case.broker_id), case.tier),
-            listing=case.custom_url,
-        )
-        watch.sent()
         try:
+            assert case.contact
+            message = request_message(
+                person,
+                account,
+                jurisdiction,
+                contact=case.contact,
+                tier=case.tier,
+                ref=case.ref,
+                today=today,
+                details=_details(profile, case.broker_id, brokers.get(case.broker_id), case.tier),
+                listing=case.custom_url,
+            )
+            watch.sent()
             case = send_once(
                 profile,
                 case,
@@ -634,12 +641,18 @@ def send_requests(
                 ),
                 may_go=may_go,
             )
-        except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
+        except (MovedOnError, deliveries.AlreadyGoingError, deliveries.CalledOffError):
             continue  # somebody else got to it first, or Autopilot is off since the last look
         except MailSendError as exc:
             # One bad address must not stop the rest. Sign-in or network failures still propagate,
             # because they would fail every message after this one too.
             events.append(profile.conn, "send_failed", case_id=case.id, reason=exc.message)
+            report.failed.append(case.broker_name)
+            continue
+        except (MailAuthError, MailConnectionError):
+            raise
+        except Exception as exc:
+            keep_to(exc, "a letter couldn't be written")
             report.failed.append(case.broker_name)
             continue
         report.sent.append(case.broker_name)

@@ -18,6 +18,7 @@ from email.message import EmailMessage
 from functools import partial
 
 from stealth.cases import deliveries, engine
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import MailSendError, MayHaveGoneError, ProfileError, StealthError
@@ -25,7 +26,15 @@ from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
 from stealth.db.connection import one_step, patient
 from stealth.inbox.responses import latest_reading
-from stealth.mail.base import DIDNT_GO, Transport, compose, get_ready, hand_over, let_go
+from stealth.mail.base import (
+    DIDNT_GO,
+    Transport,
+    compose,
+    get_ready,
+    hand_over,
+    let_go,
+    thread_under,
+)
 from stealth.profiles.store import Profile
 from stealth.templates.render import Letter, format_date, identity_context, render
 
@@ -416,9 +425,7 @@ def message_for(profile: Profile, case: Case, addresses: list[str]) -> EmailMess
     )
     message = compose(letter, account.address, case.contact)
     reading = latest_reading(profile, case)
-    if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
-        message["In-Reply-To"] = reading.rfc_message_id
-        message["References"] = reading.rfc_message_id
+    thread_under(message, reading.rfc_message_id if reading else None)
     return message
 
 
@@ -519,6 +526,10 @@ def send_queued(
             )
         except StealthError as exc:
             refused += not isinstance(exc, MayHaveGoneError)
+            failed.append(item.case.broker_name)
+            continue
+        except Exception as exc:
+            keep_to(exc, "a note about another address couldn't be written")
             failed.append(item.case.broker_name)
             continue
         finally:

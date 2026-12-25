@@ -484,4 +484,4 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
     line = line[0].upper() + line[1:]
     if needs_you:
         line += f". {needs_you} things need you" if needs_you > 1 else ". 1 thing needs you"
-    return line + "."
+    return " ".join([line + ".", *report.warnings()])
