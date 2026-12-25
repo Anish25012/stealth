@@ -4,6 +4,7 @@ stranger can't know: our letter's Message-ID, or its reference. Made-up companie
 import email
 import email.policy
 import re
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -12,7 +13,7 @@ from stealth import rebuild
 from stealth.cases import engine
 from stealth.cases.state import Status, find_case
 from stealth.devmail.servers import LocalImap, LocalSmtp, bounce_of, reply_to
-from stealth.inbox.processor import process_inbox
+from stealth.inbox.processor import Matcher, process_inbox
 from stealth.mail.base import IncomingMail
 from stealth_app import tasks, views
 from tests.helpers import checked_by_gmail, read_with_gmail
@@ -217,6 +218,31 @@ def test_a_bounce_about_an_address_never_written_to_is_dropped(world):
     forge(world, "someone@else.example")
     report = process_inbox(world.profile, world.mailbox, world.brokers)
     assert report.bounces == report.doubtful == []
+
+
+def test_an_address_inside_another_is_not_that_companys(world):
+    for number, address in enumerate((f"not-{COMPANY}", f"{COMPANY}.evil.example")):
+        forge(world, address, number)
+    report = process_inbox(world.profile, world.mailbox, world.brokers)
+    assert report.bounces == report.doubtful == []
+
+
+def test_a_long_bounce_is_read_quickly_with_many_companies(world):
+    matcher = Matcher(world.profile, world.brokers)
+    matcher.cases = matcher.cases * 300
+    message = email.message_from_string("From: mailer-daemon@evil.example\n\n")
+    for piece in (
+        "<",
+        "<a",
+        "STL-",
+        "&lt;",
+        "550 5.",
+        "privacy@acme.exampl ",
+        "Final-Recipient:\n",
+    ):
+        began = time.process_time()
+        assert matcher.match_bounce(message, piece * (400_000 // len(piece))) == (None, False)
+        assert time.process_time() - began < 1.5, piece
 
 
 # A forged one: the sender knows two public things, the person's address and a company's -------

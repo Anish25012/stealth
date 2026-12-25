@@ -201,10 +201,12 @@ class Matcher:
         if ref and ref.group() in self.by_ref:
             return self.by_ref[ref.group()], True
         recipient = FINAL_RECIPIENT.search(text)
-        named = (recipient.group(1) if recipient else text).lower()
+        named = (recipient.group(1) if recipient else text[:100_000]).lower()
         for case in self.cases:
-            contact = re.escape((case.contact or "").lower())
-            if contact and re.search(rf"(?<![\w.+-]){contact}(?![\w-]|\.\w)", named):
+            contact = (case.contact or "").lower()
+            if not contact or contact not in named:  # quick, however long the email
+                continue
+            if re.search(rf"(?<![\w.+-]){re.escape(contact)}(?![\w-]|\.\w)", named):
                 return case, False
         return None, False
 
