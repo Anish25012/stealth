@@ -216,16 +216,21 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
     deadline unchanged, or stays with the person if another reply waits (`cases/waiting.replies`).
 - Reading an email never stops or freezes the check (`inbox/parsing.py` has the limits). Every
   email is remembered once read (`unreadable_mail`: a fingerprint of the whole email, never the
-  Message-ID its sender chose, and the mailbox's own name for it) and not downloaded again. One
-  that can't be read and says it's from a company is shown to the person, whatever its case is
+  Message-ID its sender chose, and the mailbox's own name for it) and not downloaded again. The
+  exception is one about no company: it is read again, after the new mail, whenever what it could
+  be matched against changes (`Matcher.known_by`: the companies' references, domains and contact
+  addresses). One that can't be read and says it's from a company is shown to the person, whatever its case is
   doing: one that comes after the company was settled is under Optional, until they open it
   (`cases/waiting.later_replies`). An acknowledgement then is only filed.
 - An email dated before the present round's letter never settles or answers anything
   (`sender.Origin.earlier`): it may answer the round before.
 - A mailbox is listed whole and read oldest first, one email at a time, at most 2,000 emails or ten
-  minutes a check (`processor._to_read`). While any are left, or a mailbox couldn't be read, no
+  minutes a check (`processor._to_read`). While any are left, or a mailbox, its spam folder or
+  one email in it couldn't be read, no
   company can be said not to have answered: no chase, repeat, complaint, new address or "ready for
   the ICO" (`cycle._unheard`), and the summary says the rest is for next time.
+- What an email or a website says is turned into words only by `core/charsets.decoded`: the
+  sender's word for which letters it uses can break a page or freeze it.
 - One company's trouble never costs the others (`cases/fence.py`), nor one step's the next
   (`cycle._step`, and `_run` says what does rest on what). An email's own ID goes in our headers
   only through `mail.base.thread_under`. A website has 10 seconds a request, 30 a page and a
