@@ -12,10 +12,10 @@ from email.utils import format_datetime
 import pytest
 
 from stealth.cases import engine
-from stealth.cases.state import Status
+from stealth.cases.state import Status, transition
 from stealth.core import clock
 from stealth.devmail.servers import _Mail, bounce_of, reply_to
-from stealth.inbox import classifier, parsing, reread, responses, sender
+from stealth.inbox import classifier, parsing, processor, reread, responses, sender
 from stealth_app import tasks
 from tests.helpers import checked_by_gmail
 from tests.test_email_notes import pages, text_of  # noqa: F401
@@ -122,6 +122,14 @@ def test_an_answer_to_the_last_letter_never_settles_this_one(world, pages, text,
         assert not (reading.origin.counts or reading.origin.trusted)
         reread.reread(world.profile, live=True)
         assert world.case().status is Status.REPLIED
+
+
+def test_a_web_form_this_time_is_not_dated_by_last_times_letter(world):  # noqa: F811
+    answers(world, DELETED)
+    read(world)
+    go_to(START + timedelta(days=91))
+    case = transition(world.profile.conn, world.case(), Status.AWAITING_FORM)
+    assert processor._letter_went(world.profile, case) == clock.now().isoformat()
 
 
 def test_an_answer_to_this_letter_still_settles_it(world):  # noqa: F811

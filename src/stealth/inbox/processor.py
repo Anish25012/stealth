@@ -830,20 +830,17 @@ CLOCKS_DIFFER = timedelta(minutes=5)
 def _letter_went(profile: Profile, case: Case) -> str:
     """When the current request began, going by the letter's own date. One that Stealth was
     stopped in the middle of sending is only known to have gone once somebody answers it."""
-    began = _request_began(profile, case)[1]
+    number, began = _request_began(profile, case)
     row = profile.conn.execute(
-        "SELECT path, occurred_at FROM message WHERE case_id = ? AND kind = 'request' "
-        "ORDER BY id DESC LIMIT 1",
+        "SELECT path FROM message WHERE case_id = ? AND kind = 'request' ORDER BY id DESC LIMIT 1",
         (case.id,),
     ).fetchone()
-    if not began or row is None:
-        return began
-    known = datetime.fromisoformat(began)
-    if datetime.fromisoformat(row["occurred_at"]) < known - CLOCKS_DIFFER:
-        return began  # that was last time's letter: this time it's their web form
+    event = next((e for e in events.for_case(profile.conn, case.id) if e["id"] == number), None)
+    if row is None or event is None or event["payload"].get("after") != Status.SENT.value:
+        return began  # this time it's their web form, and any letter was last time's
     try:
         letter = parsing.parse((profile.folder / row["path"]).read_bytes())
-        return min(known, _dated(letter)).isoformat()
+        return min(datetime.fromisoformat(began), _dated(letter)).isoformat()
     except Exception:  # its file is gone, or it has no date
         return began
 
