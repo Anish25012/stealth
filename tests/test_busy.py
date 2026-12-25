@@ -1015,7 +1015,11 @@ def test_closing_the_delete_sheet_calls_the_delete_off(live, way):
         if way == "Escape":
             live.keyboard.press("Escape")
         elif way == "outside":
-            live.wait_for_function("() => !document.querySelector('dialog').getAnimations()[0]")
+            # A sheet ignores clicks outside it for its first moment (half a double-click).
+            live.wait_for_function(
+                "() => { const sheet = document.querySelector('dialog[open]');"
+                " return performance.now() - Number(sheet.dataset.opened) >= 500; }"
+            )
             live.mouse.click(5, 5)
         elif way == "the sheet's Cancel":
             sheet.locator("button[formmethod=dialog]").click()
@@ -1060,7 +1064,8 @@ def test_leaving_the_page_calls_the_wait_off_and_says_so(live):
 
 
 def test_nothing_final_happens_while_the_person_is_elsewhere(live):
-    """The window is behind another: it waits until they are back and have had time to see it."""
+    """The window is minimised: it waits until they are back and have had time to see it. (One
+    that is only covered by another window counts as seen: the browser can't tell.)"""
     hidden = "Object.defineProperty(document, 'hidden', {value: %s, configurable: true});"
     hidden += "document.dispatchEvent(new Event('visibilitychange'))"
     with live.lock.take(READING):
@@ -1225,3 +1230,111 @@ def test_breach_settings_wait_and_then_save_themselves(live):
     live.wait_for_function("() => !document.querySelector('.waiting-turn')")
     one_look(live)
     assert live.world.settings().breach_every_days == 91 and len(live.posts) == 1
+
+
+def approve_and_ask_to_skip(live):
+    """The letters wait for a check, and the person opens "Skip ticked companies" meanwhile."""
+    live.goto(live.base + "/approve")
+    live.locator("button[value=approve]").click()
+    live.locator(".waiting-turn").wait_for()
+    live.locator("[data-open=skip-sheet]").click()
+    return live.locator("dialog[open]")
+
+
+def test_nothing_goes_while_another_question_is_open(live):
+    """The letters' turn comes while the person is being asked something else."""
+    with live.lock.take(SENDING):
+        sheet = approve_and_ask_to_skip(live)
+        note = sheet.locator(".waiting-turn")  # covered on the page, so the question shows it
+        note.get_by_role("button", name="Cancel").wait_for()
+        assert live.locator(".waiting-turn").count() == 1
+    live.wait_for_function(
+        "() => /after you close this/.test(document.querySelector('.waiting-turn').textContent)"
+    )
+    live.wait_for_timeout(4000)
+    assert live.posts == []
+    live.keyboard.press("Escape")
+    live.wait_for_function(
+        "() => /in a moment/.test(document.querySelector('main .waiting-turn')?.textContent)"
+    )
+    live.wait_for_timeout(1000)  # it can be read, and called off, before it goes
+    assert live.posts == []
+    with live.expect_navigation():
+        pass
+    assert len(live.posts) == 1
+
+
+def test_a_waiting_form_can_be_called_off_from_the_question_that_covers_it(live):
+    with live.lock.take(SENDING):
+        sheet = approve_and_ask_to_skip(live)
+        sheet.locator(".waiting-turn button").click()
+        says(live, CALLED_OFF)
+    live.keyboard.press("Escape")
+    one_look(live)
+    one_look(live)
+    assert live.posts == [] and set(live.world.statuses().values()) == {Status.DRAFT}
+
+
+def test_after_coming_back_the_note_says_that_it_is_about_to_go(live):
+    hidden = "Object.defineProperty(document, 'hidden', {value: %s, configurable: true});"
+    hidden += "document.dispatchEvent(new Event('visibilitychange'))"
+    with live.lock.take(SENDING):
+        live.goto(live.base + "/approve")
+        live.locator("button[value=approve]").click()
+        live.locator(".waiting-turn").wait_for()
+        live.evaluate(hidden % "true")
+    one_look(live)
+    live.evaluate(hidden % "false")
+    note = live.locator(".waiting-turn")
+    live.wait_for_function(
+        "() => /in a moment/.test(document.querySelector('.waiting-turn').textContent)"
+    )
+    assert "something else" not in note.inner_text()
+    note.get_by_role("button", name="Cancel").click()
+    one_look(live)
+    one_look(live)
+    assert live.posts == []
+
+
+def test_no_answer_from_stealth_means_not_yet(live):
+    """The page can't tell whether anything is running: a deletion isn't let through."""
+    with live.lock.take(READING):
+        open_delete(live).get_by_role("button", name="Delete for good").click()
+        live.locator(".waiting-turn").wait_for()
+        live.route("**/status**", lambda route: route.abort())
+        live.wait_for_function(
+            "() => /isn't answering/.test(document.querySelector('.waiting-turn').textContent)"
+        )
+    one_look(live)
+    one_look(live)
+    assert live.posts == [] and live.world.id in live.world.store.list_ids()
+
+
+@pytest.mark.parametrize("gone", ["the form", "the sheet"])
+def test_an_answer_that_comes_after_the_form_has_gone_sends_nothing(live, gone):
+    """The page changes, or the sheet closes unseen, between the look and the going."""
+    with live.lock.take(READING):
+        open_delete(live).get_by_role("button", name="Delete for good").click()
+        live.locator(".waiting-turn").wait_for()
+        # Exactly as the answer "nothing is running" arrives, before the page acts on it.
+        live.evaluate(
+            """(what) => {
+              const real = window.fetch;
+              window.fetch = async (...args) => {
+                const got = await real(...args);
+                const sheet = document.querySelector("dialog[open]");
+                const read = got.json.bind(got);
+                got.json = async () => {
+                  const now = await read();
+                  if (!now.busy && what === "the form") sheet?.querySelector("form").remove();
+                  if (!now.busy && what === "the sheet") sheet?.removeAttribute("open");
+                  return now;
+                };
+                return got;
+              };
+            }""",
+            gone,
+        )
+    one_look(live)
+    one_look(live)
+    assert live.posts == [] and live.world.id in live.world.store.list_ids()
