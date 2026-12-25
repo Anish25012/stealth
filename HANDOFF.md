@@ -158,8 +158,10 @@ checks failed. Proofs: `stealth-051-rev2-attacker\tests\test_attack2_*.py` (copi
   0.5.1 ships with all three link switches off and these fixes in.
 
 **"Stealth is busy" merged (ccfec36).** `busy-051` is in `release-0.5.1`; ruff, format and
-mypy pass on the merge. The whole suite has NOT yet been run to the end on the merged code
-(a run was started and stopped at 48% with no failures so far). A fresh reviewer is
+mypy pass on the merge. The whole suite ran to the end on ccfec36 with one failure:
+`tests/test_reply_types.py::test_a_very_long_reply_is_read_quickly` (2.36 s against a 2 s
+wall-clock limit on a loaded machine; the slow pattern behind it is being fixed in round
+two of the link fixes). A fresh reviewer is
 working in `stealth-051-rev-busy`. `speed-052` has `release-0.5.1` merged in (a9a5668);
 the growth test then failed (the link fixes added a per-company query to the sidebar
 count) and the speed worker is fixing that.
