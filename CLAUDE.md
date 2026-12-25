@@ -104,9 +104,13 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   nothing (Article 11), never a complaint. Phone numbers in letters are always international
   (`render.international`). A bounce counts by itself only if it carries our letter's Message-ID
   or reference (`processor.Matcher.match_bounce`). Any other about the company's present address
-  is one question under Needs you ("Yes, it bounced" / "No, ignore it"), however many come; until
-  it's answered, or a reply answers our letter, there is no chase, complaint or "ready for the
-  ICO" (`cases/waiting.unsure_bounce`). "No" stands until another letter goes. An answer to our letter after a bounce means it arrived:
+  is one question under Needs you ("Yes, it bounced" / "No, ignore it", or `stealth bounce`),
+  however many come; until it's answered, or a reply answers our letter, nothing goes to them and
+  there is no "ready for the ICO" (`cases/waiting.unsure_bounce`). "No" stands until another
+  letter goes. Even one that carries our letter's ID changes nothing, and is filed with the reason
+  (`processor._changes_nothing`), if they have answered since that letter went, if it names only
+  other addresses than ours as failed (privacy@ can stand for several people), or if it's about an
+  earlier letter. An answer to our letter after a bounce means it arrived:
   the case goes on from there with its old deadline, and a letter lined up for a new address is
   called off (`processor._arrived_after_all`; not for an out-of-office one, or one that failed its
   sender checks). Bounces (`addresses.py`): Autopilot reads the company's own site
@@ -205,7 +209,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Reading an email never stops or freezes the check (`inbox/parsing.py` has the limits). Every
   email is remembered once read (`unreadable_mail`: a fingerprint of the whole email, never the
   Message-ID its sender chose, and the mailbox's own name for it) and not downloaded again. One
-  that can't be read and says it's from a company is shown to the person.
+  that can't be read and says it's from a company is shown to the person, whatever its case is
+  doing: one that comes after the company was settled is under Optional, until they open it
+  (`cases/waiting.later_replies`). An acknowledgement then is only filed.
+- An email dated before the present round's letter never settles or answers anything
+  (`sender.Origin.earlier`): it may answer the round before.
 - A mailbox is listed whole and read oldest first, one email at a time, at most 2,000 emails or ten
   minutes a check (`processor._to_read`). While any are left, or a mailbox couldn't be read, no
   company can be said not to have answered: no chase, repeat, complaint, new address or "ready for

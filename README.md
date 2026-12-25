@@ -161,8 +161,8 @@ and does more of the work for you.
   it's addressed to, through your email provider.
 - **Some contacts will be out of date.** When a letter bounces, Autopilot looks once for a new
   address on the company's own website and writes again if it's surely theirs. If Stealth can't tell
-  whether an email about a bounce is real, it asks you, and does nothing more until you answer. If
-  the company answers your letter after all, Stealth carries on from its answer.
+  whether an email about a bounce is real, it asks you, and writes nothing to that company until you
+  answer. If the company answers your letter after all, Stealth carries on from its answer.
 - **The scan is assisted, not automatic.** People-search sites forbid programs from searching
   them, so you do the searching and Stealth keeps the evidence. Only you can say a listing is
   you, because many people share a name.
@@ -245,6 +245,7 @@ through the rest.
 | `stealth status` | Shows every case. Add `--csv` to export |
 | `stealth inbox` | Checks for replies |
 | `stealth confirm <company> removed` | Records what a reply meant |
+| `stealth bounce <company> --yes` | Says whether an email is right that your letter didn't arrive. `--no` ignores it |
 | `stealth forms` | Lists companies that need a web form |
 | `stealth forms --done <company>` | Starts the clock once you've sent a form |
 | `stealth complain <company>` | Sends a formal complaint now, after a refusal or a missed deadline. `stealth cycle` lists the ones waiting |
@@ -259,8 +260,9 @@ Stealth reads each reply with fixed, testable rules (no AI service, nothing leav
 It records the outcome itself only when the reply is clear **and** provably answers its letter:
 threaded to it, or quoting the case reference. A reply matched only by its sender's domain is never
 acted on, because anyone can fake a From address. Everything else is marked `replied`, and
-`stealth confirm` records whether that reply was `removed`, `no_data`, `refused`, `id_requested` or `extended`. When
-you send the ID a company reasonably asked for, use `info_supplied`: UK law restarts the time limit
+`stealth confirm` records whether that reply was `removed`, `no_data`, `refused`, `id_requested` or
+`extended`, or `link_confirmed` once you've used a link they sent to confirm your request. When you
+send the ID a company reasonably asked for, use `info_supplied`: UK law restarts the time limit
 from that point, and Stealth moves the date to match.
 
 ### Testing safely
