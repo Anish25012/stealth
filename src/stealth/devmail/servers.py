@@ -139,11 +139,12 @@ class _ImapSession(socketserver.StreamRequestHandler):
                 self._line(f"{tag} OK logged in" if good else f"{tag} NO [AUTH] LOGIN failed")
             elif verb in ("SELECT", "EXAMINE"):
                 self._line(f"* {len(state.mail)} EXISTS")
+                self._line("* OK [UIDVALIDITY 1] the numbers last")
                 self._line(f"{tag} OK [READ-ONLY] selected")
-            elif verb == "SEARCH":
+            elif verb == "UID" and args.upper().startswith("SEARCH "):
                 self._search(tag, args)
-            elif verb == "FETCH":
-                self._fetch(tag, args)
+            elif verb == "UID" and args.upper().startswith("FETCH "):
+                self._fetch(tag, args.partition(" ")[2])
             elif verb == "LOGOUT":
                 self._line("* BYE")
                 self._line(f"{tag} OK bye")
@@ -161,7 +162,8 @@ class _ImapSession(socketserver.StreamRequestHandler):
     def _fetch(self, tag: str, args: str) -> None:
         number = int(args.split()[0])
         raw = self.server.state.mail[number - 1].raw
-        self.wfile.write(f"* {number} FETCH (BODY[] {{{len(raw)}}}\r\n".encode())
+        top = f"* {number} FETCH (UID {number} BODY[] {{{len(raw)}}}\r\n"
+        self.wfile.write(top.encode())
         self.wfile.write(raw)
         self._line(")")
         self._line(f"{tag} OK done")

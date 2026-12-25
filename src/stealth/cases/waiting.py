@@ -138,6 +138,17 @@ def before_reply(conn: Connection, case: Case) -> Status:
     return case.status
 
 
+def bounced(conn: Connection, case: Case) -> bool:
+    """The latest letter to this company didn't arrive, as far as anybody knows: nothing has
+    gone since, whatever is lined up."""
+    for event in reversed(events.for_case(conn, case.id)):
+        if event["type"] == "status_changed":
+            after = event["payload"].get("after")
+            if after not in (Status.DRAFT.value, Status.QUEUED.value, Status.SKIPPED.value):
+                return bool(after == Status.BOUNCED.value)
+    return False
+
+
 def silent(conn: Connection, case: Case) -> bool:
     """The case is the person's because the deadline passed with nothing to read."""
     if case.status is not Status.NEEDS_YOU or replies(conn, case):

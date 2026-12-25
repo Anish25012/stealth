@@ -85,7 +85,7 @@ def test_an_odd_email_from_a_stranger_is_counted_once_and_never_tried_again(
     assert world.case().status is Status.REMOVED  # the real reply after it was read
     assert report.unreadable == 1 and report.unfinished == 0
     assert "1 email couldn't be read" in summary_line(cycle.CycleReport(inbox=report), 0)
-    assert remembered(world) == 1
+    assert remembered(world) == 2  # both, so that neither is downloaded again
 
     monkeypatch.setattr(parsing, "parse", None)  # neither of them is opened a second time
     again = read(world)
@@ -145,15 +145,27 @@ def test_many_parts_share_one_limit_on_their_words(world):  # noqa: F811
     assert sum(len(text) for _kind, text in words) == parsing.MAX_HTML + 1
 
 
-def test_a_slow_email_from_a_stranger_is_read_only_once(world, monkeypatch):  # noqa: F811
-    raw = STRANGER + REST + b"\r\nhello"
+BOUNCED = b"Content-Type: multipart/report; report-type=delivery-status; boundary=B\r\n\r\n--B\r\n"
+BOUNCED += b"Content-Type: message/delivery-status\r\n\r\nStatus: 5.1.1\r\n--B--\r\n"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        STRANGER + REST + b"\r\nhello",
+        STRANGER + REST + BOUNCED,
+        COMPANY + REST + BOUNCED,
+        b"From: " + ME.encode() + b"\r\n" + REST + b"\r\nhello",
+    ],
+    ids=["stranger", "bounce", "their bounce", "from me"],
+)
+def test_an_email_that_comes_to_nothing_is_read_only_once(world, monkeypatch, raw):  # noqa: F811
+    """Some take seconds to read, and anybody can send thousands of them."""
     handle(world.profile, matcher(world), raw, InboxReport())
-    assert remembered(world) == 0  # an ordinary one
-    monkeypatch.setattr(processor, "SLOW_SECONDS", -1)
+    monkeypatch.setattr(parsing, "parse", None)
     report = InboxReport()
     handle(world.profile, matcher(world), raw, report)
-    handle(world.profile, matcher(world), raw, report)
-    assert remembered(world) == 1 and report.unmatched == 1 and report.unreadable == 0
+    assert remembered(world) == 1 and report == InboxReport()
 
 
 # The limits, each by itself -----------------------------------------------------------------------
@@ -344,9 +356,12 @@ def test_one_persons_trouble_never_stops_anothers_check(store, servers, monkeypa
 def test_a_rebuild_goes_on_past_odd_emails(profile, name):
     october = datetime(2026, 10, 1, 10, tzinfo=UTC)
     clock.set_time(datetime(2026, 12, 6, tzinfo=UTC))
-    odd = IncomingMail(STRANGER + b"Date: Fri, 02 Oct 2026 10:00:00 +0000\r\n" + ODD[name])
+    odd = IncomingMail(
+        STRANGER + b"Date: Fri, 02 Oct 2026 10:00:00 +0000\r\n" + ODD[name], sent=True
+    )
     never = IncomingMail(
-        COMPANY + b"Date: Fri, 31 Dec 9999 23:59:59 -2300\r\nSubject: Hi\r\n\r\nWe deleted it."
+        COMPANY + b"Date: Fri, 31 Dec 9999 23:59:59 -2300\r\nSubject: Hi\r\n\r\nWe deleted it.",
+        sent=True,
     )
     gmail = FakeGmail(
         [odd, never, letter("privacy@acme.example", "STL-0000AAAA", october)],

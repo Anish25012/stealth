@@ -195,6 +195,22 @@ def test_an_earlier_bounce_is_never_a_missed_deadline(profile: Profile) -> None:
     assert (record.requests, record.missed) == (1, 0)
 
 
+def test_a_letter_that_arrived_after_all_is_one_request(profile: Profile) -> None:
+    """It was said to have bounced, and then the company answered it."""
+    clock.set_time(at(8, 1))
+    new_case(profile, "alpha", "Alpha")
+    send(profile, "alpha")
+    clock.set_time(at(8, 2))
+    move(profile, "alpha", Status.BOUNCED)
+    move(profile, "alpha", Status.DRAFT)  # one lined up for another address, then called off
+    move(profile, "alpha", Status.BOUNCED)
+    clock.set_time(at(8, 6))
+    move(profile, "alpha", Status.SENT)
+    case = move(profile, "alpha", Status.REMOVED)
+    record = ins.record(profile, case)
+    assert (record.requests, record.on_time, record.average_days) == (1, 1, 5)
+
+
 def test_a_note_with_an_impossible_date_is_left_alone() -> None:
     assert views.plain_reason("asked again on 2026-02-30") == "Asked again on 2026-02-30."
     assert "1 January 2027" in views.plain_reason("reply due 2027-01-01")
