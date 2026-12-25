@@ -78,6 +78,14 @@ class CycleReport:
     stopped: str | None = None  # why it ended before doing everything, in words to show
     unfinished_steps: list[str] = field(default_factory=list)  # something unforeseen happened
     not_opened: list[str] = field(default_factory=list)  # the addresses of `extra_mailboxes_failed`
+    asked_again: list[str] = field(default_factory=list)  # written to from another address
+
+    @property
+    def to_read(self) -> list[str]:
+        """The companies whose replies are the person's to read: not the ones that Autopilot
+        dealt with in the same check, which the report has a line for already."""
+        dealt_with = {*self.followups, *self.asked_again, *self.addresses.passed_on}
+        return [name for name in self.inbox.replies if name not in dealt_with]
 
     def warnings(self) -> list[str]:
         """What the person should know about the check itself, in sentences to show."""
@@ -434,6 +442,7 @@ def _extra_mail(
         profile, lambda a: mail_for(profile, a)[0], watch.pause, watch
     )
     report.email_followups.extend(sent)
+    report.asked_again.extend(sent)
     report.email_followups_failed.extend(failed)
     report.email_followups_waiting += waiting
 

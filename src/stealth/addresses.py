@@ -66,6 +66,7 @@ class Lookups:
 class Report:
     readdressed: list[str] = field(default_factory=list)  # bounced, written to at a new address
     redirected: list[str] = field(default_factory=list)  # a reply named them: written to
+    passed_on: list[str] = field(default_factory=list)  # ...and whose reply it was that did
     held: list[str] = field(default_factory=list)  # left for the person, with the reason logged
 
 
@@ -440,6 +441,7 @@ def run(
             new_case = None
         if new_case is not None:
             report.redirected.append(new_case.broker_name)
+            report.passed_on.append(case.broker_name)
         else:
             report.held.append(case.broker_name)
     return report

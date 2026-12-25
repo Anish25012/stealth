@@ -88,3 +88,22 @@ def test_a_refusal_is_said_to_be_one(world, pages):  # noqa: F811
     assert to_do(world)["acme Ltd"].text == "acme Ltd has refused. Decide whether to complain."
     page = text_of(pages.get("/cases/acme"))
     assert "Deadline passed" not in page and "Take it further" in page
+
+
+# A reply that Autopilot answered --------------------------------------------------------------
+
+
+def test_a_reply_autopilot_answered_isnt_said_to_be_waiting(world):  # noqa: F811
+    report = check(world, MORE_DETAILS)
+    assert report.followups == ["acme Ltd"] == report.inbox.replies
+    assert "acme Ltd" not in to_do(world)
+    now, tray = in_one_line(report)
+    assert "Replies from" not in now and "to read" not in tray
+    assert "Autopilot answered or chased: acme Ltd." in now
+    assert "1 follow-up sent by Autopilot" in tray
+
+
+def test_a_reply_nobody_answered_is_said_to_be_waiting(world):  # noqa: F811
+    now, tray = in_one_line(check(world, CALL))
+    assert "Replies from: acme Ltd. They're under Needs you." in now
+    assert "1 new reply to read" in tray

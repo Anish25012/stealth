@@ -1565,8 +1565,8 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
             f"{_names(report.inbox.acknowledged)} confirmed they got your letter. "
             "Their time limit keeps running."
         )
-    if report.inbox.replies:
-        lines.append(f"Replies from: {_names(report.inbox.replies)}. They're under Needs you.")
+    if report.to_read:
+        lines.append(f"Replies from: {_names(report.to_read)}. They're under Needs you.")
     if report.inbox.bounces:
         lines.append(f"Emails that didn't arrive: {_names(report.inbox.bounces)}.")
     if report.inbox.doubtful:

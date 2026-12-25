@@ -440,8 +440,8 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         parts.append(f"{len(settled)} repl{'y' if len(settled) == 1 else 'ies'} read and recorded")
     if report.inbox.verified:
         parts.append(views.plural(len(report.inbox.verified), "confirmation link") + " opened")
-    if report.inbox.replies:
-        n = len(report.inbox.replies)
+    if report.to_read:
+        n = len(report.to_read)
         parts.append(f"{n} new repl{'y' if n == 1 else 'ies'} to read")
     if report.inbox.bounces:
         parts.append(views.plural(len(report.inbox.bounces), "email") + " didn't arrive")
