@@ -282,8 +282,9 @@ You can change the repeat intervals and the ICO wait.
 new replies, spam included. With **Autopilot** on (the default for new profiles), it also sends
 first letters to the companies on your list in daily batches, repeat requests, and formal
 complaints to companies that miss their deadline or refuse. It opens a company's "click to
-confirm your request" link too, but only when the email is really theirs and the link is on their
-own website; one that asks for a CAPTCHA or a button press comes to you. Once per request, it
+confirm your request" link too, but only when Gmail confirms the email is really theirs, it's about
+your request, and the link is on their own website. One that asks for a CAPTCHA or a button press
+comes to you, and so does every such link if your mailbox isn't Gmail. Once per request, it
 pushes back politely on an ID request that names no documents, sends your details when a company
 asks for more, and chases a reply that only says you've been unsubscribed. It never sends ID
 documents: a request for a passport, licence or bill comes to you. You can give it a start date,

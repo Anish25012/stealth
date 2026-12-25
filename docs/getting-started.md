@@ -110,8 +110,9 @@ Once a day (9am, unless you change it in **Settings**), Stealth:
 - records clear answers, like "we've deleted your data", by itself;
 - with **Autopilot** on (the default for new profiles), sends first letters in daily batches
   within your limit, repeat requests, and formal complaints to companies that miss their deadline
-  or refuse, and opens "click to confirm your request" links that are safely on the company's own
-  website, and, once per request, answers a general ID request with polite pushback, sends your
+  or refuse, and opens "click to confirm your request" links on the company's own website, if Gmail
+  confirms who sent the email (with another kind of mailbox, those links wait for you), and, once
+  per request, answers a general ID request with polite pushback, sends your
   details when a company asks for more, and chases a reply that only says you've been
   unsubscribed, all listed under **Sent automatically**. Settings › Autopilot › **Start first
   letters on** holds new letters until a date you choose;
