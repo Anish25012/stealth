@@ -21,7 +21,9 @@ from tools.big_profile import (
     ASKED_AGAIN,
     COMPLAINED,
     DELETED_TWICE,
+    FORM_TO_CONFIRM,
     LATEST,
+    LINK_TO_CONFIRM,
     NOTHING,
     SILENT,
     WAITING,
@@ -33,9 +35,11 @@ from stealth.cases import engine
 from stealth.cases.state import Status, all_cases, find_case
 from stealth.core import clock
 from stealth.custom import store as custom
+from stealth.db import events
+from stealth.forms import flow
 from stealth.inbox import responses
 from stealth.scan import results as scans
-from stealth_app import insights, newest, snapshot, views
+from stealth_app import insights, newest, snapshot, tasks, views
 
 slow = pytest.mark.skipif(
     not os.environ.get("STEALTH_SLOW_TESTS"), reason="slow: set STEALTH_SLOW_TESTS=1 to run it"
@@ -61,6 +65,8 @@ KINDS = (
     NOTHING,
     WAITING,
     ASKED_AGAIN,
+    FORM_TO_CONFIRM,  # its web form's "click to confirm" email has come
+    LINK_TO_CONFIRM,
 )
 
 
@@ -173,6 +179,28 @@ def one_letter(profile, case):
     )
 
 
+def with_held_back_features(homes, folder, monkeypatch):
+    """Copies whose pages are drawn as they would be with web forms and links on buttons on."""
+    copies = [shutil.copytree(home, folder / str(n)) for n, home in enumerate(homes)]
+    for home in copies:
+        with big_profile.read(home).store().open() as profile:
+            page_saver.forms_on(profile)
+    monkeypatch.setattr(flow, "AVAILABLE", True)
+    monkeypatch.setattr(tasks, "LINK_BUTTON", True)
+    return copies
+
+
+@pytest.mark.timeout(600)
+def test_no_page_asks_more_with_the_held_back_features_on(homes, tmp_path, monkeypatch):
+    copies = with_held_back_features(homes, tmp_path, monkeypatch)
+    with page_timer.app_on(copies[0]) as app, app.workspace.store.open() as profile:
+        found = tasks.for_profile(profile, brokers=app.workspace.brokers())
+        assert any(t.external for t in found)  # the link is on a button
+        assert any("'s form needs you" in t.text for t in found)  # and a web form was tried
+    once, thrice = (page_timer.count_queries(home) for home in copies)
+    assert not (more := grew(once, thrice)), "\n" + "\n".join(more)
+
+
 def check_together_is_as_one_by_one(profile, brokers):
     """Everything read for all companies at once, against the functions that take one company."""
     conn = profile.conn
@@ -183,6 +211,10 @@ def check_together_is_as_one_by_one(profile, brokers):
     for case in cases:
         assert snap.replies.reading(case) == responses.latest_reading(profile, case)
         assert snap.replies.any_from(case) == (views.latest_reply(profile, case) is not None)
+
+    histories = events.for_cases(conn, [case.id for case in cases])
+    assert histories == {case.id: events.for_case(conn, case.id) for case in cases}
+    assert events.for_cases(conn, []) == {}
 
     asked = [item for case in cases if (item := senders._wanted(profile, case))]
     assert senders.wanted(profile) == asked
@@ -276,6 +308,14 @@ def test_no_page_asks_more_with_a_hundred_more_companies(big_homes):
 
 @slow
 @pytest.mark.timeout(900)
+def test_nor_with_the_held_back_features_on(big_homes, tmp_path, monkeypatch):
+    copies = with_held_back_features(big_homes.values(), tmp_path, monkeypatch)
+    small, big = (page_timer.count_queries(home) for home in copies)
+    assert not (more := grew(small, big)), "\n" + "\n".join(more)
+
+
+@slow
+@pytest.mark.timeout(900)
 @pytest.mark.parametrize("tidy", [True, False])
 def test_together_is_as_one_by_one_for_every_company(big_homes, tidy):
     test_together_is_as_one_by_one((None, big_homes[BIG]), tidy)
@@ -319,6 +359,7 @@ def read_one_by_one(monkeypatch):
     monkeypatch.setattr(snapshot.Snapshot, "once", lambda self, load, *given: load(self, *given))
     monkeypatch.setattr(snapshot, "LatestReplies", Replies)
     monkeypatch.setattr(senders, "wanted", wanted)
+    monkeypatch.setattr(tasks, "_history", lambda profile, c: events.for_case(profile.conn, c.id))
     monkeypatch.setattr(emails, "_find", find)
     monkeypatch.setattr(newest, "steps", steps)
     monkeypatch.setattr(newest, "last_steps", last_steps)
@@ -335,7 +376,7 @@ def read_one_by_one(monkeypatch):
 @slow
 @pytest.mark.timeout(1800)
 def test_every_page_is_the_same_read_together_or_one_by_one(big_homes, tmp_path, monkeypatch):
-    variants = ["as-it-is", "asks-first", "untidy"]
+    variants = ["as-it-is", "asks-first", "held-back-on", "untidy"]
     page_saver.save(big_homes[SMALL], tmp_path / "together", variants)
     with monkeypatch.context() as patched:
         read_one_by_one(patched)

@@ -86,6 +86,17 @@ def _decoded(row: Any) -> dict[str, Any]:
     return {**dict(row), "payload": json.loads(row["payload"])}
 
 
+def for_cases(conn: Connection, case_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """What `for_case` gives for each of these cases, with one query for all of them."""
+    found: dict[int, list[dict[str, Any]]] = {case_id: [] for case_id in case_ids}
+    for row in conn.execute(
+        "SELECT * FROM event WHERE case_id IN (SELECT value FROM json_each(?)) ORDER BY id",
+        (json.dumps(case_ids),),
+    ):
+        found[row["case_id"]].append(_decoded(row))
+    return found
+
+
 def times(conn: Connection) -> list[tuple[int, int, str]]:
     """(event, case, when) for every event about a case, oldest first."""
     rows = conn.execute("SELECT id, case_id, at FROM event WHERE case_id IS NOT NULL ORDER BY id")

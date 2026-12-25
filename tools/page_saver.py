@@ -35,7 +35,7 @@ for _folder in (str(ROOT), str(ROOT / "src")):
         sys.path.insert(0, _folder)
 
 from stealth import emails
-from stealth.cases.state import all_cases
+from stealth.cases.state import Status, all_cases
 from stealth.core import clock
 from stealth.db import events
 from stealth.forms import flow
@@ -59,8 +59,25 @@ def _asks_first(profile: Profile) -> None:
     profile.save_settings(autopilot=False)
 
 
-def _forms_on(profile: Profile) -> None:
+def forms_on(profile: Profile) -> None:
+    """With web forms on, as many ways as there are for one to have gone so far, and each reply
+    to read as if a link in it had just been left for the person."""
     profile.save_settings(forms="show", forms_approved=3)
+    cases = all_cases(profile.conn)
+    for case in cases:
+        if case.status is Status.REPLIED:
+            events.append(profile.conn, "verify_skipped", case_id=case.id, reason="Left for you.")
+    waiting = [c for c in cases if c.status is Status.AWAITING_FORM]
+    for n, case in enumerate(waiting):
+        for happened in (
+            ("form_blocked",),
+            ("form_ready", "form_blocked"),
+            ("form_blocked", "form_attempt"),
+            (),
+        )[n % 4]:
+            events.append(
+                profile.conn, happened, case_id=case.id, round=case.round, reason="It asks for ID."
+            )
 
 
 def _elsewhere(profile: Profile) -> None:
@@ -134,7 +151,7 @@ def _reply(conn: Any, case_id: int, at: datetime, name: str, read: bool) -> None
 VARIANTS: dict[str, tuple[Callable[[Profile], None], list[tuple[Any, str, Any]]]] = {
     "as-it-is": (_as_it_is, []),
     "asks-first": (_asks_first, []),
-    "held-back-on": (_forms_on, [(flow, "AVAILABLE", True), (tasks, "LINK_BUTTON", True)]),
+    "held-back-on": (forms_on, [(flow, "AVAILABLE", True), (tasks, "LINK_BUTTON", True)]),
     "elsewhere": (_elsewhere, []),
     "untidy": (untidy, []),
 }

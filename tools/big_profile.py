@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import email.policy
 import json
 import os
 import random
@@ -39,6 +40,8 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from email.message import EmailMessage
+from email.utils import format_datetime, make_msgid
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -144,7 +147,7 @@ class Story:
     """What happens to one company. Days count from the day its first letter goes (`joins`)."""
 
     joins: int  # days after the start of the history that it is first on the list
-    replies: tuple[tuple[int, str], ...] = ()  # (day, a key of TEXTS, or "bounce")
+    replies: tuple[tuple[int, str], ...] = ()  # (day, a key of TEXTS or UNASKED, or "bounce")
     acts: tuple[tuple[int, str], ...] = ()  # (day, what the person does: see `_act`)
     kind: str = "email"  # email, form, us-form, extended or added
     category: str = "data-aggregator"
@@ -175,6 +178,8 @@ TEXTS = {
     "sent from.",
     "form": "We kindly ask that you visit our Consumer Privacy Request Portal and select an "
     "option.",
+    "confirm": "To confirm your removal request, please click the link below:\n"
+    "https://{domain}/verify?t=1",
     "relationship": "We would be happy to help. The first step is to understand what "
     "relationship you have with us. Are you: A) a former or current employee B) a business "
     "client? Please tell us.",
@@ -184,6 +189,8 @@ TEXTS = {
     "processor": "We only process personal data on behalf of our clients, who are the data "
     "controllers. Please contact the relevant data controller directly.",
 }
+# Emails a company sends by itself, not in answer to a letter: its web form's confirmation.
+UNASKED = {"confirm-form": TEXTS["confirm"]}
 # No company name: one with "Data" in it makes the reader less sure what a short reply means.
 SIGN_OFF = "\n\nKind regards,\nThe Privacy Team\n"
 
@@ -202,6 +209,8 @@ WAITING = Story(100)
 DELETED_TWICE = Story(1, ((6, "deleted"), (97, "deleted")))
 ASKED_AGAIN = Story(8, ((9, "deleted"),))  # repeat request sent after 90 days, no answer yet
 NOTHING = Story(2, ((12, "nothing"),), category="marketing-list")
+FORM_TO_CONFIRM = Story(12, ((60, "confirm-form"),), kind="form", category="people-search")
+LINK_TO_CONFIRM = Story(101, ((6, "confirm"),))  # its link is left for the person
 RELISTED = Story(3, ((7, "deleted"), (66, "deleted")), category="people-search")
 
 # 50 stories, with a good mix in the first dozen so a small profile has most kinds too.
@@ -224,11 +233,11 @@ STORIES: tuple[Story, ...] = (
     Story(3, ((4, "bounce"), (19, "deleted")), site=True),
     Story(5, ((5, "ack"),), category="location-tracking"),
     Story(100, ((5, "ack"),)),
-    WAITING,
+    FORM_TO_CONFIRM,
     Story(40, ((12, "extended"),), category="location-tracking"),
     Story(60, ((8, "unsure"),)),  # replied, not read, and now past its deadline
     DELETED_TWICE,
-    COMPLAINED,
+    LINK_TO_CONFIRM,
     Story(2, ((9, "refused"), (20, "still")), ((22, "refused"),)),  # ready for the ICO
     Story(85, ((9, "refused"),), category="marketing-list"),  # its complaint is waiting
     SILENT,
@@ -523,6 +532,18 @@ def _png(width: int = 320, height: int = 200) -> bytes:
     )
 
 
+def _unasked(sender: str, body: str, day: datetime) -> bytes:
+    """An email that starts a conversation of its own."""
+    message = EmailMessage(policy=email.policy.SMTP)
+    message["From"] = sender
+    message["To"] = ADDRESS
+    message["Subject"] = "Your request"
+    message["Date"] = format_datetime(day)
+    message["Message-ID"] = make_msgid(domain=sender.rsplit("@", 1)[-1])
+    message.set_content(body)
+    return message.as_bytes()
+
+
 class Storyteller:
     """Runs the made-up days in order."""
 
@@ -605,6 +626,11 @@ class Storyteller:
             return
         with self.workspace.store.open() as profile:
             for company, text in due:
+                domain = company.broker.domain
+                if text in UNASKED:
+                    body = UNASKED[text].format(domain=domain) + SIGN_OFF
+                    self.imap.add(_unasked(f"privacy@{domain}", body, self._at(n)))
+                    continue
                 contact = self._contact(profile, company)
                 letter = next(
                     (d for d in reversed(self.smtp.delivered) if contact in d.recipients), None
@@ -614,7 +640,7 @@ class Storyteller:
                 if text == "bounce":
                     raw = bounce_of(letter.data, contact, day=self._at(n))
                 else:
-                    body = TEXTS[text] + SIGN_OFF
+                    body = TEXTS[text].format(domain=domain) + SIGN_OFF
                     raw = reply_to(letter.data, contact, body, day=self._at(n))
                 self.imap.add(raw)
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 from urllib.parse import quote, urlsplit
 
 from stealth import autopilot, relevance, senders
@@ -82,13 +83,27 @@ def _case_url(case: Case) -> str:
 LINK_BUTTON = False
 
 
+def _histories(snap: snapshot.Snapshot) -> dict[int, list[dict[str, Any]]]:
+    """The events of every company whose task turns on them: a web form to fill in, and a reply
+    to read while links may go on a button."""
+    turns_on_them = {Status.AWAITING_FORM, *(views.READS_REPLIES if LINK_BUTTON else ())}
+    return events.for_cases(snap.conn, [c.id for c in snap.cases if c.status in turns_on_them])
+
+
+def _history(profile: Profile, case: Case) -> list[dict[str, Any]]:
+    """`events.for_case`, read for every such company at once."""
+    snap = snapshot.of(profile)
+    found = snap.once(_histories).get(case.id)
+    return events.for_case(snap.conn, case.id) if found is None else found
+
+
 def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) -> str | None:
     """The confirmation link Autopilot left for the person, if that's the latest word on the
     case. It comes from the reply itself (the audit trail keeps no link, since links carry
     tokens), and only when there is exactly one candidate, over HTTPS."""
     if not LINK_BUTTON or reading is None:
         return None
-    for event in reversed(events.for_case(profile.conn, case.id)):
+    for event in reversed(_history(profile, case)):
         if event["type"] == "verify_skipped":
             break
         if event["type"] in ("reply_received", "status_changed", "autopilot"):
@@ -108,7 +123,7 @@ def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) 
 
 def _asked_to_confirm(profile: Profile, case: Case) -> bool:
     """A "click to confirm" email has come since the case began waiting for its web form."""
-    for event in reversed(events.for_case(profile.conn, case.id)):
+    for event in reversed(_history(profile, case)):
         if event["type"] == "status_changed":
             return False
         reading = event["payload"].get("reading")
@@ -119,7 +134,7 @@ def _asked_to_confirm(profile: Profile, case: Case) -> bool:
 
 def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
     """The web-form task once such an email is waiting. It never carries the email's link."""
-    name, reading = case.broker_name, responses.latest_reading(profile, case)
+    name, reading = case.broker_name, snapshot.of(profile).replies.reading(case)
     latest = reading if reading and reading.kind == classifier.VERIFY_LINK else None
     if latest and latest.trusted:
         text = f"{name} emailed you a link to confirm its web form. Read the email and decide."
@@ -314,7 +329,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
             latest = next(
                 (
                     e
-                    for e in reversed(events.for_case(profile.conn, case.id))
+                    for e in reversed(_history(profile, case))
                     if e["type"] in {"form_blocked", "form_ready", "form_attempt", "form_filled"}
                 ),
                 None,
