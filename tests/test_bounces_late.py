@@ -134,10 +134,13 @@ def test_not_every_email_shows_that_the_letter_arrived(world, kind):  # noqa: F8
         checked_by_gmail(raw, "acme.example", "fail" if kind == "failed checks" else "pass")
     )
     process_inbox(world.profile, world.mailbox, world.brokers)
+    if kind == "failed checks":  # it was put to the person, who dealt with it
+        assert world.case().status is Status.REPLIED
+        engine.confirm(world.profile, "acme", "id_requested")
+        engine.confirm(world.profile, "acme", "info_supplied")
     add(world, gmail(COMPANY, letter_to(world)))
     process_inbox(world.profile, world.mailbox, world.brokers)
-    assert world.case().status in (Status.BOUNCED, Status.REPLIED)
-    assert reasons(world) == []
+    assert world.case().status is Status.BOUNCED and reasons(world) == []
 
 
 def test_one_about_the_letter_before_changes_nothing(world):  # noqa: F811
