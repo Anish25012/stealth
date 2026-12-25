@@ -871,9 +871,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
     @app.post("/settings/autopilot")
     async def autopilot_setting(request: Request) -> Response:
         form = await read_form(request)
-        start = _start_date(first(form, "autopilot_from"))
         on = first(form, "autopilot") == "yes"
-        stopping = set_autopilot(state, on, autopilot_explained=True, autopilot_from=start)
+        try:
+            dated = {"autopilot_from": _start_date(first(form, "autopilot_from"))}
+        except ProfileError:
+            if on:
+                raise
+            dated = {}  # nothing on the page may get in the way of switching it off
+        stopping = set_autopilot(state, on, autopilot_explained=True, **dated)
         if stopping:
             return redirect("/settings?saved=autopilot&then=stopped#autopilot-h")
         return _saved("autopilot", "next" if on else "")
@@ -883,8 +888,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         """The one-time explanation's answer: on or off, and don't explain again."""
         form = await read_form(request)
         turn_on = first(form, "autopilot") == "yes"
-        start = _start_date(first(form, "autopilot_from"))
-        dated = {"autopilot_from": start} if turn_on and "autopilot_from" in form else {}
+        dated = {}
+        if turn_on and "autopilot_from" in form:
+            dated = {"autopilot_from": _start_date(first(form, "autopilot_from"))}
         stopping = set_autopilot(state, turn_on, autopilot_explained=True, **dated)
         return redirect("/?autopilot=stopped" if stopping else "/")
 

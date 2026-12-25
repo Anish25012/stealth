@@ -415,6 +415,14 @@ def test_autopilot_off_works_even_if_it_cant_be_saved_yet(world):
     assert not world.settings().autopilot and world.id not in world.ws.switched_off
 
 
+@pytest.mark.parametrize("url", ["/settings/autopilot", "/autopilot/choose"])
+def test_a_mistyped_date_never_keeps_autopilot_on(world, url):
+    world.save(autopilot=True, autopilot_from="2027-02-01")
+    assert world.post(url, autopilot_from="soon").status_code == 303
+    assert not world.settings().autopilot and world.settings().autopilot_from == "2027-02-01"
+    assert world.post(url, autopilot="yes", autopilot_from="soon").status_code == 400
+
+
 def test_autopilot_back_on_isnt_undone_by_a_late_save(world):
     world.save(autopilot=True)
     world.ws.switched_off.press(world.id)
@@ -833,6 +841,7 @@ def test_a_form_waits_on_the_same_page_and_then_saves_itself(tab):
         "[...document.querySelectorAll('.toolbar, .back, .toolbar form, .demo-chip, main > *')]"
         ".map((e) => Object.values(e.getBoundingClientRect().toJSON()).join())"
     )
+    tab.wait_for_function("() => document.getAnimations().length === 0")  # the page has settled
     before = tab.evaluate(places)
     hold = tab.lock.take(READING)
     tab.evaluate("askStatus()")
@@ -854,7 +863,9 @@ def test_a_form_waits_on_the_same_page_and_then_saves_itself(tab):
     hold.release()
     tab.wait_for_url("**/details?note=added")
     assert "020 7946 0123" in tab.inner_text("main")
-    tab.wait_for_function("() => document.querySelector('[data-at-work]').textContent.trim() === ''")
+    tab.wait_for_function(
+        "() => document.querySelector('[data-at-work]').textContent.trim() === ''"
+    )
     assert tab.problems == []
 
 
