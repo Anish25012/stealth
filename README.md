@@ -245,6 +245,7 @@ through the rest.
 | `stealth forms` | Lists companies that need a web form |
 | `stealth forms --done <company>` | Starts the clock once you've sent a form |
 | `stealth complain <company>` | Sends a formal complaint now, after a refusal or a missed deadline. `stealth cycle` lists the ones waiting |
+| `stealth unsure [company]` | Lists emails that may or may not have gone because sending stopped partway. Say `--went`, or `--again` to have it sent again |
 | `stealth ico <company>` | Drafts an ICO complaint |
 | `stealth checklist` | Lists the UK steps only you can do |
 | `stealth details` | Shows the details your letters use. `--name`, `--email`, `--address` and `--phone` replace that list (repeat for more); `--clear phones` empties one |

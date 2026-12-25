@@ -70,6 +70,7 @@ const FINAL = [
   "/details/follow-up",
   "/details/follow-up/again",
   "/companies/add",
+  "/companies/add/[^/]+",
   "/companies/add/[^/]+/forget",
   "/cases/[^/]+/complain",
   "/cases/[^/]+/respond",
@@ -77,7 +78,8 @@ const FINAL = [
   "/cases/[^/]+/outcome",
   "/cases/[^/]+/form-done",
   "/cases/[^/]+/unsure",
-  "/forms/[^/]+/(?:send|sent)",
+  "/forms/[^/]+/send",
+  "/forms/[^/]+/sent",
   "/old-accounts/[^/]+/delete",
   "/recovery/[^/]+/delete",
   "/recovery/[^/]+/log/[^/]+/delete",
@@ -118,6 +120,7 @@ async function waitForTurn(form, button) {
     removeEventListener("pagehide", leave);
     sheet?.removeEventListener("close", calledOff);
     if (said && wait.note) sayCalledOff(wait.note);
+    else if (said) toast(CALLED_OFF, "waiting"); // called off before there was time for a note
     else wait.note?.remove();
   };
   const calledOff = () => stop(true);
@@ -143,7 +146,8 @@ async function waitForTurn(form, button) {
         `${now?.say || "Stealth is finishing something else."} ` +
         `${saves && !final ? "Your change will be saved" : `${what} will go ahead`} as soon as ` +
         `${alone ? "that's done" : "there's a gap"}. Keep this page open.`;
-      if (!wait.note.isConnected) placeNote(form, button, wait.note); // a page that updates itself drops it
+      // (A page that updates itself drops the note.)
+      if (!wait.note.isConnected) placeNote(form, button, wait.note);
       const line = wait.note.querySelector("p");
       if (line.textContent !== text) line.textContent = text;
     }
