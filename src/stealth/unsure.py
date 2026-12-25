@@ -1,20 +1,25 @@
-"""Emails that may or may not have gone, and what the person says happened.
+"""Emails that may or may not have gone, and what happened to them.
 
-An email is noted before it goes (`cases.deliveries`, and the "sending" state of a request from
-another of the person's addresses). If Stealth is closed in the middle, or the mail server never
-answers, nobody can tell whether it arrived. Nothing sends it again by itself: it is shown under
-Needs you, and the person either says that it went or has it sent again.
+Every email is noted before it goes: letters, answers, chases and complaints in
+`cases.deliveries`, and those about another of the person's addresses, or from one, by a
+"sending" state of their own. If Stealth is closed in the middle, the line drops, or the mail
+server never answers, nobody can tell whether it arrived. Nothing sends it again by itself: it is
+shown under Needs you, and the person either says that it went or has it sent again. A reply or a
+bounce that carries the email's own Message-ID settles it too: it went.
 
-Formal complaints aren't here: one that may have gone counts as sent. Nor are the short
-follow-ups about an extra address, which "Your details" asks about.
+Whatever came from the company meanwhile was read as an answer to nothing. Once the email is known
+to have gone, it is read again.
 """
 
 from __future__ import annotations
 
+import json
+import logging
 from dataclasses import dataclass
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from stealth import autopilot, followups, senders
+from stealth import autopilot, emails, followups, senders
 from stealth.cases import deliveries, engine
 from stealth.cases.state import Case, Status, get_case, transition
 from stealth.core import clock
@@ -23,11 +28,17 @@ from stealth.db.connection import one_step
 from stealth.inbox import responses
 from stealth.profiles.store import Profile
 
-REQUEST, OTHER_ADDRESS = "request", "sender_request"
+if TYPE_CHECKING:
+    from stealth.inbox.processor import Matcher
+
+log = logging.getLogger(__name__)
+
+REQUEST, OTHER_ADDRESS, EXTRA_ADDRESS = "request", "sender_request", "extra_email"
 ANSWERS = ("id", "info")  # the ones the person can send from the company's page
 
 WHAT = {
     REQUEST: "your letter",
+    deliveries.COMPLAINT: "your formal complaint",
     "id": "your answer",
     "info": "your answer",
     "chase": "an email asking them to confirm they deleted your data",
@@ -35,6 +46,7 @@ WHAT = {
     "relationship": "an answer to how they know you",
     "phone": "your phone number with its country code",
     OTHER_ADDRESS: "a request from your other address",
+    EXTRA_ADDRESS: "an email about your other address",
 }
 
 
@@ -57,26 +69,46 @@ def find(profile: Profile) -> list[Unsure]:
         for d in deliveries.under_way(profile.conn)
         if d.unsure
     ]
-    others: dict[int, list[str]] = {}
-    cases: dict[int, Case] = {}
     for case, address in senders.unsure(profile):
-        cases[case.id] = case
-        others.setdefault(case.id, []).append(address)
-    known = {u.case.id for u in found}
-    return found + [
-        Unsure(cases[id_], OTHER_ADDRESS, None, tuple(addresses))
-        for id_, addresses in others.items()
-        if id_ not in known
-    ]
+        found.append(Unsure(case, OTHER_ADDRESS, None, (address,)))
+    for item in emails.unsure(profile):
+        found.append(Unsure(item.case, EXTRA_ADDRESS, None, tuple(item.addresses)))
+    first: dict[int, Unsure] = {}
+    for each in found:
+        first.setdefault(each.case.id, each)
+    return list(first.values())
 
 
 def for_case(profile: Profile, case: Case) -> Unsure | None:
     return next((u for u in find(profile) if u.case.id == case.id), None)
 
 
+def on_its_way(profile: Profile) -> list[Case]:
+    """The companies an email is going to at this moment."""
+    going = [
+        get_case(profile.conn, d.case_id)
+        for d in deliveries.under_way(profile.conn)
+        if not d.unsure
+    ]
+    going += [case for case, _address in senders.unsure(profile, on_the_way=True)]
+    going += [item.case for item in emails.unsure(profile, on_the_way=True)]
+    return list({case.id: case for case in going}.values())
+
+
+def everywhere(profile: Profile) -> list[Case]:
+    """Every company with an email that is on its way, or may have gone."""
+    return [*on_its_way(profile), *(email.case for email in find(profile))]
+
+
 def goes_again(profile: Profile, unsure: Unsure) -> bool:
-    """Whether Stealth can send it again. Autopilot's own answers go only on Autopilot."""
-    return unsure.kind in (REQUEST, OTHER_ADDRESS, *ANSWERS) or autopilot.is_on(profile.settings())
+    """Whether Stealth sends it again if the person says that it didn't go. Autopilot's own
+    answers go only on Autopilot, and a complaint by itself only if the person chose that."""
+    settings = profile.settings()
+    if unsure.kind == deliveries.COMPLAINT:
+        return autopilot.complaints_automatic(settings)
+    return unsure.kind in (REQUEST, OTHER_ADDRESS, EXTRA_ADDRESS, *ANSWERS) or autopilot.is_on(
+        settings
+    )
 
 
 def it_went(profile: Profile, unsure: Unsure) -> None:
@@ -86,42 +118,120 @@ def it_went(profile: Profile, unsure: Unsure) -> None:
         if unsure.kind == OTHER_ADDRESS:
             for address in unsure.addresses:
                 senders.went(profile, case, address, actor="you")
+        elif unsure.kind == EXTRA_ADDRESS:
+            emails.went(profile, case, list(unsure.addresses), actor="you")
         else:
             delivery = deliveries.find(profile.conn, case.id)
             if delivery is None:
                 return  # its answer came in the meantime
-            deliveries.forget(profile.conn, delivery)
-            engine.file_delivery(profile, case, delivery)
-            _move_on(profile, case, delivery)
+            _went(profile, case, delivery, actor="you")
         _note(profile, case, "delivery_went", f"you said that {unsure.what} went")
 
 
-def _move_on(profile: Profile, case: Case, delivery: deliveries.Delivery) -> None:
+def shown_to_have_gone(profile: Profile, matcher: Matcher, raw: bytes, sender: str) -> None:
+    """An email has arrived. If it carries the Message-ID of one that may have gone, that one
+    went: only somebody it reached could know it. Settled before the new email is dealt with,
+    so a reply finds the case waiting for one. (Not our own copy: that is only on its way.)"""
+    account = profile.mail_account()
+    if account is not None and sender == account.address.lower():
+        return
+    for delivery in deliveries.under_way(profile.conn):
+        if delivery.message_id.encode() not in raw:
+            continue
+        with one_step(profile.conn):
+            case = get_case(profile.conn, delivery.case_id)
+            _went(profile, case, delivery, actor="stealth")
+            _note(
+                profile,
+                case,
+                "delivery_shown",
+                f"an email that came back shows that {WHAT[delivery.what]} went",
+                actor="stealth",
+            )
+        matcher.sent_ids[delivery.message_id] = delivery.case_id
+
+
+def _went(profile: Profile, case: Case, delivery: deliveries.Delivery, *, actor: str) -> None:
+    deliveries.forget(profile.conn, delivery)
+    engine.file_delivery(profile, case, delivery)
+    _move_on(profile, case, delivery, actor)
+    if get_case(profile.conn, case.id).status is not case.status:
+        _read_again(profile, case, delivery.started_at)
+
+
+def _move_on(profile: Profile, case: Case, delivery: deliveries.Delivery, actor: str) -> None:
     law, by_autopilot = engine.jurisdiction_of(profile), autopilot.queued_it(profile, case)
     day = clock.to_local_date(delivery.started_at, law.tz)
     if delivery.what == REQUEST:
         on = None if day == clock.local_date(law.tz) else day
-        case = engine.mark_sent(profile, case, law, actor="you", on=on)
+        case = engine.mark_sent(profile, case, law, actor=actor, on=on)
         if by_autopilot:
             what = "repeat" if case.round > 1 else "request"
             autopilot.record(profile, case, what, f"sent to {case.contact}")
         return
+    its_own = delivery.actor == autopilot.ACTOR
+    if delivery.what == deliveries.COMPLAINT:
+        was = delivery.case_status
+        case = engine.complained(profile, case, was=was, actor=actor, on=day)
+        if its_own:
+            why = "they refused" if was is Status.REFUSED else "no reply by the deadline"
+            autopilot.record(profile, case, "complaint", why)
+        return
     if delivery.what in ANSWERS:
-        responses.answered(profile, case, delivery.what, actor="you", on=day)
+        responses.answered(profile, case, delivery.what, actor=actor, on=day)
     else:
-        responses.followed_up(profile, case, delivery.what, actor="you")
-    if delivery.actor == autopilot.ACTOR:  # which is also what stops a second one
+        responses.followed_up(profile, case, delivery.what, actor=actor)
+    if its_own:  # which is also what stops a second one
         followups.note(profile, case, delivery.what, None, round_=delivery.case_round)
+
+
+def _read_again(profile: Profile, case: Case, since: datetime) -> None:
+    """What the company sent from then on, dealt with in order as a daily check would now."""
+    from stealth.inbox import processor, reread  # they import this module
+    from stealth.inbox.sender import Origin
+
+    rows = profile.conn.execute(
+        "SELECT kind, path, rfc_message_id, classification FROM message WHERE case_id = ? "
+        "AND direction = 'in' AND kind IN ('reply', 'bounce') AND occurred_at >= ? "
+        "ORDER BY occurred_at, id",
+        (case.id, since.isoformat()),
+    ).fetchall()
+    for row in rows:
+        now = get_case(profile.conn, case.id)
+        if row["kind"] == "bounce":
+            if now.status in processor.CAN_BOUNCE:
+                transition(profile.conn, now, Status.BOUNCED, reason="email bounced")
+            continue
+        try:
+            raw = (profile.folder / row["path"]).read_bytes()
+        except OSError as exc:  # its file is gone: the person has it on the page, unread
+            log.warning("A stored email couldn't be read: %s", type(exc).__name__)
+            continue
+        message, reading = reread._read(raw)
+        origin = Origin.of(json.loads(row["classification"] or "{}"))
+        processor._act_on(
+            profile,
+            now,
+            reading,
+            origin,
+            processor.InboxReport(),
+            row["rfc_message_id"],
+            row["path"],
+            message,
+        )
 
 
 def send_again(profile: Profile, unsure: Unsure) -> bool:
     """The person's decision to send it again (or, when it can't go again by itself, that it
     didn't go). A letter joins the queue as theirs. False if its answer came meanwhile."""
     with one_step(profile.conn):
-        case = get_case(profile.conn, unsure.case.id)
+        case, again = get_case(profile.conn, unsure.case.id), goes_again(profile, unsure)
         if unsure.kind == OTHER_ADDRESS:
-            again = [a for a in unsure.addresses if senders.retry(profile, case, a)]
-            if not again:
+            queued = [senders.retry(profile, case, a) for a in unsure.addresses]
+            if not any(queued):
+                return False
+        elif unsure.kind == EXTRA_ADDRESS:
+            if not emails.retry(profile, [case.id]):
                 return False
         else:
             delivery = deliveries.find(profile.conn, case.id)
@@ -132,9 +242,12 @@ def send_again(profile: Profile, unsure: Unsure) -> bool:
                 # Theirs now, so it goes even if Autopilot has been switched off since.
                 case = transition(profile.conn, case, Status.DRAFT, reason="it may not have gone")
                 engine.approve(profile, [case.broker_id])
-        _note(profile, case, "delivery_again", f"you had {unsure.what} sent again")
+        if again:
+            _note(profile, case, "delivery_again", f"you had {unsure.what} sent again")
+        else:
+            _note(profile, case, "delivery_failed", f"you said that {unsure.what} didn't go")
         return True
 
 
-def _note(profile: Profile, case: Case, type_: str, reason: str) -> None:
-    events.append(profile.conn, type_, case_id=case.id, actor="you", reason=reason)
+def _note(profile: Profile, case: Case, type_: str, reason: str, actor: str = "you") -> None:
+    events.append(profile.conn, type_, case_id=case.id, actor=actor, reason=reason)

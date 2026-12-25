@@ -30,7 +30,7 @@ from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
 from html import escape, unescape
 
-from stealth import autopilot, followups
+from stealth import autopilot, followups, unsure
 from stealth.cases.engine import (
     LINK_WAITS,
     OUTCOMES,
@@ -321,6 +321,7 @@ def handle(
     if _seen(profile, message_id):
         return
     sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
+    unsure.shown_to_have_gone(profile, matcher, raw, sender)
     addresses = _own_addresses(profile, own)
     found = Found(message, message_id, sender)
     try:

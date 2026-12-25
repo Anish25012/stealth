@@ -37,7 +37,15 @@ from datetime import date, datetime
 from typing import Any
 
 from stealth.cases import deliveries
-from stealth.cases.state import Case, Status, all_cases, find_case, get_case, transition
+from stealth.cases.state import (
+    Case,
+    MovedOnError,
+    Status,
+    all_cases,
+    find_case,
+    get_case,
+    transition,
+)
 from stealth.db import events
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
@@ -105,15 +113,19 @@ def lined_up(profile: Profile) -> tuple[list[Case], list[tuple[int, str]]]:
     letters = [c for c in all_cases(conn) if c.id not in going and queued_it(profile, c)]
     requests = []
     for row in conn.execute("SELECT case_id, address FROM sender_request WHERE state = 'queued'"):
-        asked = [
-            e
-            for e in events.for_case(conn, row["case_id"])
-            if e["type"] == "sender_request_queued"
-            and row["address"] in e["payload"].get("addresses", [])
-        ]
-        if asked and asked[-1]["actor"] == ACTOR:
+        if asked_for(profile, row["case_id"], row["address"]):
             requests.append((row["case_id"], row["address"]))
     return letters, requests
+
+
+def asked_for(profile: Profile, case_id: int, address: str) -> bool:
+    """Whether a request from this other address of theirs was Autopilot's idea, not theirs."""
+    asked = [
+        e["actor"]
+        for e in events.for_case(profile.conn, case_id)
+        if e["type"] == "sender_request_queued" and address in e["payload"].get("addresses", [])
+    ]
+    return bool(asked) and asked[-1] == ACTOR
 
 
 def stand_down(profile: Profile) -> list[str]:
@@ -128,7 +140,10 @@ def stand_down(profile: Profile) -> list[str]:
     held = []
     letters, requests = lined_up(profile)
     for case in letters:
-        transition(conn, case, Status.DRAFT, reason="Autopilot was switched off")
+        try:
+            transition(conn, case, Status.DRAFT, reason="Autopilot was switched off")
+        except MovedOnError:
+            continue  # it went, or was dealt with, this instant
         held.append(case.broker_name)
     for case_id, address in requests:
         conn.execute(

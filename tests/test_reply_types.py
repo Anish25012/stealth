@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from stealth import addresses, autopilot, cycle, followups
+from stealth import addresses, autopilot, cycle, followups, unsure
 from stealth.cases import engine
 from stealth.cases.state import Status, all_cases, find_case, transition
 from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
@@ -307,7 +307,9 @@ def test_a_mailbox_that_is_not_working_is_tried_no_more_than_the_day_has_room_fo
         sent, failed = followups.send_due(profile, mailbox, NO_SLEEP)
         assert sent == []
         assert len(mailbox.asked) == 2
-        assert len(failed) == 2
+        # A line that drops says nothing about whether the email went, so it is asked about.
+        assert len(failed) == (0 if error is MailConnectionError else 2)
+        assert len(unsure.on_its_way(profile)) == 2 - len(failed)
 
 
 def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeypatch):
@@ -327,7 +329,7 @@ def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeyp
 
         monkeypatch.setattr(smtplib.SMTP, "data", send_then_lose_the_line)
         sent, failed = followups.send_due(profile, w.transport, NO_SLEEP)
-        assert sent == [] and len(failed) == 2
+        assert sent == [] and len(failed) == 0 and len(unsure.on_its_way(profile)) == 2
         assert len(smtp.delivered) - before == 2
 
 

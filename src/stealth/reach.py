@@ -4,11 +4,12 @@ from dataclasses import dataclass, field
 
 from stealth import addresses, autopilot
 from stealth.cases import engine
-from stealth.cases.state import Case, Status, all_cases, transition
+from stealth.cases.state import Case, MovedOnError, Status, all_cases, transition
 from stealth.core import clock
 from stealth.core.errors import StealthError
 from stealth.core.watch import Watch
 from stealth.db import events
+from stealth.db.connection import one_step
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -56,24 +57,30 @@ def _try_email(
                 "source": verdict.page,
                 "fetched_at": fetched_at,
             }
-            events.append(profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, **evidence)
-            queued = transition(
-                profile.conn,
-                case,
-                Status.QUEUED,
-                actor=autopilot.ACTOR,
-                reason="Found a privacy address for the request",
-                method="email",
-                contact=verdict.address,
-            )
-            autopilot.record(
-                profile,
-                queued,
-                EVENT,
-                f"Found {verdict.address} on {verdict.page}",
-                page=verdict.page,
-                **evidence,
-            )
+            try:
+                with one_step(profile.conn):
+                    events.append(
+                        profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, **evidence
+                    )
+                    queued = transition(
+                        profile.conn,
+                        case,
+                        Status.QUEUED,
+                        actor=autopilot.ACTOR,
+                        reason="Found a privacy address for the request",
+                        method="email",
+                        contact=verdict.address,
+                    )
+                    autopilot.record(
+                        profile,
+                        queued,
+                        EVENT,
+                        f"Found {verdict.address} on {verdict.page}",
+                        page=verdict.page,
+                        **evidence,
+                    )
+            except MovedOnError:
+                return False  # dealt with another way while their website was being read
             return True
         reason = verdict.reason or "No privacy address passed every check."
     events.append(profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, reason=reason)

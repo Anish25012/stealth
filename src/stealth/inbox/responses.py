@@ -20,6 +20,7 @@ from typing import Any
 
 from stealth.cases import deadlines
 from stealth.cases.engine import (
+    MayGo,
     _account,
     _clock_restarted,
     apply_outcome,
@@ -30,6 +31,7 @@ from stealth.cases.engine import (
 from stealth.cases.state import TRANSITIONS, Case, Status, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError
+from stealth.db import events
 from stealth.inbox import classifier
 from stealth.inbox.sender import Origin
 from stealth.mail.base import Transport, compose
@@ -165,6 +167,7 @@ def send_response(
     *,
     actor: str = "you",
     also: Also | None = None,
+    may_go: MayGo | None = None,
 ) -> Case:
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never answer twice
     asked = what_they_asked(profile, case)
@@ -180,6 +183,7 @@ def send_response(
         what=asked,
         actor=actor,
         went=lambda now: _then(answered(profile, now, asked, actor=actor), also),
+        may_go=may_go,
     )
 
 
@@ -205,7 +209,13 @@ def answered(
 
 
 def send_chase(
-    profile: Profile, case: Case, transport: Transport, *, actor: str, also: Also | None = None
+    profile: Profile,
+    case: Case,
+    transport: Transport,
+    *,
+    actor: str,
+    also: Also | None = None,
+    may_go: MayGo | None = None,
 ) -> Case:
     """Ask a company whose reply was vague to confirm the erasure. Their deadline doesn't move."""
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never chase twice
@@ -221,6 +231,7 @@ def send_chase(
         what="chase",
         actor=actor,
         went=lambda now: _then(followed_up(profile, now, "chase", actor=actor), also),
+        may_go=may_go,
     )
 
 
@@ -232,9 +243,23 @@ FOLLOWED_UP = {
 }
 
 
+PHONE_GIVEN = "phone_given"
+
+
+def _phone_given(profile: Profile, case: Case) -> bool:
+    """Whether they've been given the phone number since the latest request."""
+    return any(
+        e["type"] == PHONE_GIVEN and e["payload"].get("round") == case.round
+        for e in events.for_case(profile.conn, case.id)
+    )
+
+
 def followed_up(profile: Profile, case: Case, kind: str, *, actor: str) -> Case:
     """An answer that doesn't restart their clock has gone: back to waiting for a reply."""
-    if kind == "phone" or Status.SENT not in TRANSITIONS[case.status]:
+    if kind == "phone":
+        events.append(profile.conn, PHONE_GIVEN, case_id=case.id, actor=actor, round=case.round)
+        return case
+    if Status.SENT not in TRANSITIONS[case.status]:
         return case
     due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
     return transition(
@@ -349,6 +374,7 @@ def send_follow_up(
     *,
     actor: str,
     also: Also | None = None,
+    may_go: MayGo | None = None,
 ) -> Case:
     """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
     waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
@@ -369,4 +395,7 @@ def send_follow_up(
         what=kind,
         actor=actor,
         went=lambda now: _then(followed_up(profile, now, kind, actor=actor), also),
+        may_go=may_go,
+        # This one leaves the case as it was, so the case can't tell a second sender that it went.
+        still_due=lambda: kind != "phone" or not _phone_given(profile, case),
     )

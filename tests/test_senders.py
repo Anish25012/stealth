@@ -145,8 +145,8 @@ def test_interrupted(profile, case, account, monkeypatch):
     senders.skip(profile, [(case.id, OTHER)])
     assert senders.queue(profile, [(case.id, ADDRESS)], actor="you") == 1
     monkeypatch.setattr(engine, "save_message", Mock(side_effect=RuntimeError))
-    with pytest.raises(RuntimeError):
-        senders.send_queued(profile, lambda _: mail, lambda _: None)
+    tried = senders.send_queued(profile, lambda _: mail, lambda _: None)
+    assert tried == ([], [case.broker_name], 0)
     assert senders.send_queued(profile, lambda _: mail, lambda _: None) == ([], [], 0)
     assert len(mail.sent) == 1
     assert (
@@ -157,23 +157,24 @@ def test_interrupted(profile, case, account, monkeypatch):
     )
 
 
-def test_failed_send_is_not_retried(profile, case, account):
-    from stealth.core.errors import MailSendError
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_send_that_may_have_gone_is_not_retried(profile, case, account, refused):
+    from stealth.core.errors import MailConnectionError, MailSendError
 
     process_inbox(profile, inbox(reply(case)), BROKERS)
     senders.connect(profile, account, "synthetic")
     mail = Mock(wants_bcc=False)
-    mail.send.side_effect = MailSendError("Connection lost")
+    mail.send.side_effect = (MailSendError if refused else MailConnectionError)("Not sent")
     pairs = [(case.id, ADDRESS.upper())]
     assert senders.queue(profile, pairs, actor="you") == 1
     assert senders.send_queued(profile, lambda _: mail, lambda _: None) == (
         [],
         [case.broker_name],
-        0,
+        int(refused),  # a clear "no" means it didn't go, so it is still to go
     )
     assert not senders.queue(profile, pairs, actor="you")
-    assert senders.send_queued(profile, lambda _: mail, lambda _: None) == ([], [], 0)
-    mail.send.assert_called_once()
+    senders.send_queued(profile, lambda _: mail, lambda _: None)
+    assert mail.send.call_count == 1 + refused
 
 
 def test_broken_mailbox_never_stops_the_check(profile, case, account):

@@ -16,10 +16,18 @@ from pathlib import Path
 
 import sqlcipher3
 
-from stealth import addresses, autopilot, emails, followups, reach, relevance, senders
-from stealth.cases import deadlines, engine
+from stealth import addresses, autopilot, emails, followups, reach, relevance, senders, unsure
+from stealth.cases import deadlines, deliveries, engine
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
-from stealth.cases.state import Case, Status, all_cases, find_case, transition
+from stealth.cases.state import (
+    Case,
+    MovedOnError,
+    Status,
+    all_cases,
+    find_case,
+    get_case,
+    transition,
+)
 from stealth.core import clock
 from stealth.core.errors import MailSendError, StealthError
 from stealth.core.watch import READING, SEND_SECONDS, SENDING, Stopped, Watch
@@ -55,6 +63,7 @@ class CycleReport:
     needs_you: list[str] = field(default_factory=list)
     resends: list[str] = field(default_factory=list)
     send: engine.SendReport = field(default_factory=engine.SendReport)
+    may_have_gone: list[str] = field(default_factory=list)  # nobody can say: the person is asked
     stopped: str | None = None  # why it ended before doing everything, in words to show
 
 
@@ -88,7 +97,12 @@ def _complaint_has_had_its_time(case: Case, today: date, settings: Settings) -> 
 def complaints_awaiting_approval(profile: Profile) -> list[Case]:
     """Companies past their deadline that a complaint can go to, oldest deadline first."""
     today = clock.local_date(jurisdiction_of(profile).tz)
-    due = [c for c in all_cases(profile.conn) if _complaint_due(c, today) and c.contact]
+    going = {d.case_id for d in deliveries.under_way(profile.conn)}  # or may have gone
+    due = [
+        c
+        for c in all_cases(profile.conn)
+        if _complaint_due(c, today) and c.contact and c.id not in going
+    ]
     return sorted(due, key=lambda c: (c.deadline_on or today, c.broker_name))
 
 
@@ -103,28 +117,44 @@ def _update_states(
     today = clock.local_date(jurisdiction_of(profile).tz)
     conn = profile.conn
     settings = profile.settings()
-    for case in all_cases(conn):
-        if case.status is Status.REPLIED and _overdue(case, today):
-            # They answered, but nobody has said what it meant. A complaint might be wrong.
-            transition(conn, case, Status.NEEDS_YOU, reason="reply needs reading, deadline passed")
-            report.needs_you.append(case.broker_name)
-        elif _complaint_has_had_its_time(case, today, settings):
-            # Never a second formal complaint: the regulator is next, and that is the person's.
-            transition(conn, case, Status.ICO_READY, reason="complaint not put right in time")
-            report.ico_ready.append(case.broker_name)
-        elif _complaint_due(case, today) and not case.contact:
-            # A web-form company with no email: only a person can chase it.
-            transition(conn, case, Status.NEEDS_YOU, reason="deadline passed, no email address")
-            report.needs_you.append(case.broker_name)
-        elif case.status is Status.COMPLAINT_SENT and _due(case, today):
-            transition(conn, case, Status.ICO_READY, reason="complaint period ended")
-            report.ico_ready.append(case.broker_name)
-        elif case.status in (Status.REMOVED, Status.NO_DATA) and _due(case, today):
-            target = Status.AWAITING_FORM if case.method == "form" else _ready(hold)
-            transition(conn, case, target, reason="repeat request due", next_action_on=None)
-            report.resends.append(case.broker_name)
-        elif case.status is Status.BOUNCED:
-            _retry_if_contact_fixed(profile, case, brokers, hold=hold)
+    for listed in all_cases(conn):
+        case = get_case(conn, listed.id)
+        with contextlib.suppress(MovedOnError):  # dealt with this instant: that stands
+            _update_state(profile, case, brokers, report, today, settings, hold=hold)
+
+
+def _update_state(
+    profile: Profile,
+    case: Case,
+    brokers: dict[str, Broker],
+    report: CycleReport,
+    today: date,
+    settings: Settings,
+    *,
+    hold: bool,
+) -> None:
+    conn = profile.conn
+    if case.status is Status.REPLIED and _overdue(case, today):
+        # They answered, but nobody has said what it meant. A complaint might be wrong.
+        transition(conn, case, Status.NEEDS_YOU, reason="reply needs reading, deadline passed")
+        report.needs_you.append(case.broker_name)
+    elif _complaint_has_had_its_time(case, today, settings):
+        # Never a second formal complaint: the regulator is next, and that is the person's.
+        transition(conn, case, Status.ICO_READY, reason="complaint not put right in time")
+        report.ico_ready.append(case.broker_name)
+    elif _complaint_due(case, today) and not case.contact:
+        # A web-form company with no email: only a person can chase it.
+        transition(conn, case, Status.NEEDS_YOU, reason="deadline passed, no email address")
+        report.needs_you.append(case.broker_name)
+    elif case.status is Status.COMPLAINT_SENT and _due(case, today):
+        transition(conn, case, Status.ICO_READY, reason="complaint period ended")
+        report.ico_ready.append(case.broker_name)
+    elif case.status in (Status.REMOVED, Status.NO_DATA) and _due(case, today):
+        target = Status.AWAITING_FORM if case.method == "form" else _ready(hold)
+        transition(conn, case, target, reason="repeat request due", next_action_on=None)
+        report.resends.append(case.broker_name)
+    elif case.status is Status.BOUNCED:
+        _retry_if_contact_fixed(profile, case, brokers, hold=hold)
 
 
 def _ready(hold: bool) -> Status:
@@ -183,7 +213,10 @@ def _send_complaints(
         refused = [
             c
             for c in all_cases(profile.conn)
-            if c.status is Status.REFUSED and c.contact and not c.complained
+            if c.status is Status.REFUSED
+            and c.contact
+            and not c.complained
+            and deliveries.find(profile.conn, c.id) is None
         ]
         due = refused + due
     remaining = max(0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction))
@@ -204,7 +237,10 @@ def _send_complaints(
             report.complaints_held = 0
             return
         case = find_case(profile.conn, listed.broker_id)  # as it stands now, as the engine reads it
-        if not _still_due(profile, case, on_autopilot):
+        if (
+            not _still_due(profile, case, on_autopilot)
+            or deliveries.find(profile.conn, case.id) is not None
+        ):
             continue
         used = engine.sent_today(profile, jurisdiction) + failed
         if used >= settings.daily_send_limit:
@@ -214,12 +250,23 @@ def _send_complaints(
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
         try:
-            sent = engine.send_complaint(profile, case, transport, grievance=grievance, actor=actor)
+            sent = engine.send_complaint(
+                profile,
+                case,
+                transport,
+                grievance=grievance,
+                actor=actor,
+                may_go=lambda: automatic(profile.settings()) and not watch.autopilot_off(),
+            )
         except MailSendError:
             failed += 1
             report.complaints_held += 1
             continue
-        except engine.ComplaintNotDueError:
+        except (
+            engine.ComplaintNotDueError,
+            deliveries.AlreadyGoingError,
+            deliveries.CalledOffError,
+        ):
             continue  # it changed since the list was made (sent or settled elsewhere): move on
         report.complaints.append(case.broker_name)
         if on_autopilot:
@@ -321,6 +368,7 @@ def run_cycle(
         autopilot.stand_down(profile)
     guard = Guard(watch, profile, on_autopilot=on_autopilot)
     guard.say(READING)
+    already = {case.id for case in unsure.everywhere(profile)}
     _run(
         profile,
         custom.with_custom(profile, brokers),
@@ -334,6 +382,9 @@ def run_cycle(
         lookups=lookups,
         mail_for=mail_for,
     )
+    report.may_have_gone = [
+        case.broker_name for case in unsure.everywhere(profile) if case.id not in already
+    ]
     if guard.stopped:
         report.stopped = guard.stopped
         if guard.stopped == AUTOPILOT_OFF:

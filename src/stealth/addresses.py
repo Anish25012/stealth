@@ -26,7 +26,7 @@ from urllib.robotparser import RobotFileParser
 
 from stealth import autopilot
 from stealth.cases import engine
-from stealth.cases.state import Case, Status, all_cases, get_case, transition
+from stealth.cases.state import Case, MovedOnError, Status, all_cases, get_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.watch import Watch
@@ -36,6 +36,7 @@ from stealth.custom.blocklist import Blocklist
 from stealth.custom.email_extract import EMAIL_RE, registrable
 from stealth.custom.policy_fetch import USER_AGENT, Fetch, Lookup, Page, look_up
 from stealth.db import events
+from stealth.db.connection import one_step
 from stealth.inbox import classifier, responses
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
@@ -183,35 +184,40 @@ def readdress(
         reason = verdict.reason or "No working privacy address was found on their website."
         _log(profile, case, SEARCH_EVENT, contact=old, sent=False, reason=reason)
         return verdict
-    _log(
-        profile,
-        case,
-        SEARCH_EVENT,
-        contact=old,
-        sent=True,
-        address=verdict.address,
-        source=verdict.page,
-        fetched_at=fetched_at,
-        reason=f"found {verdict.address} on {verdict.page}",
-    )
-    queued = transition(
-        profile.conn,
-        case,
-        Status.QUEUED,
-        actor=autopilot.ACTOR,
-        reason=f"{old} bounced; writing again to {verdict.address}",
-        contact=verdict.address,
-    )
-    autopilot.record(
-        profile,
-        queued,
-        "readdress",
-        f"{old} bounced; {verdict.address} was found on {verdict.page} and passed every check",
-        address=verdict.address,
-        page=verdict.page,
-        source=verdict.page,
-        fetched_at=fetched_at,
-    )
+    try:
+        with one_step(profile.conn):
+            _log(
+                profile,
+                case,
+                SEARCH_EVENT,
+                contact=old,
+                sent=True,
+                address=verdict.address,
+                source=verdict.page,
+                fetched_at=fetched_at,
+                reason=f"found {verdict.address} on {verdict.page}",
+            )
+            queued = transition(
+                profile.conn,
+                case,
+                Status.QUEUED,
+                actor=autopilot.ACTOR,
+                reason=f"{old} bounced; writing again to {verdict.address}",
+                contact=verdict.address,
+            )
+            autopilot.record(
+                profile,
+                queued,
+                "readdress",
+                f"{old} bounced; {verdict.address} was found on {verdict.page} "
+                "and passed every check",
+                address=verdict.address,
+                page=verdict.page,
+                source=verdict.page,
+                fetched_at=fetched_at,
+            )
+    except MovedOnError:
+        return None  # dealt with another way while their website was being read: that stands
     return verdict
 
 

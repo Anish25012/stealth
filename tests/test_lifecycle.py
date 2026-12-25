@@ -9,11 +9,12 @@ from email.message import EmailMessage
 
 import pytest
 
-from stealth import cycle
+from stealth import cycle, unsure
 from stealth.cases import engine
+from stealth.cases.deliveries import AlreadyGoingError
 from stealth.cases.state import Status, all_cases, find_case
 from stealth.core import clock
-from stealth.core.errors import ProfileError
+from stealth.core.errors import MayHaveGoneError, ProfileError
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, bounce_of, reply_to
 from stealth.inbox import reread, responses
@@ -478,12 +479,12 @@ def test_complaints_that_wait_for_an_ok_never_list_a_company_already_complained_
 
 @pytest.mark.parametrize("stopped_at", ["keeping a copy", "moving the case"])
 @pytest.mark.parametrize("why", ["late", "refused"])
-def test_a_complaint_that_went_counts_even_if_stealth_stopped_before_noting_it(
+def test_a_complaint_that_went_and_couldnt_be_recorded_is_asked_about(
     world, monkeypatch, stopped_at, why
 ):
     """The email goes, and then keeping a copy or moving the case fails (a full disk, the
-    program closed). The case never reached "complaint sent", and the next daily check used
-    to send it again. Now it counts as sent, and the case still gets to the regulator step."""
+    program closed). It isn't sent again, nobody claims that it went, and once the person says
+    so the case gets to the regulator step."""
     world.cycle()
     go_to(date(2026, 2, 16) if why == "late" else date(2026, 1, 20))
     if why == "refused":
@@ -497,25 +498,25 @@ def test_a_complaint_that_went_counts_even_if_stealth_stopped_before_noting_it(
     monkeypatch.setattr(
         engine, "save_message" if stopped_at == "keeping a copy" else "transition", stop
     )
-    with pytest.raises(OSError):
+    with pytest.raises(MayHaveGoneError):
         engine.send_complaint(world.profile, world.case(), world.transport)
     monkeypatch.undo()
     assert len(formal_complaints(world)) == 1
-    case = world.case()
-    assert case.status is before and case.complaint_on == day
+    assert world.case().status is before and world.case().complaint_on is None
     world.profile.save_settings(autopilot=True)  # which complains about refusals by itself
     for later in (1, 4):
         go_to(day + timedelta(days=later))
         assert world.cycle().complaints == []
-    with pytest.raises(engine.ComplaintNotDueError, match="already"):
+    with pytest.raises(AlreadyGoingError):
         engine.send_complaint(world.profile, world.case(), world.transport)
     assert len(formal_complaints(world)) == 1
-    text = views.explain(world.case(), day + timedelta(days=4), world.profile.settings())
-    assert "A formal complaint went to them on" in text and "won't get a second" in text
-    assert not views.can_complain(world.case(), day + timedelta(days=4))
+    [email] = unsure.find(world.profile)
+    assert email.what == "your formal complaint"
+    unsure.it_went(world.profile, email)
+    assert world.case().status is Status.COMPLAINT_SENT and world.case().complaint_on == day
+    assert unsure.find(world.profile) == []
     go_to(day + timedelta(days=world.profile.settings().ico_ready_days))
     assert world.cycle().ico_ready == ["acme Ltd"]  # and it is not left waiting for ever
-    assert world.case().status is Status.ICO_READY
     assert len(formal_complaints(world)) == 1
 
 

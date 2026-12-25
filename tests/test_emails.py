@@ -56,7 +56,7 @@ def test_check(profile, mail, caplog, monkeypatch):
     mail.send = Mock(wraps=mail.send)
     emails.start_check(profile, OLD.upper(), mail)
     (message,) = mail.sent
-    mail.send.assert_called_once_with(message)
+    mail.send.assert_called_once_with(message, bcc=None)
     assert message["From"] == profile.mail_account().address
     assert message["To"] == OLD and message["Bcc"] is None
     assert message["Subject"] == "Your Stealth code"
@@ -227,7 +227,7 @@ def test_failure_and_delay(profile, mail, cases):
     first, second = cases
     emails.queue(profile, [first.id, second.id], actor="you")
     delay = Mock()
-    mail.send = Mock(side_effect=[MailSendError("failed"), None, None])
+    mail.send = Mock(side_effect=[OSError("the line dropped"), None, None])
     assert emails.send_queued(profile, mail, delay) == (
         [second.broker_name],
         [first.broker_name],
@@ -236,12 +236,25 @@ def test_failure_and_delay(profile, mail, cases):
     delay.assert_called_once_with(profile.settings().send_delay_seconds)
     # A send that failed partway may have left: it isn't queued again, only the person can.
     assert emails.queued(profile) == []
+    assert emails.unsure(profile) == []  # only just now: it may still be on its way
+    emails.retry(profile, [first.id])
+    assert emails.queued(profile) == []
+    clock.set_time(clock.now() + timedelta(minutes=3))
     assert emails.unsure(profile) == [emails.Missing(first, [NEW, MORE])]
     assert emails.send_queued(profile, mail, delay) == ([], [], 0)
     assert mail.send.call_count == 2
     emails.retry(profile, [first.id])
     assert emails.send_queued(profile, mail, delay) == ([first.broker_name], [], 0)
     assert emails.unsure(profile) == []
+
+
+def test_a_follow_up_the_server_refused_goes_at_the_next_check(profile, mail, cases):
+    first, _second = cases
+    emails.queue(profile, [first.id], actor="you")
+    mail.send = Mock(side_effect=[MailSendError("refused"), None])
+    assert emails.send_queued(profile, mail, Mock()) == ([], [first.broker_name], 1)
+    assert emails.unsure(profile, on_the_way=True) == []
+    assert emails.send_queued(profile, mail, Mock()) == ([first.broker_name], [], 0)
 
 
 def test_an_earlier_uncertain_address_is_left_alone_by_a_later_send(profile, mail, cases):
@@ -251,7 +264,7 @@ def test_an_earlier_uncertain_address_is_left_alone_by_a_later_send(profile, mai
         "UPDATE email_followup SET state = 'sending' WHERE case_id = ? AND address = ?",
         (first.id, NEW),
     )
-    mail.send = Mock(side_effect=MailSendError("failed"))
+    mail.send = Mock(side_effect=OSError("the line dropped"))
     emails.send_queued(profile, mail, Mock())
     states = dict(
         profile.conn.execute(

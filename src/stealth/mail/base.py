@@ -14,6 +14,7 @@ from email.message import EmailMessage
 from typing import Protocol
 
 from stealth.core import clock
+from stealth.core.errors import MailAuthError, MailSendError, MayHaveGoneError, NotReachedError
 from stealth.templates.render import Letter
 
 
@@ -24,11 +25,48 @@ class IncomingMail:
 
 
 class Transport(Protocol):
+    """Sends one email at a time, and never repeats one by itself.
+
+    `send` raises one of `DIDNT_GO` when the email certainly didn't go: no connection, the
+    sign-in refused, or a clear "no" from the server. Anything else that goes wrong once the
+    email is being handed over is a `MayHaveGoneError`: a server that has taken an email may
+    never manage to say so. A real one also has `connect`, which reaches the server and signs
+    in, so that nothing slow is left between the last look at whether an email may still go
+    and its going, and `close`, for a connection that isn't used after all."""
+
     # Plain SMTP leaves no copy in the Sent folder, so the person is BCCed for their records.
     # API providers save a sent copy themselves, and a BCC would only burn sending quota.
     wants_bcc: bool
 
     def send(self, message: EmailMessage, bcc: str | None = None) -> None: ...
+
+
+DIDNT_GO = (NotReachedError, MailAuthError, MailSendError)
+
+
+def get_ready(transport: Transport) -> None:
+    """Connect and sign in, if that's a step of its own."""
+    connect = getattr(transport, "connect", None)
+    if connect is not None:
+        connect()
+
+
+def let_go(transport: Transport) -> None:
+    close = getattr(transport, "close", None)
+    if close is not None:
+        close()
+
+
+def hand_over(transport: Transport, message: EmailMessage, bcc: str | None = None) -> None:
+    """Send an email, or say which kind of failure it was: one of `DIDNT_GO`, and it can be
+    tried again, or `MayHaveGoneError`, and only the person can say. Anything unexpected is the
+    second kind."""
+    try:
+        transport.send(message, bcc=bcc)
+    except (*DIDNT_GO, MayHaveGoneError):
+        raise
+    except Exception as exc:
+        raise MayHaveGoneError from exc
 
 
 class Mailbox(Protocol):

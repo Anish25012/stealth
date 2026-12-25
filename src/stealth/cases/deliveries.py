@@ -11,6 +11,7 @@ Nothing here holds the database while an email is on its way.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from email.message import EmailMessage
@@ -23,6 +24,7 @@ from stealth.db.connection import Connection, one_step
 
 # A mail server answers in seconds. After this long, tell the person that it may have gone.
 UNSURE_AFTER = timedelta(minutes=2)
+COMPLAINT = "complaint"
 
 
 class AlreadyGoingError(ProfileError):
@@ -33,6 +35,19 @@ class AlreadyGoingError(ProfileError):
             f"An email to {case.broker_name} was already being sent, so it may have gone.",
             hint="Nothing more was sent. Their page asks you about it if Stealth can't tell.",
         )
+
+
+class CalledOffError(ProfileError):
+    """Autopilot was switched off as one of its emails was about to go, so it didn't."""
+
+    def __init__(self) -> None:
+        super().__init__("Autopilot was switched off, so this email wasn't sent.")
+
+
+def in_doubt(started: datetime | None) -> bool:
+    """Whether an email that was being sent then isn't just on its way. One from the future was
+    noted before the computer's clock was put right, so nobody knows how old it is."""
+    return started is None or abs(clock.now() - started) >= UNSURE_AFTER
 
 
 @dataclass(frozen=True)
@@ -49,16 +64,22 @@ class Delivery:
 
     @property
     def unsure(self) -> bool:
-        """Long enough ago that it isn't just on its way."""
-        return clock.now() - self.started_at >= UNSURE_AFTER
+        return in_doubt(self.started_at)
 
     def still_fits(self, case: Case) -> bool:
         """Whether the case is still where it was, so that the email going moves it on.
-        A reply that was waiting may have been put under Needs you since: that still counts."""
-        same = case.status is self.case_status or (
+        A reply that was waiting may have been put under Needs you since: that still counts.
+
+        A company gets one formal complaint for each request, whatever it answers meanwhile, so
+        whether one went matters until the request is settled."""
+        if case.round != self.case_round:
+            return False
+        if self.what == COMPLAINT:
+            over = (Status.REMOVED, Status.NO_DATA, Status.SKIPPED)
+            return case.complaint_on is None and case.status not in over
+        return case.status is self.case_status or (
             case.status is Status.NEEDS_YOU and self.case_status is Status.REPLIED
         )
-        return same and case.round == self.case_round
 
 
 def _delivery(row: Any) -> Delivery:
@@ -85,12 +106,22 @@ def find(conn: Connection, case_id: int) -> Delivery | None:
 
 
 def claim(
-    conn: Connection, case: Case, message: EmailMessage, *, kind: str, what: str, actor: str
+    conn: Connection,
+    case: Case,
+    message: EmailMessage,
+    *,
+    kind: str,
+    what: str,
+    actor: str,
+    still_due: Callable[[], bool] | None = None,
 ) -> Delivery:
     """Note that this email is about to go. Only one sender can: `AlreadyGoingError` for any
-    other, and for one whose `case` isn't how the case stands now."""
+    other, and for one whose `case` isn't how the case stands now. `still_due` is asked in the
+    same step, for an email that leaves the case as it was."""
     with one_step(conn):
         if get_case(conn, case.id) != case or find(conn, case.id) is not None:
+            raise AlreadyGoingError(case)
+        if still_due is not None and not still_due():
             raise AlreadyGoingError(case)
         conn.execute("DELETE FROM delivery WHERE case_id = ?", (case.id,))  # it no longer matters
         conn.execute(
@@ -121,3 +152,11 @@ def forget(conn: Connection, delivery: Delivery) -> bool:
         (delivery.case_id, delivery.message_id),
     )
     return bool(taken.rowcount)
+
+
+def drop_outlived(conn: Connection, case: Case) -> None:
+    """The case has moved on: a note about an email from before no longer matters, and the
+    email's text isn't kept in it. (An email still on its way is filed all the same.)"""
+    for delivery in noted(conn):
+        if delivery.case_id == case.id and not delivery.still_fits(case):
+            forget(conn, delivery)

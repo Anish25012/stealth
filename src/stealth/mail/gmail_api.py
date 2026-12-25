@@ -16,7 +16,13 @@ from datetime import date, timedelta
 from email.message import EmailMessage
 from typing import Any
 
-from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    MayHaveGoneError,
+    NotReachedError,
+)
 from stealth.core.watch import still_working
 from stealth.mail import google_oauth
 from stealth.mail.base import IncomingMail
@@ -56,29 +62,26 @@ class GmailSession:
         """The token was refused: fetch a fresh one next time."""
         self._access = None
 
-    def call(self, method: str, path: str, body: dict[str, object] | None = None) -> dict[str, Any]:
+    def call(self, method: str, path: str) -> dict[str, Any]:
+        """Read something. Asked again when Google says to wait, so never for sending: that is
+        `GmailApiTransport.send`, which asks once."""
+        assert method == "GET", method
         refreshed = False
-        waits = iter(BACKOFF_SECONDS if method == "GET" else ())
+        waits = iter(BACKOFF_SECONDS)
         while True:
             still_working()
             headers = {"Authorization": f"Bearer {self.access_token()}"}
-            data = None
-            if body is not None:
-                headers["Content-Type"] = "application/json"
-                data = json.dumps(body).encode()
-            status, raw = self.http(method, f"{API}/{path}", headers, data)
+            status, raw = self.http(method, f"{API}/{path}", headers, None)
             if status == 401 and not refreshed:
                 self._access = None  # expired since we fetched it: refresh once and retry
                 refreshed = True
                 continue
             if _rate_limited(status, raw):
-                # Only reads wait: a send over the limit is Gmail's daily cap (see _result).
                 pause = next(waits, None)
-                if pause is not None:
-                    self.sleep(pause)
-                    continue
-                if method == "GET":
+                if pause is None:
                     raise _slow_down()
+                self.sleep(pause)
+                continue
             return self._result(status, raw)
 
     @staticmethod
@@ -137,9 +140,44 @@ class GmailApiTransport:
     def __init__(self, session: GmailSession) -> None:
         self.session = session
 
+    def connect(self) -> None:
+        """An access token, so that nothing but the sending itself is left to do."""
+        try:
+            self.session.access_token()
+        except MailConnectionError as exc:
+            raise NotReachedError(exc.message, exc.hint) from exc
+
+    def close(self) -> None:
+        """Nothing is held open between requests."""
+
     def send(self, message: EmailMessage, bcc: str | None = None) -> None:
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
-        self.session.call("POST", "messages/send", {"raw": raw})
+        body = json.dumps({"raw": raw}).encode()
+        for last in (False, True):
+            self.connect()
+            headers = {
+                "Authorization": f"Bearer {self.session.access_token()}",
+                "Content-Type": "application/json",
+            }
+            still_working()
+            try:
+                status, answer = self.session.http("POST", f"{API}/messages/send", headers, body)
+            except NotReachedError:
+                raise
+            except Exception as exc:  # Google has the message, or may have: nobody can say
+                raise MayHaveGoneError from exc
+            if status == 401 and not last:
+                self.session.expired()  # turned away at the door: once more, with a fresh token
+                continue
+            break
+        if 200 <= status < 300:
+            return
+        if not 400 <= status < 500 or status == 408:  # "I had a problem" isn't "no"
+            raise MayHaveGoneError
+        try:
+            self.session._result(status, answer)
+        except MailConnectionError as exc:  # turned away, in Google's words: it didn't go
+            raise NotReachedError(exc.message, exc.hint) from exc
 
 
 class GmailApiMailbox:

@@ -9,7 +9,13 @@ from datetime import date
 
 import pytest
 
-from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError, ProfileError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    NotReachedError,
+    ProfileError,
+)
 from stealth.mail import gmail_api, google_oauth
 from stealth.mail.base import compose
 from stealth.mail.factory import open_mail
@@ -358,8 +364,8 @@ def test_a_send_over_the_limit_doesnt_wait():
     waited = []
     google = _busy_for(99)
     session = gmail_api.GmailSession(CLIENT, "r", google, sleep=waited.append)
-    with pytest.raises(MailConnectionError):
-        session.call("POST", "messages/send", {"raw": ""})
+    with pytest.raises(NotReachedError, match="slow down"):  # turned away, so it didn't go
+        gmail_api.GmailApiTransport(session).send(compose(_letter(), "a@gmail.com", "b@x.test"))
     assert waited == []
 
 

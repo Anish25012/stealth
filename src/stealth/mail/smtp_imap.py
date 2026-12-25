@@ -17,7 +17,13 @@ from email.message import EmailMessage
 from typing import Any
 
 from stealth.core import tls
-from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    MayHaveGoneError,
+    NotReachedError,
+)
 from stealth.core.watch import still_working
 from stealth.mail.base import IncomingMail
 from stealth.profiles.models import MailAccount
@@ -28,8 +34,8 @@ TIMEOUT_SECONDS = 30
 EHLO_NAME = "localhost"
 
 
-def _connection_error(host: str | None) -> MailConnectionError:
-    return MailConnectionError(
+def _connection_error(host: str | None) -> NotReachedError:
+    return NotReachedError(
         f"Stealth couldn't reach your email provider ({host}).",
         hint="Check your internet connection and the server name, then try again.",
     )
@@ -40,7 +46,7 @@ def _network_error(
     exc: Exception,
     port: int | None = None,
     issuer: Callable[[str, int], str | None] = tls.presented_issuer,
-) -> MailConnectionError:
+) -> NotReachedError:
     """The most useful message for a failed connection. People act on this text alone."""
     if isinstance(exc, ssl.SSLCertVerificationError):
         # Antivirus that can't vouch for a mail server signs it with a root nobody trusts, so the
@@ -48,19 +54,19 @@ def _network_error(
         product = tls.antivirus_named(issuer(host, port)) if host and port else None
         if product:
             where = " (Settings, Antivirus, Email Protection)" if product == "Norton" else ""
-            return MailConnectionError(
+            return NotReachedError(
                 f"Your antivirus ({tls.known_as(product)}) is blocking Stealth's connection "
                 f"to {host}.",
                 hint="Its email scanning re-signs the connection with a certificate it marks "
                 f"as untrusted. Turn off its email scanning{where}, then try again.",
             )
-        return MailConnectionError(
+        return NotReachedError(
             f"Stealth couldn't confirm it was really talking to {host}, so it stopped.",
             hint="Antivirus email or web scanning is the usual cause. Turn off its email scanning, "
             "or use a different network, and try again.",
         )
     if isinstance(exc, smtplib.SMTPServerDisconnected):
-        return MailConnectionError(
+        return NotReachedError(
             f"The connection to {host} was closed before Stealth finished.",
             hint="Antivirus email scanning can do this. Check your app password, then try again.",
         )
@@ -81,6 +87,7 @@ class SmtpTransport:
     def __init__(self, account: MailAccount, password: str) -> None:
         self.account = account
         self.password = password
+        self._ready: smtplib.SMTP | None = None  # signed in, for the next email
 
     def _connect(self) -> smtplib.SMTP:
         host, port = self.account.smtp_host or "", self.account.smtp_port or 587
@@ -94,48 +101,83 @@ class SmtpTransport:
 
     def check(self) -> None:
         """Sign in and straight out again, sending nothing. Used when connecting an account."""
+        self.connect()
+        self.close()
+
+    def connect(self) -> None:
+        # A fresh connection per message: with long pacing delays, providers drop idle sessions.
+        self.close()
+        server = None
         try:
-            with self._connect() as server:
-                server.ehlo_or_helo_if_needed()
-                if self.account.username and server.has_extn("auth"):
-                    server.login(self.account.username, self.password)
-        except smtplib.SMTPAuthenticationError as exc:
-            raise _auth_error() from exc
-        except (OSError, smtplib.SMTPException) as exc:
-            raise _network_error(self.account.smtp_host, exc, self.account.smtp_port) from exc
+            server = self._connect()
+            # has_extn reads what EHLO announced, so EHLO must come first, and STARTTLS
+            # discards it. Without this the login is silently skipped.
+            server.ehlo_or_helo_if_needed()
+            if self.account.username and server.has_extn("auth"):
+                server.login(self.account.username, self.password)
+        except Exception as exc:
+            if server is not None:
+                server.close()
+            if isinstance(exc, smtplib.SMTPAuthenticationError):
+                raise _auth_error() from exc
+            if isinstance(exc, (OSError, smtplib.SMTPException)):
+                raise _network_error(self.account.smtp_host, exc, self.account.smtp_port) from exc
+            raise
+        self._ready = server
+
+    def close(self) -> None:
+        server, self._ready = self._ready, None
+        if server is not None:
+            # Whatever happens to the goodbye, an email the server has taken is taken.
+            with contextlib.suppress(OSError, smtplib.SMTPException):
+                server.quit()
+            server.close()
 
     def send(self, message: EmailMessage, bcc: str | None = None) -> None:
-        # A fresh connection per message: with long pacing delays, providers drop idle sessions.
+        if self._ready is None:
+            self.connect()
+        server = self._ready
+        assert server is not None
         recipients = [str(message["To"])] + ([bcc] if bcc else [])
+        handing_over = False
+        smtp_data = server.data
+
+        def data(msg: Any) -> tuple[int, bytes]:
+            nonlocal handing_over
+            handing_over = True
+            return smtp_data(msg)
+
+        server.data = data  # type: ignore[method-assign]
         try:
-            with self._connect() as server:
-                # has_extn reads what EHLO announced, so EHLO must come first, and STARTTLS
-                # discards it. Without this the login is silently skipped.
-                server.ehlo_or_helo_if_needed()
-                if self.account.username and server.has_extn("auth"):
-                    server.login(self.account.username, self.password)
-                refused = server.send_message(message, to_addrs=recipients)
-            # With a BCC, smtplib only raises if everyone is refused. A company's address failing
-            # while our own copy succeeds comes back here instead, and must not count as sent.
-            if str(message["To"]) in refused:
-                raise MailSendError(
-                    f"Your email provider refused to send to {message['To']}.",
-                    hint="This contact may be out of date.",
-                )
-        except smtplib.SMTPAuthenticationError as exc:
-            raise _auth_error() from exc
+            refused = server.send_message(message, to_addrs=recipients)
         except (smtplib.SMTPRecipientsRefused, smtplib.SMTPSenderRefused) as exc:
             raise MailSendError(
                 f"Your email provider refused to send to {message['To']}.",
                 hint="This contact may be out of date.",
             ) from exc
-        except smtplib.SMTPDataError as exc:
+        except Exception as exc:
+            # The server's own "no" to the message is an answer. Anything else that goes wrong
+            # from here on (the line drops, no answer in time) leaves it unknown.
+            answered_no = isinstance(exc, smtplib.SMTPDataError) and exc.smtp_code >= 300
+            if handing_over and not answered_no:
+                raise MayHaveGoneError from exc
+            if isinstance(exc, smtplib.SMTPDataError):
+                raise MailSendError(
+                    "Your email provider refused this message.",
+                    hint="You may have reached its daily sending limit. Stealth will try again.",
+                ) from exc
+            if isinstance(exc, (OSError, smtplib.SMTPException)):
+                raise _network_error(self.account.smtp_host, exc, self.account.smtp_port) from exc
+            raise
+        finally:
+            self.close()
+        # With a BCC, smtplib only raises if everyone is refused. A company's address failing
+        # while our own copy succeeds comes back here instead, and must not count as sent.
+        if str(message["To"]) in refused:
             raise MailSendError(
-                "Your email provider refused this message.",
-                hint="You may have reached its daily sending limit. Stealth will try again.",
-            ) from exc
-        except (OSError, smtplib.SMTPException) as exc:
-            raise _network_error(self.account.smtp_host, exc, self.account.smtp_port) from exc
+                f"Your email provider refused to send to {message['To']}.",
+                hint="This contact may be out of date.",
+            )
 
 
 class ImapMailbox:

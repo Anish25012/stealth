@@ -33,13 +33,14 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 
 from stealth import autopilot
 from stealth.cases import deliveries
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
-from stealth.core.errors import StealthError
+from stealth.core.errors import MayHaveGoneError, StealthError
 from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
 from stealth.inbox import classifier, responses
@@ -311,19 +312,27 @@ def send_due(
         def also(case: Case, item: FollowUp = item) -> None:
             note(profile, case, item.kind, item.reading, round_=item.case.round)
 
-        actor = autopilot.ACTOR
+        send: Callable[..., Case]
+        if item.kind == "chase":
+            send = responses.send_chase
+        elif item.kind in NEW_KINDS:
+            send = partial(responses.send_follow_up, kind=item.kind)
+        else:
+            send = responses.send_response
+        current = get_case(profile.conn, item.case.id)  # a phone answer may follow another
         try:
-            if item.kind == "chase":
-                responses.send_chase(profile, item.case, transport, actor=actor, also=also)
-            elif item.kind in NEW_KINDS:
-                current = get_case(profile.conn, item.case.id)  # a phone answer may follow another
-                responses.send_follow_up(
-                    profile, current, item.kind, transport, actor=actor, also=also
-                )
-            else:
-                responses.send_response(profile, item.case, transport, actor=actor, also=also)
-        except deliveries.AlreadyGoingError:
-            continue  # somebody else got to it first
+            send(
+                profile,
+                current,
+                transport=transport,
+                actor=autopilot.ACTOR,
+                also=also,
+                may_go=lambda: not watch.autopilot_off() and autopilot.is_on(profile.settings()),
+            )
+        except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
+            continue  # somebody else got to it first, or Autopilot is off since the last look
+        except MayHaveGoneError:
+            continue  # counted by its note, and the person is asked: not "couldn't be sent"
         except StealthError:
             failed.append(item.case.broker_name)
             continue
