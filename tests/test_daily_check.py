@@ -400,6 +400,7 @@ def test_no_repeat_request_goes_while_mail_is_left(bombed):
 
 def test_no_answer_goes_while_mail_is_left(bombed):
     """What they wrote next, still unread, may say that it isn't needed."""
+    go_to(START + timedelta(days=2))  # in time: after the deadline a late question is the person's
     google = bombed.mailbox.session
     google.mail = [
         reply_to(bombed.sent_to(ACME).data, ACME, DETAILS, day=at(START)),

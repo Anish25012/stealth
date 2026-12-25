@@ -85,6 +85,7 @@ def test_a_page_that_says_no_or_cant_be_read_is_not_taken_for_yes(visit, name): 
         "position:absolute;top:-99em",
         "transform:scale(0)",
         "clip-path:inset(100%)",
+        "position:absolute;margin-left:-9999px",
     ],
 )
 def test_words_nobody_can_see_confirm_nothing(visit, style):  # noqa: F811
