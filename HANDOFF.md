@@ -198,7 +198,26 @@ SECOND fresh review is running in `stealth-051-rev2-busy` (probes
 `tests/test_busy2_probe_*.py`); it must pass before release. Known and accepted for now:
 if the line drops after the mail server took a letter, it is retried later, as in 0.5.0.
 
-**Link fixes, rounds two and three (on `links-051`, not merged yet).** Commits
+**Links and busy fixes merged together (ddafd9b), version 0.5.1 and notes (d8719cf).**
+`links-051` (10535ae..4beb60b, bounce fix included) is merged; the one conflict was two
+copies of the same all-or-nothing helper (`state.together` dropped for
+`db.connection.one_step`). Whole suite on ddafd9b: one failure,
+`tests/test_motion.py::test_a_page_following_work_changes_in_place` (scrollY 868 against
+900), which passed 3 of 3 alone: taken as a load flake, to watch on GitHub's machines.
+The reply-timing test passes now. Version is 0.5.1 in `pyproject.toml`,
+`src/stealth/__init__.py`, `site/index.html`; `packaging/release-notes.md` is written for
+ALL THREE link switches off (change its "Still held back" and "Stricter checks" items if
+relays go on). Running now: third link review, attacker (`stealth-051-rev3-attacker`,
+`tests/test_attack3_*.py`) and ordinary use (`stealth-051-rev3-safety`,
+`tests/test_safety3_*.py`), each asked for two verdicts (ship with all off; relays on);
+second review of the busy fixes (`stealth-051-rev2-busy`). Not built in the bounce fix:
+a Needs you item for a bounce that carries nothing of ours (shown on the company's page
+only). Still to do before release: act on the three reviews; CLAUDE.md's held-back
+paragraph; push the branch, draft PR, GitHub's builds and the 0.5.0 -> 0.5.1 update
+check (`packaging/upgrade_check/compare.py` should still pass: on its non-Gmail mailbox
+the relay link is still "held" with "another website" in the reason), read its artifact.
+
+**Link fixes, rounds two and three (merged: see above).** Commits
 10535ae..53740dd: new `inbox/sender.py` (raw headers, a tokenizer for Gmail's
 Authentication-Results that accepts quotes only as the whole value of five named
 properties, From on the company's domain, addressed to the person), the address check at
