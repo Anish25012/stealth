@@ -10,7 +10,7 @@
   </div>
 </div>
 {{ error_summary(errors) }}
-<form method="post" action="/setup/details" class="card">
+<form method="post" action="/setup/details" class="card" data-anytime>
   {{ csrf_field(csrf) }}
   {{ field("name", "Full name", errors, values, autocomplete="name", required=True) }}
   <div class="field{% if errors.country %} has-error{% endif %}">

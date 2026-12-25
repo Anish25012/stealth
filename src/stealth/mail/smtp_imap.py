@@ -18,6 +18,7 @@ from typing import Any
 
 from stealth.core import tls
 from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
+from stealth.core.watch import still_working
 from stealth.mail.base import IncomingMail
 from stealth.profiles.models import MailAccount
 
@@ -200,6 +201,7 @@ class ImapMailbox:
         _, data = server.search(None, "SINCE", stamp)
         found = []
         for number in (data[0] or b"").split():
+            still_working()
             _, parts = server.fetch(number.decode(), "(BODY.PEEK[])")
             for part in parts:
                 if isinstance(part, tuple):

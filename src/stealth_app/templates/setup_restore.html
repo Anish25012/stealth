@@ -16,7 +16,7 @@
 </div>
 {{ error_summary(errors) }}
 {% if backups is none %}
-<form method="post" action="/setup/restore/google" class="card">
+<form method="post" action="/setup/restore/google" class="card" data-anytime>
   {{ csrf_field(csrf) }}
   <div class="button-row">
     <button class="button" type="submit">Sign in with Google</button>
@@ -32,7 +32,7 @@
   <p><a class="button secondary" href="/setup">Set up Stealth again</a></p>
 </section>
 {% else %}
-<form method="post" action="/setup/restore" class="card">
+<form method="post" action="/setup/restore" class="card" data-alone>
   {{ csrf_field(csrf) }}
   <fieldset>
     <legend>Backup</legend>

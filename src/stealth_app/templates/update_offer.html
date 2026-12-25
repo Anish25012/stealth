@@ -1,7 +1,7 @@
 {# The sheet app.js shows when there's a newer version. Closing it any other way is "Not now". #}
 {% from "_macros.html" import csrf_field, icon %}
 <dialog class="sheet" id="update-offer" aria-labelledby="update-offer-h">
-  <form method="post" action="/updates/install">
+  <form method="post" action="/updates/install" data-alone>
     {{ csrf_field(csrf) }}<input type="hidden" name="version" value="{{ new_app }}">
     <span class="glyph l tone-accent">{{ icon("download", "l") }}</span>
     <h2 id="update-offer-h">Stealth {{ new_app }} is available. Install now?</h2>

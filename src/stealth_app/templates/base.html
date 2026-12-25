@@ -55,6 +55,8 @@
     <header class="toolbar">
       <div class="toolbar-start">{% block toolbar_start %}{% endblock %}</div>
       <div class="toolbar-end">
+        {# What Stealth is doing, on every page. app.js keeps it current. #}
+        <p class="at-work" role="status" aria-live="polite" data-at-work>{% if working %}<span class="spinner" aria-hidden="true"></span><span>{{ working }}</span>{% endif %}</p>
         {% block toolbar_end %}{% endblock %}
         <form method="post" action="/settings/theme" class="theme-switch" role="group" aria-label="Light or dark">
           {{ csrf_field(csrf) }}<input type="hidden" name="back" value="{{ path }}">
@@ -64,7 +66,7 @@
         </form>
         {% if demo %}
         <span class="demo-chip" role="note">{{ icon("sparkles") }}<span>Demo: made-up data, nothing is sent</span></span>
-        <form method="post" action="/demo/stop">
+        <form method="post" action="/demo/stop" data-anytime>
           {{ csrf_field(csrf) }}
           <button class="button secondary small" type="submit">Leave the demo</button>
         </form>

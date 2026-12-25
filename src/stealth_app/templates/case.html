@@ -238,7 +238,7 @@
 <div class="balanced">
   {{ actions }}
     {% if forms_mode(settings) != "off" and case.method == "form" %}
-    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/forms">
+    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/forms" data-anytime>
       {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button secondary" type="submit">{% if case.broker_id in settings.forms_off %}Fill in this company's form for me{% else %}Don't fill in this company's form for me{% endif %}</button>
     </form>

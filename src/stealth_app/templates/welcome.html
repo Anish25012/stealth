@@ -28,7 +28,7 @@
     <h2 id="try">See how it works first</h2>
     <p class="muted">Try Stealth with made-up details and pretend companies. Nothing is sent
     anywhere, and the demo is deleted when you leave it or close Stealth.</p>
-    <form method="post" action="/demo/start">
+    <form method="post" action="/demo/start" data-anytime>
       {{ csrf_field(csrf) }}
       <button class="button secondary large" type="submit">{{ icon("play") }} Try the demo</button>
     </form>

@@ -11,7 +11,7 @@
   </div>
   <div class="page-actions">
     <a class="button quiet" href="/recovery">{{ icon("triangle-alert") }} Something's gone wrong</a>
-    <form method="post" action="/cycle">
+    <form method="post" action="/cycle" data-alone>
       {{ csrf_field(csrf) }}
       <button class="button" type="submit"{% if running %} disabled aria-disabled="true"{% endif %}>{{ icon("refresh-cw") }} Check now</button>
     </form>
@@ -20,6 +20,10 @@
 
 {% if running %}
 <div class="notice" role="status">{{ icon("refresh-cw") }}<p>Stealth is working: <a href="/jobs/{{ running.id }}">{{ running.title }}</a>.</p></div>
+{% endif %}
+
+{% if note %}
+<div class="notice good" role="status">{{ icon("circle-check") }}<p>{{ note }}</p></div>
 {% endif %}
 
 {% if not settings.autopilot_explained %}{{ autopilot_intro(settings, csrf, autopilot_suggest) }}{% endif %}

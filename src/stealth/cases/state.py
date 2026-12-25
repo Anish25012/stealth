@@ -38,7 +38,8 @@ _OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.REFUSED, S.NEED
 
 TRANSITIONS: dict[Status, set[Status]] = {
     S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
-    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED},
+    # DRAFT: Autopilot queued it and was switched off before it went (`autopilot.stand_down`).
+    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED, S.DRAFT},
     # QUEUED: Stealth found a privacy address on their site, so the letter goes by email.
     S.AWAITING_FORM: {S.SENT, S.SKIPPED, S.QUEUED},
     # ICO_READY from SENT or EXTENDED: waiting again after this round's formal complaint, and

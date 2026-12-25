@@ -17,6 +17,7 @@ from email.message import EmailMessage
 from typing import Any
 
 from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
+from stealth.core.watch import still_working
 from stealth.mail import google_oauth
 from stealth.mail.base import IncomingMail
 
@@ -59,6 +60,7 @@ class GmailSession:
         refreshed = False
         waits = iter(BACKOFF_SECONDS if method == "GET" else ())
         while True:
+            still_working()
             headers = {"Authorization": f"Bearer {self.access_token()}"}
             data = None
             if body is not None:

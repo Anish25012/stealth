@@ -15,6 +15,7 @@ from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import StealthError
 from stealth.core.paths import ensure_private_dir
+from stealth.core.watch import Watch
 from stealth.db import events
 from stealth.forms.plan import Plan, plan
 from stealth.forms.window import FormWindow
@@ -226,10 +227,12 @@ def run(
     *,
     limit: int,
     skip: Callable[[Case], bool] | None = None,
+    watch: Watch | None = None,
 ) -> Report:
     report = Report()
+    watch = watch or Watch()
     for c in waiting(profile, brokers, skip):
-        if limit <= 0:
+        if limit <= 0 or not watch.step():
             break
         # Never retry a possibly delivered request during the next daily cycle.
         if _tried(profile, c):

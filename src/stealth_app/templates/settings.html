@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from "_macros.html" import help, icon, avatar, csrf_field %}
 {% block main %}
-{% macro saved_note(key) %}{% if saved == key %}<span class="saved" role="status">{{ icon("circle-check", "s") }} Saved</span>{% endif %}{% endmacro %}
+{% macro saved_note(key) %}{% if saved == key %}<span class="saved" role="status">{{ icon("circle-check", "s") }} Saved{% if saved_more %}. {{ saved_more }}{% endif %}</span>{% endif %}{% endmacro %}
 <div class="page-head">
   <div>
     <h1>Settings</h1>
@@ -58,7 +58,7 @@
       OK.{% endif %}</p>
     </div>
   </div>
-  <form method="post" action="/settings/automation">
+  <form method="post" action="/settings/automation" data-anytime>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-auto_run">Check every day</label>
@@ -96,7 +96,7 @@
     </div>
   </div>
   {% include "_autopilot_text.html" %}
-  <form method="post" action="/settings/autopilot">
+  <form method="post" action="/settings/autopilot" data-anytime>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-autopilot">Autopilot</label>
@@ -115,7 +115,7 @@
 
 <section class="card" aria-labelledby="forms-h">
   <h2 id="forms-h">Web forms</h2>
-  <form class="stack" method="post" action="/settings/forms">
+  <form class="stack" method="post" action="/settings/forms" data-anytime>
     {{ csrf_field(csrf) }}
     {% set held = not forms_available() %}
     {% set locked = not offer and forms_mode(settings) != "auto" %}
@@ -149,7 +149,7 @@
       complaint to it. Normally the complaint waits under Needs you until you send it.</p>
     </div>
   </div>
-  <form method="post" action="/settings/complaints">
+  <form method="post" action="/settings/complaints" data-anytime>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <div>
@@ -226,12 +226,12 @@
       <div><dt>Last backup</dt><dd>{{ settings.last_backup[:10] if settings.last_backup else "None yet" }}</dd></div>
       {% if settings.last_backup_result %}<div><dt>Last try</dt><dd>{{ settings.last_backup_result }}</dd></div>{% endif %}
     </dl>
-    <form method="post" action="/settings/backup" class="stack">
+    <form method="post" action="/settings/backup" class="stack" data-anytime>
       {{ csrf_field(csrf) }}
       <div class="choice"><input type="checkbox" id="f-backup" name="backup_drive" value="yes"{% if settings.backup_drive %} checked{% endif %}><label for="f-backup">Back up to Google Drive every week</label></div>
       <div class="button-row">
         <button class="button secondary" type="submit" aria-label="Save backups settings">Save</button>{{ saved_note("backup") }}
-        <button class="button secondary" type="submit" name="now" value="yes">Back up now</button>
+        <button class="button secondary" type="submit" name="now" value="yes" data-waits>Back up now</button>
       </div>
     </form>
   </section>
@@ -280,13 +280,13 @@
   </ol>
   <p class="muted small">{% if phone.session %}A phone is connected. {% endif %}Phone view ends at {{ phone.ends_text }}.
   The certificate's SHA-256 fingerprint, if your browser shows one: <span class="fingerprint">{{ phone.fingerprint }}</span></p>
-  <form method="post" action="/phone/stop" class="button-row">
+  <form method="post" action="/phone/stop" class="button-row" data-anytime>
     {{ csrf_field(csrf) }}
     <button class="button secondary" type="submit">{{ icon("x") }} Turn off phone view</button>
   </form>
   {% else %}
   <p class="muted small">The first time, Windows may ask whether Stealth can use private networks. Allow it, or your phone can't connect.</p>
-  <form method="post" action="/phone/start" class="button-row">
+  <form method="post" action="/phone/start" class="button-row" data-anytime>
     {{ csrf_field(csrf) }}
     <button class="button secondary" type="submit">{{ icon("play") }} Turn on phone view</button>
   </form>
@@ -313,7 +313,7 @@
     download it from GitHub, check it's genuine and open the installer. Your data is kept.
     <a href="{{ updates.latest_url }}" target="_blank" rel="noopener noreferrer">What's new</a> (opens in your web browser)</p>
   </div>
-  <form method="post" action="/updates/install" class="button-row">
+  <form method="post" action="/updates/install" class="button-row" data-alone>
     {{ csrf_field(csrf) }}<input type="hidden" name="version" value="{{ new_app }}">
     <button class="button" type="submit">{{ icon("download") }} Install Stealth {{ new_app }}</button>
   </form>
@@ -324,7 +324,7 @@
     <a href="{{ updates.latest_url }}" target="_blank" rel="noopener noreferrer">Download it from GitHub</a> (opens in your web browser), then run the installer. Your data is kept.</p>
   </div>
   {% endif %}
-  <form method="post" action="/settings/updates">
+  <form method="post" action="/settings/updates" data-anytime>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-check_updates">Check for new versions and company lists when Stealth starts, and every day</label>
@@ -338,7 +338,7 @@
     <div><dt>Last checked</dt><dd>{{ updates.checked|when if updates.checked else "Not yet" }}</dd></div>
   </dl>
   {% if updates.result %}<p class="muted small">{{ updates.result }}</p>{% endif %}
-  <form method="post" action="/updates/check" class="button-row">
+  <form method="post" action="/updates/check" class="button-row" data-anytime>
     {{ csrf_field(csrf) }}
     <button class="button secondary" type="submit">{{ icon("refresh-cw") }} Check now</button>
   </form>

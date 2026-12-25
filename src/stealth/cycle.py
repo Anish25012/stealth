@@ -19,9 +19,11 @@ from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import Case, Status, all_cases, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import MailSendError, StealthError
+from stealth.core.watch import READING, SEND_SECONDS, SENDING, Stopped, Watch
 from stealth.custom import store as custom
 from stealth.forms import flow
 from stealth.forms.window import FormWindow
+from stealth.guard import AUTOPILOT_OFF, Guard
 from stealth.inbox.processor import InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
 from stealth.profiles.models import MailAccount, Settings
@@ -50,6 +52,7 @@ class CycleReport:
     needs_you: list[str] = field(default_factory=list)
     resends: list[str] = field(default_factory=list)
     send: engine.SendReport = field(default_factory=engine.SendReport)
+    stopped: str | None = None  # why it ended before doing everything, in words to show
 
 
 def _overdue(case: Case, today: date) -> bool:
@@ -146,20 +149,32 @@ def _retry_if_contact_fixed(
         )
 
 
+def _still_due(profile: Profile, case: Case, on_autopilot: bool) -> bool:
+    if case.status is Status.REFUSED:  # only Autopilot complains about a refusal by itself
+        return on_autopilot and not case.complained
+    return _complaint_due(case, clock.local_date(jurisdiction_of(profile).tz))
+
+
 def _send_complaints(
-    profile: Profile, transport: Transport, sleep: Sleep, report: CycleReport
+    profile: Profile, transport: Transport, watch: Guard, report: CycleReport, on_autopilot: bool
 ) -> None:
     """Complaints for missed deadlines: sent only if the person turned that on.
 
     Otherwise they wait for the person's OK (`stealth complain`, or the button in the app).
+    `on_autopilot` is how the check began: switched on part-way, it starts at the next one.
     """
+
+    def automatic(settings: Settings) -> bool:
+        if on_autopilot:
+            return autopilot.complaints_automatic(settings)
+        return settings.auto_complaints
+
     jurisdiction = jurisdiction_of(profile)
     settings = profile.settings()
     due = complaints_awaiting_approval(profile)
-    if not autopilot.complaints_automatic(settings):
+    if not automatic(settings):
         report.complaints_waiting = [c.broker_name for c in due]
         return
-    on_autopilot = autopilot.is_on(settings)
     if on_autopilot:
         # A refusal gets the same formal complaint, with the refusal as the grievance.
         refused = [
@@ -170,15 +185,37 @@ def _send_complaints(
         due = refused + due
     remaining = max(0, settings.daily_send_limit - engine.sent_today(profile, jurisdiction))
     report.complaints_held = max(0, len(due) - remaining)
-    for index, case in enumerate(due[:remaining]):
-        if index:
-            sleep(settings.send_delay_seconds)
-        case = find_case(profile.conn, case.broker_id)  # as it stands now, as the engine reads it
+    failed = 0
+    todays = due[:remaining]
+    attempted = False
+    for number, listed in enumerate(todays):
+        delay = settings.send_delay_seconds
+        watch.progress(number, len(todays), delay + SEND_SECONDS)
+        if not watch.step(delay if attempted else None):
+            return
+        attempted = False
+        # The person may have changed the setting, or dealt with the company, meanwhile.
+        settings = profile.settings()
+        if not automatic(settings):
+            report.complaints_waiting = [
+                c.broker_name for c in complaints_awaiting_approval(profile)
+            ]
+            report.complaints_held = 0
+            return
+        case = find_case(profile.conn, listed.broker_id)  # as it stands now, as the engine reads it
+        if not _still_due(profile, case, on_autopilot):
+            continue
+        used = engine.sent_today(profile, jurisdiction) + failed
+        if used >= settings.daily_send_limit:
+            report.complaints_held += len(todays) - number
+            return
+        attempted = True
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
         try:
             sent = engine.send_complaint(profile, case, transport, grievance=grievance, actor=actor)
         except MailSendError:
+            failed += 1
             report.complaints_held += 1
             continue
         except engine.ComplaintNotDueError:
@@ -196,7 +233,7 @@ def _extra_mail(
     profile: Profile,
     brokers: dict[str, Broker],
     mail_for: MailFor,
-    sleep: Sleep,
+    watch: Guard,
     report: CycleReport,
     automatic: bool,
 ) -> None:
@@ -210,8 +247,15 @@ def _extra_mail(
         try:
             _, mailbox = mail_for(profile, account)
             inbox = process_inbox(
-                profile, mailbox, brokers, own=account.address, follow_links=automatic
+                profile,
+                mailbox,
+                brokers,
+                own=account.address,
+                follow_links=automatic,
+                watch=watch,
             )
+        except Stopped:
+            raise
         except StealthError:
             report.extra_mailboxes_failed += 1
             continue
@@ -222,7 +266,7 @@ def _extra_mail(
         report.inbox.resolved.extend(inbox.resolved)
         report.inbox.acknowledged.extend(inbox.acknowledged)
         report.inbox.verified.extend(inbox.verified)
-    if not working:
+    if not working or not watch.carry_on():
         return
     if automatic:
         pairs = [
@@ -233,7 +277,11 @@ def _extra_mail(
         ]
         if pairs:
             senders.queue(profile, pairs, actor=autopilot.ACTOR)
-    sent, failed, waiting = senders.send_queued(profile, lambda a: mail_for(profile, a)[0], sleep)
+    if profile.conn.execute("SELECT 1 FROM sender_request WHERE state = 'queued'").fetchone():
+        watch.say(SENDING)
+    sent, failed, waiting = senders.send_queued(
+        profile, lambda a: mail_for(profile, a)[0], watch.pause, watch
+    )
     report.email_followups.extend(sent)
     report.email_followups_failed.extend(failed)
     report.email_followups_waiting += waiting
@@ -250,38 +298,112 @@ def run_cycle(
     make_window: Callable[[], FormWindow] | None = None,
     lookups: addresses.Lookups | None = None,
     mail_for: MailFor = senders.open_mail,
+    watch: Watch | None = None,
 ) -> CycleReport:
     """A live cycle. See `engine.send_requests` for what `hold_for_approval` changes.
 
     With `lookups` (the desktop app), Autopilot also finds new addresses by itself: see
     `addresses`. Without them, bounces and named controllers wait for the person.
+
+    With `watch` (the desktop app too), it says what it is doing, lets the person's own changes
+    in between emails, and waits the way the app does, not with `sleep`. If Autopilot was on
+    and is switched off part-way, nothing more is sent, of any kind: what Autopilot had lined
+    up goes back to the person, and `CycleReport.stopped` says so.
     """
     report = CycleReport()
-    brokers = custom.with_custom(profile, brokers)
+    watch = watch or Watch(sleep)
+    if watch.autopilot_off() and autopilot.is_on(profile.settings()):
+        profile.save_settings(autopilot=False)  # switched off, and the saving of it was held up
     on_autopilot = autopilot.is_on(profile.settings())
-    report.inbox = process_inbox(profile, mailbox, brokers, follow_links=on_autopilot)
-    _extra_mail(profile, brokers, mail_for, sleep, report, on_autopilot)
+    if not on_autopilot:
+        autopilot.stand_down(profile)
+    guard = Guard(watch, profile, on_autopilot=on_autopilot)
+    guard.say(READING)
+    _run(
+        profile,
+        custom.with_custom(profile, brokers),
+        transport,
+        mailbox,
+        guard,
+        report,
+        on_autopilot=on_autopilot,
+        hold_for_approval=hold_for_approval,
+        make_window=make_window,
+        lookups=lookups,
+        mail_for=mail_for,
+    )
+    if guard.stopped:
+        report.stopped = guard.stopped
+        if guard.stopped == AUTOPILOT_OFF:
+            _forget_unsent(report, autopilot.stand_down(profile))
+    return report
+
+
+def _forget_unsent(report: CycleReport, held: list[str]) -> None:
+    """Letters lined up earlier in this check didn't go after all, so they aren't reported."""
+    for names in (report.addresses.readdressed, report.addresses.redirected, report.reach.switched):
+        names[:] = [name for name in names if name not in held]
+
+
+def _run(
+    profile: Profile,
+    brokers: dict[str, Broker],
+    transport: Transport,
+    mailbox: Mailbox,
+    watch: Guard,
+    report: CycleReport,
+    *,
+    on_autopilot: bool,
+    hold_for_approval: bool,
+    make_window: Callable[[], FormWindow] | None,
+    lookups: addresses.Lookups | None,
+    mail_for: MailFor,
+) -> None:
+    """The steps of a cycle, in order. Each may find it has been told to stop."""
+    report.inbox = process_inbox(profile, mailbox, brokers, follow_links=on_autopilot, watch=watch)
+    if not watch.carry_on():
+        return
+    _extra_mail(profile, brokers, mail_for, watch, report, on_autopilot)
+    if not watch.carry_on():
+        return
+    watch.say(SENDING)
     if on_autopilot:
-        report.followups, report.followups_failed = followups.send_due(profile, transport, sleep)
+        report.followups, report.followups_failed = followups.send_due(
+            profile, transport, watch.pause, watch
+        )
         if lookups is not None:
-            report.addresses = addresses.run(profile, brokers, lookups)
-            report.reach = reach.run(profile, brokers, lookups)
-    sent_extra, failed, waiting = emails.send_queued(profile, transport, sleep)
+            report.addresses = addresses.run(profile, brokers, lookups, watch)
+            report.reach = reach.run(profile, brokers, lookups, watch)
+    sent_extra, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
     report.email_followups.extend(sent_extra)
     report.email_followups_failed.extend(failed)
     report.email_followups_waiting += waiting
+    if not watch.carry_on():
+        return
     _update_states(profile, brokers, report, hold=hold_for_approval)
-    _send_complaints(profile, transport, sleep, report)
-    approved = _autopilot_batch(profile, brokers) if hold_for_approval else []
+    _send_complaints(profile, transport, watch, report, on_autopilot)
+    if not watch.carry_on():
+        return
+    batch = _autopilot_batch(profile, brokers) if hold_for_approval and on_autopilot else []
+    approved = {case.id for case in batch}
+
+    def on_sent(case: Case) -> None:
+        if case.id in approved:
+            what = "repeat" if case.round > 1 else "request"
+            autopilot.record(profile, case, what, f"sent to {case.contact}")
+            report.autopilot_sent.append(case.broker_name)
+
     report.send = engine.send_requests(
-        profile, brokers, transport, sleep=sleep, hold_for_approval=hold_for_approval
+        profile,
+        brokers,
+        transport,
+        sleep=watch.pause,
+        hold_for_approval=hold_for_approval,
+        watch=watch,
+        on_sent=on_sent,
     )
-    for case in approved:
-        sent = find_case(profile.conn, case.broker_id)
-        if sent.status is Status.SENT and sent.last_request_on:
-            what = "repeat" if sent.round > 1 else "request"
-            autopilot.record(profile, sent, what, f"sent to {sent.contact}")
-            report.autopilot_sent.append(sent.broker_name)
+    if not watch.carry_on():
+        return
     settings = profile.settings()
     if flow.mode(settings) == "auto" and make_window is not None:
         report.forms = flow.run(
@@ -295,6 +417,7 @@ def run_cycle(
                 case.broker_id in brokers
                 and relevance.unlikely(profile, case, brokers[case.broker_id])
             ),
+            watch=watch,
         )
         for ids, message in [
             (report.forms.sent, "Form sent to {}."),
@@ -303,7 +426,6 @@ def run_cycle(
             report.form_lines.extend(
                 message.format(find_case(profile.conn, key).broker_name) for key in ids
             )
-    return report
 
 
 def _autopilot_batch(profile: Profile, brokers: dict[str, Broker]) -> list[Case]:

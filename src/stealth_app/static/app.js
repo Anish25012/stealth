@@ -11,6 +11,128 @@ document.querySelectorAll("[data-back]").forEach((button) => {
   button.addEventListener("click", () => history.back());
 });
 
+// What Stealth is doing. A daily check can take many minutes, so every page says when one is
+// running (the note in the toolbar), and a form that has to wait its turn waits here, on the same
+// page, with what was typed left alone. `data-anytime` forms never wait; `data-alone` ones can't
+// go in a gap between two emails, only when the work is over (but their `data-gap` button can).
+const askStatus = async (query = "") => {
+  try {
+    const answer = await fetch(`/status${query}`, { signal: AbortSignal.timeout(5000) });
+    if (!answer.ok) return null;
+    const now = await answer.json();
+    showWork(now.doing);
+    return now;
+  } catch {
+    return null; // no answer: whoever asked carries on as if nothing were running
+  }
+};
+const showWork = (doing) => {
+  const note = document.querySelector("[data-at-work]");
+  if (!note || note.textContent.trim() === (doing || "")) return;
+  if (!doing) return void note.replaceChildren();
+  const spinner = Object.assign(document.createElement("span"), { className: "spinner" });
+  spinner.setAttribute("aria-hidden", "true");
+  const words = Object.assign(document.createElement("span"), { textContent: doing });
+  note.replaceChildren(spinner, words);
+};
+(() => {
+  const note = document.querySelector("[data-at-work]");
+  if (!note) return;
+  const again = () => setTimeout(() => look(), note.textContent.trim() ? 2000 : 10000);
+  let timer = again();
+  const look = async () => {
+    if (document.hidden) return void (timer = null); // picked up again when it's looked at
+    await askStatus();
+    timer = again();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && timer === null) timer = setTimeout(look, 0);
+  });
+})();
+
+const turnTaken = new WeakSet(); // forms whose turn has come: the next submit goes through
+const turnWaits = new WeakMap(); // forms waiting, and how to stop
+const pauseFor = (ms) => new Promise((done) => setTimeout(done, ms));
+function ourTurn(form, button) {
+  if ("anytime" in form.dataset && !("waits" in (button?.dataset || {}))) return true;
+  if (form.dataset.sent) return true; // a second press, dropped below
+  if (turnTaken.delete(form)) return true;
+  if (!turnWaits.has(form)) waitForTurn(form, button);
+  return false;
+}
+async function waitForTurn(form, button) {
+  const alone = "alone" in form.dataset && !("gap" in (button?.dataset || {}));
+  const page = "busy" in form.dataset; // the page that is only for waiting
+  const wait = { over: false };
+  turnWaits.set(form, wait);
+  const stop = () => {
+    wait.over = true;
+    wait.note?.remove();
+    turnWaits.delete(form);
+    removeEventListener("pagehide", stop);
+  };
+  addEventListener("pagehide", stop);
+  let now = await askStatus(alone ? "?alone=1" : "");
+  while (now?.busy && !wait.over) {
+    if (page) {
+      const line = document.querySelector("[data-busy-now]");
+      if (line.textContent !== now.say) line.textContent = now.say;
+    } else {
+      wait.note ??= waitingNote(button, stop);
+      const saves = /^\s*(save|add|change|remove)\b/i.test(button?.textContent || "");
+      const text =
+        `${now.say} ${saves ? "Your change will be saved" : "This will go ahead"} as soon as ` +
+        `${alone ? "that's done" : "there's a gap"}. Keep this page open.`;
+      if (!wait.note.isConnected) placeNote(form, button, wait.note); // a page that updates itself drops it
+      const line = wait.note.querySelector("p");
+      if (line.textContent !== text) line.textContent = text;
+    }
+    await pauseFor(1000);
+    if (!form.isConnected) stop();
+    if (!wait.over) now = await askStatus(alone ? "?alone=1" : "?want=1");
+  }
+  if (wait.over) return;
+  stop();
+  turnTaken.add(form);
+  form.requestSubmit(button?.isConnected && button.form === form ? button : null);
+  turnTaken.delete(form); // still there if the browser found a field to put right
+}
+function waitingNote(button, stop) {
+  const note = document.createElement("div");
+  note.className = "waiting-turn";
+  note.innerHTML =
+    `<span class="spinner" aria-hidden="true"></span><p role="status"></p>` +
+    `<button class="button secondary small" type="button"></button>`;
+  const cancel = note.querySelector("button");
+  cancel.textContent = /^\s*save\b/i.test(button?.textContent || "") ? "Don't save" : "Cancel";
+  cancel.addEventListener("click", () => {
+    stop();
+    button?.focus();
+  });
+  return note;
+}
+function placeNote(form, button, note) {
+  // Right under the button pressed, or under the form if its buttons have no row of their own.
+  const row = button?.closest(".button-row");
+  (row && row !== form && form.contains(row) ? row : form).after(note);
+}
+// The page for a form that was sent but had to wait: it goes again by itself when it can. Not
+// for ever, though, if it keeps coming back here: then it's up to "Try again".
+(() => {
+  const form = document.querySelector("form[data-busy]");
+  if (!form) return;
+  const key = `stealth-again:${form.getAttribute("action")}`;
+  let tries = 0;
+  try {
+    const [count, at] = (sessionStorage.getItem(key) || "0 0").split(" ").map(Number);
+    tries = Date.now() - at < 60000 ? count : 0;
+    sessionStorage.setItem(key, `${tries + 1} ${Date.now()}`);
+  } catch {
+    return; // nothing to count with
+  }
+  if (tries < 5) setTimeout(() => ourTurn(form, null), 1500);
+})();
+
 // One press is one action. A second press of the same button while the first is still on its
 // way (a double-click, an impatient Enter) is dropped, so nothing is done or sent twice and no
 // "that didn't work" page turns up for something that did. `data-done` says what to confirm on
@@ -18,6 +140,7 @@ document.querySelectorAll("[data-back]").forEach((button) => {
 document.addEventListener("submit", (event) => {
   const form = event.target;
   if (form.method !== "post" || form.matches(".theme-switch, .theme-choice")) return;
+  if (!ourTurn(form, event.submitter)) return void event.preventDefault();
   if (form.dataset.sent) return void event.preventDefault();
   queueMicrotask(() => {
     if (event.defaultPrevented) return;
@@ -53,7 +176,7 @@ addEventListener("pageshow", (event) => {
   let place = "";
   try {
     place = sessionStorage.getItem("stealth-place") || "";
-    if (!document.querySelector("main [role='alert'] .empty")) sessionStorage.removeItem("stealth-place");
+    if (!document.querySelector("main [role='alert'] .empty, [data-busy-now]")) sessionStorage.removeItem("stealth-place");
   } catch {
     // no storage
   }
@@ -138,6 +261,7 @@ function toast(text, tone = "good") {
 }
 (() => {
   let done = null;
+  if (document.querySelector("[data-busy-now]")) return; // it hasn't happened yet: keep it
   try {
     done = sessionStorage.getItem("stealth-done");
     sessionStorage.removeItem("stealth-done");

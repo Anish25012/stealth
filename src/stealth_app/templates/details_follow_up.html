@@ -10,7 +10,7 @@
     {{ "its" if waiting|length == 1 else "their" }} letter didn't mention it.</p>
   </div>
 </div>
-<form method="post" action="/details/follow-up">
+<form method="post" action="/details/follow-up" data-alone>
   {{ csrf_field(csrf) }}
   <section class="card" aria-labelledby="fu-h">
     <h2 id="fu-h">Send a short follow-up</h2>
@@ -46,7 +46,7 @@
     </div>
   </div>
   <div class="button-row follow-up-actions">
-    <button class="button secondary" type="submit" name="choice" value="skip">Don't send a follow-up</button>
+    <button class="button secondary" type="submit" name="choice" value="skip" data-gap>Don't send a follow-up</button>
     <button class="button" type="submit" name="choice" value="send">{{ icon("send") }} Send to the ticked companies</button>
   </div>
 </form>
