@@ -127,6 +127,14 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - With Autopilot off, approve-before-send applies in the desktop app; the CLI's
   `send --live --yes` counts as approval. Complaints wait too (Needs you, or
   `stealth complain <id>`), unless "Send complaints automatically" (`auto_complaints`) is on.
+- Switching Autopilot off stops whatever is being sent at that moment, emails the person
+  approved included: those stay approved, go at the next check, and the page says how many wait
+  (`dashboard.set_autopilot`, `OffSwitch.stop_work`). Every email gets one last look
+  (`Watch.carry_on`) after it is noted and before it is handed over, and "stopped" is said only
+  when nothing is on its way.
+- An email that may have gone keeps its question, its place in the day's limit and its text
+  until the person answers ("It went" files the copy as of when it was sent). The first one ends
+  that run of emails, so one outage asks one question. An answer names the email it is about.
 - macOS is untested and its window smoke check may fail (issue #1). Don't fix unless asked.
 - Other countries (EU/EEA, Switzerland, California, Canada, Australia) get lighter, clearly
   labelled letters. Quebec isn't covered.
