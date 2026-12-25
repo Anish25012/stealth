@@ -761,7 +761,8 @@ def test_temporary_delay_is_not_a_bounce(world):
     world.cycle()
     address = "privacy@acme.example"
     raw = bounce_of(world.sent_to(address).data, address, day=at(START))
-    world.imap.add(raw.replace(b"Status: 5.1.1", b"Status: 4.4.1"))
+    raw = raw.replace(b"Status: 5.1.1", b"Status: 4.4.1")
+    world.imap.add(raw.replace(b"Action: failed", b"Action: delayed"))
     assert process_inbox(world.profile, world.mailbox, world.brokers).bounces == []
     assert world.case().status is Status.SENT
 

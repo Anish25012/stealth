@@ -231,7 +231,11 @@ class GmailApiMailbox:
         if "TRASH" in message.get("labelIds", []):
             return None
         raw = base64.urlsafe_b64decode(message["raw"] + "==")
-        return IncomingMail(raw=raw, thread_id=str(message.get("threadId", "")))
+        return IncomingMail(
+            raw=raw,
+            thread_id=str(message.get("threadId", "")),
+            mailbox_id=str(message.get("id", "")),
+        )
 
     # Rebuilding a lost profile (stealth.rebuild) ------------------------------------------------
 

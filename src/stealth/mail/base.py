@@ -22,6 +22,7 @@ from stealth.templates.render import Letter
 class IncomingMail:
     raw: bytes
     thread_id: str = ""  # Gmail's conversation id, when the mail came from the Gmail API
+    mailbox_id: str = ""  # and its own name for the message
 
 
 class Transport(Protocol):

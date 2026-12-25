@@ -60,6 +60,9 @@ def is_due(settings: Settings, now: datetime) -> bool:
     return now.hour >= settings.auto_run_hour or missed_a_day
 
 
+COULDNT_FINISH = "Stealth couldn't finish checking for replies. It will try again."
+
+
 @dataclass
 class Outcome:
     profile_id: str
@@ -190,6 +193,9 @@ class Scheduler:
                 log.warning("a profile couldn't be checked: %s", exc.message)
                 outcomes.append(Outcome(profile_id, "", False, exc.message))
                 continue
+            except Exception as exc:  # one profile's trouble is never another's
+                log.warning("scheduled check failed: %s", type(exc).__name__)
+                outcome = self._failed(profile_id, now)
             if outcome.ran and outcome.notify:
                 self.notify(f"Stealth: {outcome.name}", outcome.result)
             outcomes.append(outcome)
@@ -200,6 +206,24 @@ class Scheduler:
             self._back_up(profile_id, now)
             self._announce_alerts(profile_id)
         return outcomes
+
+    def _failed(self, profile_id: str, now: datetime) -> Outcome:
+        """Something nobody foresaw stopped this profile's check. Say so once where its last
+        check is shown, and try again later: today's check isn't used up."""
+        self._retry_at[profile_id] = now + RETRY_AFTER
+        name, new = "", False
+        try:
+            hold = self._take()
+            if hold is not None:
+                with hold, self.workspace.store.open(profile_id) as profile:
+                    name = profile.person().display_name
+                    new = profile.settings().last_auto_result != COULDNT_FINISH
+                    profile.save_settings(last_auto_result=COULDNT_FINISH)
+        except Exception as exc:  # it may be the profile itself that can't be opened
+            log.warning("couldn't say that a check failed: %s", type(exc).__name__)
+        if new:
+            self.notify(f"Stealth: {name}", COULDNT_FINISH)
+        return Outcome(profile_id, name, False, COULDNT_FINISH)
 
     def _back_up(self, profile_id: str, now: datetime) -> None:
         """The weekly encrypted backup to Google Drive. A failure says so once, then retries."""
@@ -415,6 +439,14 @@ def summary_line(report: cycle.CycleReport, needs_you: int) -> str:
         parts.append(f"{n} new repl{'y' if n == 1 else 'ies'} to read")
     if report.inbox.bounces:
         parts.append(views.plural(len(report.inbox.bounces), "email") + " didn't arrive")
+    if report.inbox.doubtful:
+        parts.append(views.plural(len(report.inbox.doubtful), "email") + " may not have arrived")
+    if report.inbox.unreadable:
+        parts.append(views.plural(report.inbox.unreadable, "email") + " couldn't be read")
+    if report.inbox.unfinished:
+        parts.append(
+            views.plural(report.inbox.unfinished, "email") + " will be tried again next time"
+        )
     if report.autopilot_sent:
         parts.append(f"{len(report.autopilot_sent)} sent by Autopilot")
     if report.followups:

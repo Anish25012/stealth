@@ -266,6 +266,84 @@ only 4 of 612 have it. Left for later: a backup restored from before a visit reo
 link; OneTrust confirmation emails matched to no company are never shown (6+ form
 addresses are on onetrust.com).
 
+**Round four of the link fixes (25 December): merged as 2602a0d** (`links-051`
+9cbecc4..91c36be, 12 commits; clean merge). Every item on the third attacker's and
+third ordinary-use reviewer's lists is fixed except those put aside: M2, M3 (0.5.2),
+items 10, 14, 17, 18. New: `inbox/parsing.py` (limits; an unreadable email is
+remembered by fingerprint, migration `0013_unreadable_mail.sql`, newest 5,000),
+`cases/waiting.py` (an unmatched bounce is ONE question under Needs you, "Yes, it
+bounced" / "No, ignore it", and holds chase, complaint and ICO-ready until answered),
+`verify.FORM_TIE_ALLOWED = False` (a web form's confirmation email is always left to
+the person), stricter page and address reading, "failed" only on DMARC or the
+company's own signature. I checked it: the worker's 12 test files exit 0, ruff,
+format and mypy clean; the third reviewers' probes (`stealth-051-links\probes4`):
+every attack3 dos/bounce/pages/sender probe passes; 70 still fail, all of them
+either the form-tie decision, M2/M3, item 10, or honest emails that now wait for the
+person (20 long emails, 9 pages, 12 addresses). Honest cost, 17 senders x 10 texts on
+Gmail: 24 of 170 waited in 0.5.0, 103 now (other mailboxes: 24, then 42). Honest
+confirmation emails that answer our letter: 62 of 75 opened and confirmed; HubSpot and
+other tracking links 0 of 6. `PRESS_ALLOWED` on still fails 33 of 40 button probes: it
+stays off. Open question for the maintainer: after the deadline, "I've confirmed it
+myself" keeps the old deadline, so the next check may send the complaint.
+**Fourth review started** at 2602a0d: attacker (`stealth-051-rev4-attacker`) and
+ordinary use (`stealth-051-rev4-safety`), both fresh. The whole suite is running on
+2602a0d. Busy round two must use migration 0014 or higher.
+
+**Whole suite on 2602a0d:** three failures. One real, fixed in f5e8bcd
+(`settings.html` printed `hasn&#39;t`; `tests/test_setup.py::
+test_daily_checks_can_be_turned_off_and_moved`). Two flaky under load, to watch on
+GitHub: `tests/test_polish.py::test_chart_numbers_sit_on_their_lines` (passed 3 of 3
+alone) and `tests/test_busy.py::test_closing_the_delete_sheet_calls_the_delete_off
+[outside]` (busy round two is fixing it).
+
+**Query reduction goes in 0.5.2, not 0.5.1.** A trial merge of release (2602a0d) into
+`speed-052` conflicts in 8 files, 17 hunks (`autopilot.py`, `db/connection.py`,
+`inbox/responses.py`, `senders.py`, `dashboard.py`, `monthly.py`, `tasks.py`,
+`views.py`); the merge was undone, `speed-052` is still 333501e.
+
+**Fourth review of the links, attacker (25 December, at 2602a0d): NOT YET.** Probes
+`stealth-051-rev4-attacker\tests\test_attack4_*.py` (copies in
+`stealth-051-links\probes6\`; I reran reply/site/shown/bounce: they fail as reported).
+Held: 32 of 32 odd link shapes, 10 of 10 redirects, about 650 odd header values, 28
+Message-ID injections, floods of 1,000 forged emails, all six switches. Findings:
+F1 SERIOUS (also 0.5.0): an odd Message-ID (form feed, U+2028, lone surrogate) breaks
+the company page (500) and can stop every daily check (`responses.response_message`,
+`follow_up_message`, `emails.message_for` raise ValueError; callers catch only
+StealthError). F8 SERIOUS (also 0.5.0): one unparseable link or redirect on a
+company's site stops every daily check (`custom/policy_fetch.py`; `reach.run` catches
+only StealthError; repeats each check). F9: `policy_fetch` patterns are worse than
+linear (20 KB page: 50 s) and there is no overall deadline. F5 SERIOUS, NEW in 0.5.1:
+`views.link_to_use` shows an address to copy from any email whose sender is confirmed,
+even if not tied to the request or not addressed to the person. F2 SERIOUS (also
+0.5.0): Gmail search stops silently at the newest 2,000, so a flood hides a real reply
+and a wrong complaint follows. F10: BOUNCED has no route to a reply state, so a real
+answer after "Yes, it bounced" is only filed. F6: Rebuild trusts From alone for "sent
+letters". F4: bounce-shaped and from-self slow emails are re-read every check. F11:
+pages that say "denied"/"unsuccessful"/"retain" read as confirmed. F7: quadratic
+`_form_sent_lately`. F3: whole mailbox in memory. Unproven: dedupe by Message-ID alone.
+Round five of fixes is under way on `links-051` (from f5e8bcd). The ordinary-use
+reviewer (`stealth-051-rev4-safety`) has not reported yet.
+
+**Second review of the busy fixes (25 December, at 2c190e4): NOT YET.** Probes
+`stealth-051-rev2-busy\tests\test_busy2_probe_*.py` (copies in
+`stealth-051-busy\probes5\`; I reran the twice/told files: 30 fail as reported). Held
+up: three real processes on one profile (25 letters, none twice), a power cut at each
+step, 25 call-off combinations, no 500 with the database locked, Off during a send, the
+migration from a real 0.5.0 profile. Serious: (1) an email the server ACCEPTED goes
+again if the connection then drops (any error counted as "didn't go": SMTP after DATA, a
+bad QUIT after 250, a lost Gmail answer or 5xx): 16 of 16 went twice; (2) approved
+letters go while "Skip ticked companies" is open over the waiting form; (3) "Autopilot
+is off. Stealth stopped before sending anything else." can be untrue while a letter is
+connecting; (4) a reply to a letter in doubt is lost and a false complaint can follow;
+(5) a crash mid-complaint is recorded as "a formal complaint went" and never asked about;
+(6) going back to 0.5.0 re-sends a letter in doubt (0.5.0 opens schema 12 silently and
+doesn't know the `autopilot-off` file). Moderate: extra-address follow-ups in doubt
+(no two-minute rule, not under Needs you, not counted in the daily limit);
+`/settings/mailbox`, `/details/sender`, "Back up now" block the event loop; a let-go
+check can overwrite what the person did meanwhile (`state.transition` writes from an old
+copy); 35 of 51 removed rules went unnoticed by the busy tests. Round two of fixes is
+under way on `busy-051` (from 25302cb). The release notes need "don't go back to 0.5.0".
+
 **Web-form safety fixes built (`forms-051`, 5a72a41..38bbae9, 25 December; NOT merged,
 NOT in 0.5.1, not reviewed).** `forms/gate.py` (a CONNECT-only proxy: the form window's
 only way out; shut from the first typed character until Send, then one connection for

@@ -14,8 +14,9 @@ from dataclasses import asdict, dataclass
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import for_country
-from stealth.custom.email_extract import EMAIL_RE, Candidate, registrable
+from stealth.custom.email_extract import EMAIL_RE, Candidate
 from stealth.custom.policy_fetch import Lookup
+from stealth.inbox.sender import site_of
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -181,7 +182,7 @@ def as_brokers(profile: Profile) -> dict[str, Broker]:
             laws=laws,
             tier="core",
             confidence=1.0,
-            reply_domains=tuple({registrable(company.domain)} - {company.domain}),
+            reply_domains=tuple({site_of(company.domain)} - {company.domain}),
         )
     return brokers
 

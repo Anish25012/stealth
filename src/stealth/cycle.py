@@ -17,7 +17,7 @@ from pathlib import Path
 import sqlcipher3
 
 from stealth import addresses, autopilot, emails, followups, reach, relevance, senders, unsure
-from stealth.cases import deadlines, deliveries, engine
+from stealth.cases import deadlines, deliveries, engine, waiting
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
 from stealth.cases.state import (
     Case,
@@ -101,7 +101,10 @@ def complaints_awaiting_approval(profile: Profile) -> list[Case]:
     due = [
         c
         for c in all_cases(profile.conn)
-        if _complaint_due(c, today) and c.contact and c.id not in going
+        if _complaint_due(c, today)
+        and c.contact
+        and c.id not in going
+        and waiting.unsure_bounce(profile.conn, c) is None  # the letter may never have arrived
     ]
     return sorted(due, key=lambda c: (c.deadline_on or today, c.broker_name))
 
@@ -119,6 +122,8 @@ def _update_states(
     settings = profile.settings()
     for listed in all_cases(conn):
         case = get_case(conn, listed.id)
+        if waiting.unsure_bounce(conn, case) is not None:
+            continue  # its letter may never have arrived: the person says first
         with contextlib.suppress(MovedOnError):  # dealt with this instant: that stands
             _update_state(profile, case, brokers, report, today, settings, hold=hold)
 
@@ -185,6 +190,8 @@ def _retry_if_contact_fixed(
 def _still_due(profile: Profile, case: Case, on_autopilot: bool) -> bool:
     if case.status is Status.REFUSED:  # only Autopilot complains about a refusal by itself
         return on_autopilot and not case.complained
+    if waiting.unsure_bounce(profile.conn, case) is not None:
+        return False
     return _complaint_due(case, clock.local_date(jurisdiction_of(profile).tz))
 
 
@@ -310,7 +317,11 @@ def _extra_mail(
         working.append(account.address.lower())
         report.inbox.replies.extend(inbox.replies)
         report.inbox.bounces.extend(inbox.bounces)
+        report.inbox.doubtful.extend(inbox.doubtful)
+        report.inbox.repeated.extend(inbox.repeated)
         report.inbox.unmatched += inbox.unmatched
+        report.inbox.unreadable += inbox.unreadable
+        report.inbox.unfinished += inbox.unfinished
         report.inbox.resolved.extend(inbox.resolved)
         report.inbox.acknowledged.extend(inbox.acknowledged)
         report.inbox.verified.extend(inbox.verified)

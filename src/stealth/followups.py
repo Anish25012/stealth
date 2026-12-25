@@ -36,14 +36,14 @@ from datetime import date
 from functools import partial
 
 from stealth import autopilot
-from stealth.cases import deliveries
+from stealth.cases import deliveries, waiting
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import MayHaveGoneError, StealthError
 from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
-from stealth.inbox import classifier, responses
+from stealth.inbox import classifier, parsing, responses
 from stealth.inbox.responses import Reading
 from stealth.mail.base import Transport
 from stealth.profiles.store import Profile
@@ -174,9 +174,6 @@ def file_repeat(profile: Profile, case: Case, reading: classifier.Classification
 
 def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
     """Whether two stored replies say the same in their own words. Any doubt is a no."""
-    import email
-    import email.policy
-
     from stealth.inbox.processor import _body_text  # it imports this module
 
     said = []
@@ -188,7 +185,7 @@ def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
         except OSError:
             return False
         try:
-            message = email.message_from_bytes(raw, policy=email.policy.default)
+            message = parsing.parse(raw)
             words = classifier.own_words(_body_text(message)[: classifier.MAX_HTML], strict=True)
         except Exception:  # an email nobody can read says nothing for certain
             return False
@@ -240,6 +237,8 @@ def due(profile: Profile) -> list[FollowUp]:
     for case in all_cases(profile.conn):
         if not case.contact or not case.last_request_on or case.id in going:
             continue
+        if waiting.unsure_bounce(profile.conn, case) is not None:
+            continue  # the letter may never have arrived
         reading = responses.latest_reading(profile, case)
         if reading is None or not reading.origin.counts:
             continue

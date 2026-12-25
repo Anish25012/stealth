@@ -204,7 +204,8 @@ def profile(store: ProfileStore, person: Person) -> Iterator[Profile]:
 @pytest.fixture
 def held_back_features_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """Switch on what this version holds back for everyone: filling in web forms, links that
-    go through another site, and pressing a confirmation button.
+    go through another site, pressing a confirmation button, and links in an email that only a
+    web form sent lately ties to the person.
 
     For the tests that prove how those features behave, which must keep passing while the
     features wait for their safety review. What ships is checked in tests/test_held_back.py."""
@@ -214,6 +215,15 @@ def held_back_features_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(flow, "AVAILABLE", True)
     monkeypatch.setattr(verify, "RELAYS_ALLOWED", True)
     monkeypatch.setattr(verify, "PRESS_ALLOWED", True)
+    monkeypatch.setattr(verify, "FORM_TIE_ALLOWED", True)
+
+
+@pytest.fixture
+def form_links_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the last of those: a link in an email that a web form sent lately ties to the person."""
+    from stealth.inbox import verify
+
+    monkeypatch.setattr(verify, "FORM_TIE_ALLOWED", True)
 
 
 @pytest.fixture(autouse=True)

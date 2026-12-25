@@ -30,7 +30,7 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.responses import Response
 
 from stealth import __version__, addresses, alerts, autopilot, backup, cycle, unsure
-from stealth.cases import deliveries, engine
+from stealth.cases import deliveries, engine, waiting
 from stealth.cases.state import Case, Status, all_cases, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
@@ -38,6 +38,7 @@ from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
 from stealth.guard import Guard
 from stealth.inbox import responses
+from stealth.inbox.processor import answer_bounce
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
@@ -685,6 +686,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             today = views.today_for(profile)
             settings = profile.settings()
             origin = request.query_params.get("from")
+            arrived_unsure = waiting.unsure_bounce(profile.conn, case) is not None
+            link = responses.link_to_confirm(profile, case) is not None
             confirmed = state.form_confirmation == (profile.id, broker_id)
             if confirmed:
                 state.form_confirmation = None
@@ -697,11 +700,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 back=back_to(origin),
                 complaint=_complaint_draft(profile, case, today),
                 case=case,
-                info=views.IN_DOUBT
+                info=views.MAY_NOT_HAVE_ARRIVED
+                if arrived_unsure
+                else views.IN_DOUBT
                 if views.in_doubt(stopped_partway)
                 else views.status_info(case, today, settings),
+                arrived_unsure=arrived_unsure,
                 explanation=(
-                    MAY_HAVE_GONE
+                    views.MAY_NOT_HAVE_ARRIVED_TEXT
+                    if arrived_unsure
+                    else MAY_HAVE_GONE
                     if stopped_partway
                     else SENDING_NOW
                     if going
@@ -716,7 +724,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 record=insights.record(profile, case),
                 risk=insights.risk(broker.category if broker else None),
                 kind=views.KINDS.get(broker.category) if broker else None,
-                outcomes=views.outcomes_for(case),
+                outcomes=views.outcomes_for(case, link=link),
                 reply=views.latest_reply(profile, case),
                 suggestion=views.suggestion(
                     profile, case, set(broker.all_domains) if broker else set()
@@ -724,7 +732,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 asked=asked,
                 draft=draft,
                 can_skip=views.can_skip(case),
-                can_complain=going is None and views.can_complain(case, today),
+                can_complain=going is None
+                and not arrived_unsure
+                and views.can_complain(case, today),
                 late=views.overdue(case, today),
                 can_ico=case.status in (Status.ICO_READY, Status.ESCALATED),
                 form_url=case.custom_url
@@ -1246,6 +1256,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if choice not in {value for value, _label in views.outcomes_for(case)}:
                 raise ProfileError("Choose one of the answers listed.")
             engine.confirm(profile, case.broker_id, choice)
+        return redirect(after(form, broker_id))
+
+    @app.post("/cases/{broker_id}/bounce")
+    async def bounce(request: Request, broker_id: str) -> Response:
+        form = await read_form(request)
+        answer = first(form, "bounced")
+        with changing(state) as profile:
+            if answer not in ("yes", "no"):
+                raise ProfileError("Choose one of the answers listed.")
+            answer_bounce(profile, _case(profile, broker_id).broker_id, bounced=answer == "yes")
         return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/form-done")
