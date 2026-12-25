@@ -184,6 +184,33 @@ window; skipping several letters stops at the first already gone; two waiting fo
 lost; queued letters still read "Approved" after Off. A fresh worker is fixing all of
 them on `busy-051` (from 7ac6167); it needs a second review before it counts.
 
+**Busy fixes merged (2c190e4, 25 December).** `busy-051` (9 commits, 4c24131..4f08e83):
+a called-off form is never sent (`static/app.js`); every email is noted before it goes
+(new table `delivery`, migration `0012_deliveries.sql`, `cases/deliveries.py`,
+`engine.send_once`, `stealth/unsure.py`, `stealth unsure` on the command line: "may have
+gone" is asked, never re-sent); no transaction is open during a delivery and a locked
+database gives the calm page (`db/connection.py`: `patient`, `one_step`); Autopilot off is
+a marker file `autopilot-off` in the profile folder before the page says so; a fresh
+thread takes over from a stuck check; one pacer spaces all emails of a check. I reran the
+first reviewer's probes on it: all pass but the one deliberately changed (one waiting
+form per page). The author's whole-suite run: only the known reply-timing failure. A
+SECOND fresh review is running in `stealth-051-rev2-busy` (probes
+`tests/test_busy2_probe_*.py`); it must pass before release. Known and accepted for now:
+if the line drops after the mail server took a letter, it is retried later, as in 0.5.0.
+
+**Link fixes, rounds two and three (on `links-051`, not merged yet).** Commits
+10535ae..53740dd: new `inbox/sender.py` (raw headers, a tokenizer for Gmail's
+Authentication-Results that accepts quotes only as the whole value of five named
+properties, From on the company's domain, addressed to the person), the address check at
+every hop, safer page reading (whitespace, "wants more", sentences a page's own style
+hides), a bad email can't stop or freeze the check, nothing automatic from a reply whose
+sender failed or (on Gmail) isn't vouched, warnings beside such replies, HTML-only
+emails' links, "I've confirmed it myself". Honest cases 46 of 104 before, 91 now. Last
+piece under way: a forged bounce (any `mailer-daemon@` naming the company's address) made
+Autopilot write again to another address and restart the deadline; a bounce will count
+only when it carries our Message-ID or reference. Then: merge, whole suite, third review
+(attacker and ordinary use) with `RELAYS_ALLOWED` on; pressing stays off.
+
 **Fresh review of the query reduction (25 December, at eafe2f8): one fault, fixed.** The
 Dashboard could show "Nothing has happened yet" or too few lines when a check opened
 cases between two of the page's reads (`newest.steps`); fixed in 333501e on `speed-052`,
