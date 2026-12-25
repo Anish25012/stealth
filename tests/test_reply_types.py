@@ -704,6 +704,7 @@ def test_a_named_controller_is_written_to_with_name_and_email_only(profile):
         world = make_world(profile, smtp, imap, site=site)
         report = answer(world, NAMED)
         assert report.addresses.redirected
+        assert report.inbox.replies and report.to_read == []  # nothing of theirs is left to read
         letter = flat(world.bodies_to("privacy@retail.example")[-1])
         assert "Name: Test Person" in letter and "Phone:" not in letter and "Address:" not in letter
         assert world.case().status is Status.NO_DATA  # they only process it for Retail

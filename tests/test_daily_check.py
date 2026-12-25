@@ -464,7 +464,9 @@ def test_a_second_mailbox_that_wont_open_holds_only_its_own_companies(two):
     check, box = with_another_address(two)
     two.imap.add(answered(two))
     go_to(START + timedelta(days=1))
-    assert check(two.mailbox).email_followups == ["acme Ltd"]
+    report = check(two.mailbox)
+    assert report.email_followups == ["acme Ltd"] == report.inbox.replies
+    assert report.to_read == []  # it has been answered: there is nothing to look for
     box.fetch_since.side_effect = OSError("no answer")
     go_to(two.case().deadline_on + timedelta(days=2))
     report = check(two.mailbox)

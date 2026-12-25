@@ -7,7 +7,9 @@ import pytest
 from typer.testing import CliRunner
 
 from stealth.cases.state import Status, transition
+from stealth.cycle import CycleReport
 from stealth.devmail.servers import reply_to
+from stealth.inbox.processor import InboxReport
 from stealth_app import dashboard, tasks, views
 from stealth_app.scheduler import summary_line
 from stealth_cli import main
@@ -18,6 +20,7 @@ from tests.test_verify_relay import read, world  # noqa: F401
 from tests.test_waiting import CALL, DELETED, says, to_do
 
 OPT_OUT = "You have been unsubscribed from our marketing emails."
+NO_MORE = "You will no longer receive marketing from us."
 OFF_THE_LIST = "We have removed you from our mailing list."
 # Marketing again, with a word more, so it isn't said to be all there is in the reply.
 AND_MORE = f"{OPT_OUT} Your account stays open."
@@ -42,7 +45,7 @@ def in_one_line(report):
 
 
 @pytest.mark.parametrize("kept_by", ["this version", "0.5.0"])
-@pytest.mark.parametrize("text", [OPT_OUT, OFF_THE_LIST, AND_MORE])
+@pytest.mark.parametrize("text", [OPT_OUT, NO_MORE, OFF_THE_LIST, AND_MORE])
 def test_an_opt_out_is_never_called_a_deletion(world, pages, text, kept_by):  # noqa: F811
     world.profile.save_settings(autopilot=False)
     says(world, text, 1)
@@ -106,6 +109,13 @@ def test_a_reply_autopilot_answered_isnt_said_to_be_waiting(world):  # noqa: F81
 def test_a_reply_nobody_answered_is_said_to_be_waiting(world):  # noqa: F811
     now, tray = in_one_line(check(world, CALL))
     assert "Replies from: acme Ltd. They're under Needs you." in now
+    assert "1 new reply to read" in tray
+
+
+def test_only_the_replies_still_waiting_are_named():
+    inbox = InboxReport(replies=["acme Ltd", "beta Ltd"])
+    now, tray = in_one_line(CycleReport(inbox=inbox, followups=["acme Ltd"]))
+    assert "Replies from: beta Ltd. They're under Needs you." in now
     assert "1 new reply to read" in tray
 
 
