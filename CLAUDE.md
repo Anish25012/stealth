@@ -128,13 +128,17 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   `send --live --yes` counts as approval. Complaints wait too (Needs you, or
   `stealth complain <id>`), unless "Send complaints automatically" (`auto_complaints`) is on.
 - Switching Autopilot off stops whatever is being sent at that moment, emails the person
-  approved included: those stay approved, go at the next check, and the page says how many wait
+  approved included: those stay approved, go from the next check within the daily limit, and the
+  page says how many wait
   (`dashboard.set_autopilot`, `OffSwitch.stop_work`). Every email gets one last look
   (`Watch.carry_on`) after it is noted and before it is handed over, and "stopped" is said only
   when nothing is on its way.
 - An email that may have gone keeps its question, its place in the day's limit and its text
-  until the person answers ("It went" files the copy as of when it was sent). The first one ends
-  that run of emails, so one outage asks one question. An answer names the email it is about.
+  until the person answers ("It went" files the copy as of when it was sent). Nothing more of any
+  kind is handed over in that check (`Watch.in_doubt`), and the daily check looks again in half an
+  hour, so a line that keeps dropping asks about one more company each time. An answer names the
+  email it is about. A reply with that email's Message-ID, or one that quotes the reference of a
+  company sent nothing but that first letter, shows that it went.
 - macOS is untested and its window smoke check may fail (issue #1). Don't fix unless asked.
 - Other countries (EU/EEA, Switzerland, California, Canada, Australia) get lighter, clearly
   labelled letters. Quebec isn't covered.
