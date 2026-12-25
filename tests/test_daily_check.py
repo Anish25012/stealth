@@ -17,7 +17,7 @@ import pytest
 from stealth import addresses, cycle, emails, followups, reach
 from stealth.cases import engine
 from stealth.cases.fence import keep_to
-from stealth.cases.state import MovedOnError, Status
+from stealth.cases.state import MovedOnError, Status, transition
 from stealth.core.errors import MailConnectionError, MayHaveGoneError
 from stealth.core.watch import Stopped
 from stealth.custom.blocklist import FixedBlocklist
@@ -70,6 +70,13 @@ def test_an_odd_id_is_neither_kept_nor_answered_to(world, pages, name):  # noqa:
     answer = responses.response_message(world.profile, world.case(), "id")
     assert answer["In-Reply-To"] is None and answer["References"] is None
     assert pages.get("/cases/acme").status_code == 200
+
+
+@pytest.mark.parametrize("odd", ["<a b@x.test>", f"<{'a' * 251}>", "<a\u2028b@x.test>", "a@x.test"])
+def test_an_odd_id_kept_by_an_older_version_is_not_answered_to(odd):
+    letter = EmailMessage(policy=LETTERS)
+    thread_under(letter, odd)
+    assert letter.keys() == []
 
 
 @pytest.mark.parametrize(
@@ -280,6 +287,27 @@ def test_whatever_is_wrong_with_a_website_counts_as_the_one_try(
     assert reach.due(profile) == []  # and it isn't met again tomorrow
     kinds = [e["type"] for e in events.for_case(profile.conn, waiting.id)]
     assert kinds.count(reach.EVENT) == 1
+
+
+def test_whatever_goes_wrong_after_a_bounce_counts_as_the_one_try(world, monkeypatch):  # noqa: F811
+    transition(world.profile.conn, world.case(), Status.BOUNCED, reason="test")
+    monkeypatch.setattr(addresses, "readdress", Mock(side_effect=ValueError("private words")))
+    lookups = addresses.Lookups(Site({}), FixedBlocklist())
+    assert addresses.run(world.profile, world.brokers, lookups).held == ["acme Ltd"]
+    assert addresses.bounced_due(world.profile) == []  # not met again tomorrow
+    assert addresses.run(world.profile, world.brokers, lookups).held == []
+
+
+def test_whatever_goes_wrong_with_a_named_company_counts_as_the_one_try(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        addresses,
+        "named_controller",
+        lambda _p, case, _b: "retail.example" if case.id == world.case().id else None,
+    )
+    monkeypatch.setattr(addresses, "redirect", Mock(side_effect=ValueError("private words")))
+    lookups = addresses.Lookups(Site({}), FixedBlocklist())
+    assert addresses.run(world.profile, world.brokers, lookups).held == ["acme Ltd"]
+    assert addresses.run(world.profile, world.brokers, lookups).held == []
 
 
 def test_a_check_reads_websites_for_only_so_long(profile, waiting, monkeypatch):  # noqa: F811

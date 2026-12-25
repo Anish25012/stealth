@@ -3,7 +3,6 @@
 import socket
 import threading
 import time
-from unittest.mock import Mock
 
 import pytest
 
@@ -290,8 +289,13 @@ def test_whatever_goes_wrong_with_one_page_the_others_are_read(trouble):
 
 
 def test_being_told_to_stop_isnt_a_page_that_cant_be_read():
+    def fetch(url):
+        if url.endswith((".test/", "/robots.txt")):
+            return Page(url, 200, "")
+        raise Stopped("let go of")
+
     with pytest.raises(Stopped):
-        look_up("a.test", Mock(side_effect=Stopped("let go of")))
+        look_up("a.test", fetch)
 
 
 def test_one_odd_rule_in_robots_txt_doesnt_undo_the_others():
