@@ -182,8 +182,16 @@ def test_press(visit):
 
 
 def test_never_repeat(visit):
-    result, calls = visit(Response(200, FORM), Response(200, FORM))
+    # Another button, at another address: nothing but the rule stops it being pressed as well.
+    second = Response(200, FORM.replace("/finish", "/finish-again"))
+    result, calls = visit(Response(200, FORM), second, OK)
     assert result.pressed and not result.done and len(calls) == 2
+
+
+def test_a_page_is_never_visited_twice(visit):
+    there = Response(302, location="/verify/2")
+    result, calls = visit(there, Response(302, location=OWN), OK)
+    assert not result.done and len(calls) == 2
 
 
 def contexts(tmp_path):

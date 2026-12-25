@@ -12,7 +12,7 @@ import pytest
 
 from stealth import autopilot, cycle
 from stealth.cases import engine
-from stealth.cases.state import Status, find_case
+from stealth.cases.state import Status, find_case, transition
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, reply_to
 from stealth.inbox import verify
@@ -746,6 +746,31 @@ def test_without_a_form_sent_lately_the_link_waits(world, why):
     assert inbox(world, served=never).replies == ["formco Ltd"]
     (skipped,) = of_type(world, "verify_skipped", "formco")
     assert "couldn't match this email to our letter, or to a web form" in skipped["reason"]
+
+
+@pytest.mark.parametrize(("days", "lately"), [(14, True), (15, False)])
+def test_a_form_stealth_sent_counts_for_two_weeks(world, days, lately):
+    world.cycle()
+    form_attempted(world)
+    # Nothing but the day of the attempt says how long ago that was.
+    a_form_email(world, START + timedelta(days=days))
+    assert bool(inbox(world, served=page(url=FORM_URL)).verified) is lately
+
+
+def test_a_link_opened_before_does_not_count_as_a_form_sent(world):
+    """The clock of a form company started by an earlier link: that was Autopilot, not a form."""
+    world.cycle()
+    case = find_case(world.profile.conn, "formco")
+    transition(
+        world.profile.conn,
+        case,
+        Status.SENT,
+        actor=autopilot.ACTOR,
+        reason="opened the confirmation link",
+        last_request_on=START,
+    )
+    a_form_email(world)
+    assert inbox(world, served=never).verified == []
 
 
 # Through the inbox: stopped half-way, and sent twice ----------------------------------------------

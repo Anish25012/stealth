@@ -1478,7 +1478,7 @@ def _visit(
             seen.add(key)
             # The email's own link, and every page of the company's: two links can lead to one.
             mark = fingerprint(url) if own or not hops else None
-            if mark in opened and not submitting:
+            if mark in opened and not (submitting or pressed):
                 raise _Repeat(mark)
             address = _address(host, resolve, deadline)
             if mark is not None and mark not in marks:
