@@ -36,7 +36,7 @@
 {% else %}
 {% if changing_address %}{% include "_mailbox_note.html" %}{% endif %}
 {% if google %}
-<form method="post" action="{{ '/setup/email/google' if steps else '/settings/google' }}" class="card">
+<form method="post" action="{{ '/setup/email/google' if steps else '/settings/google' }}" class="card" data-anytime>
   {{ identity() }}
   <h2>Gmail: sign in with Google</h2>
   <p>The easiest way for a Gmail address. Your browser opens Google's own sign-in page, so Stealth

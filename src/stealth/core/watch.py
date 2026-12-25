@@ -48,7 +48,7 @@ def heard_by(beat: Callable[[], None]) -> Iterator[None]:
 
 
 class Watch:
-    """Does nothing but wait between emails. The app's own (`stealth_app.workspace`) does more."""
+    """Does nothing but wait between emails. The app's own (`stealth_app.turn`) does more."""
 
     def __init__(self, sleep: Callable[[float], None] | None = None) -> None:
         self._sleep = sleep

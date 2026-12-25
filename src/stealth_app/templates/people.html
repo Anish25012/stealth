@@ -22,7 +22,7 @@
       </span>
       <span class="row-end">
         {% if not p.active and not p.broken %}
-        <form method="post" action="/people/switch">
+        <form method="post" action="/people/switch" data-anytime>
           {{ csrf_field(csrf) }}<input type="hidden" name="profile" value="{{ p.id }}">
           <button class="button secondary small" type="submit">Switch to</button>
         </form>
@@ -36,7 +36,7 @@
 {% if not demo %}
 {% for p in people %}
 <dialog class="sheet" id="delete-{{ p.id }}" aria-labelledby="delete-h-{{ p.id }}">
-  <form method="post" action="/people/delete">
+  <form method="post" action="/people/delete" data-alone>
     {{ csrf_field(csrf) }}<input type="hidden" name="profile" value="{{ p.id }}">
     <span class="glyph l tone-problem">{{ icon("triangle-alert", "l") }}</span>
     <h2 id="delete-h-{{ p.id }}">Delete {{ p.name }}{% if p.broken %} (profile {{ p.id }}){% endif %}?</h2>

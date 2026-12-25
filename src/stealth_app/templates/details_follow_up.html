@@ -10,7 +10,7 @@
     {{ "its" if waiting|length == 1 else "their" }} letter didn't mention it.</p>
   </div>
 </div>
-<form method="post" action="/details/follow-up">
+<form method="post" action="/details/follow-up" data-alone>
   {{ csrf_field(csrf) }}
   <section class="card" aria-labelledby="fu-h">
     <h2 id="fu-h">Send a short follow-up</h2>

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import platform
+import re
 import secrets
 import socket
 import sys
@@ -47,6 +48,7 @@ from stealth_app import (
     setup_wizard,
     styleguide,
 )
+from stealth_app.turn import BusyError
 from stealth_app.workspace import Workspace, unlock_hint
 
 log = logging.getLogger("stealth.app.server")
@@ -126,7 +128,42 @@ def diagnostics(exc: BaseException) -> str:
     return scrub("\n".join(lines))
 
 
+# Fields whose value never goes back into a page. By name, and by everything that says "secret".
+SECRET_FIELD = re.compile(r"passw|secret|token|code|(^|_)key$|(^|_)pin$", re.IGNORECASE)
+
+
+def busy_page(request: Request, exc: BusyError) -> Response:
+    """It isn't this action's turn: say so calmly, and keep what was sent so it can go again."""
+    posted = request.method == "POST"
+    form = getattr(request.state, "form", {}) if posted else {}
+    pairs = (
+        [(name, value) for name, values in form.items() for value in values]
+        if posted
+        else list(request.query_params.multi_items())
+    )
+    fields = [(name, value) for name, value in pairs if name != dashboard.CSRF_FIELD]
+    secret = any(SECRET_FIELD.search(name) for name, _value in fields)
+    query = f"?{request.url.query}" if posted and request.url.query else ""
+    return dashboard.render(
+        request,
+        "busy.html",
+        409,
+        title="One moment",
+        now=exc.status.sentence,
+        alone=exc.alone,
+        method="post" if posted else "get",
+        action=request.url.path + query,
+        fields=[] if secret else fields,
+        secret=secret,
+    )
+
+
 def error_page(request: Request, exc: BaseException) -> Response:
+    if isinstance(exc, BusyError):
+        try:
+            return busy_page(request, exc)
+        except Exception:
+            log.exception("busy page failed")  # then the plain one below
     if isinstance(exc, StealthError):
         status = 403 if isinstance(exc, dashboard.CsrfError) else 400
         heading, message, hint, details = "That didn't work", exc.message, exc.hint, ""

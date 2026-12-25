@@ -63,7 +63,7 @@
       <h2 id="demo-h">Practise with the demo</h2>
       <p class="muted">See every kind of case with made-up data. Your own information isn't touched.</p>
     </div>
-    <form method="post" action="/demo/start">
+    <form method="post" action="/demo/start" data-anytime>
       {{ csrf_field(csrf) }}
       <button class="button secondary" type="submit">{{ icon("play") }} Try the demo</button>
     </form>

@@ -107,7 +107,7 @@
 {% endmacro %}
 
 {% macro autopilot_intro(settings, csrf, autopilot_suggest) %}
-<form method="post" action="/autopilot/choose" class="card banner" aria-labelledby="autopilot-intro-h" data-autopilot-intro>
+<form method="post" action="/autopilot/choose" class="card banner" aria-labelledby="autopilot-intro-h" data-autopilot-intro data-anytime>
   {{ csrf_field(csrf) }}
   <span class="glyph tone-accent">{{ icon("send") }}</span>
   <div class="banner-text">

@@ -48,7 +48,9 @@ from stealth_app.dashboard import (
     read_form,
     redirect,
     render,
+    the_profile,
 )
+from stealth_app.turn import BusyError, Hold
 from stealth_app.workspace import hint_for
 
 log = logging.getLogger("stealth.app")
@@ -325,26 +327,31 @@ def install(app: FastAPI, state: State) -> None:
                 method=current.consent_method,
                 recorded_by=current.helper_name,
             )
-        if not state.workspace.lock.acquire(blocking=False):
-            raise StealthError("Stealth is busy with something else right now.")
-        try:
-            profile_id, code = new_profile(
-                state.workspace.store,
-                current.person,
-                account,
-                password,
-                consent=consent,
-            )
-        except StealthError as exc:
-            # The most common failure is the password: keep the form and say why, beside it.
-            errors["password"] = _connection_message(exc, account)
-            return email_step(request, errors, form, password_mode=True)
-        finally:
-            state.workspace.lock.release()
+        with state.workspace.lock.claim():
+            try:
+                profile_id, code = new_profile(
+                    state.workspace.store,
+                    current.person,
+                    account,
+                    password,
+                    consent=consent,
+                )
+            except StealthError as exc:
+                # The most common failure is the password: keep the form and say why, beside it.
+                errors["password"] = _connection_message(exc, account)
+                return email_step(request, errors, form, password_mode=True)
         current.profile_id, current.recovery_code = profile_id, code
         return redirect("/setup/recovery")
 
     # 3b. Or sign in with Google ------------------------------------------------------------
+
+    def our_turn() -> Hold | None:
+        """For Google's answer, which can be used only once. If something else is going on, the
+        answer is kept, the page goes on waiting, and whatever is running gives way soon."""
+        try:
+            return state.workspace.lock.claim()
+        except BusyError:
+            return None
 
     @app.post("/setup/email/google")
     async def google_start(request: Request) -> Response:
@@ -369,7 +376,8 @@ def install(app: FastAPI, state: State) -> None:
         if sign_in is None or current.person is None:
             return redirect("/setup/email")
         answer = sign_in.poll()
-        if answer is None:
+        turn = our_turn() if answer is not None else None
+        if answer is None or turn is None:
             return step(
                 request,
                 "setup_google.html",
@@ -378,6 +386,16 @@ def install(app: FastAPI, state: State) -> None:
                 cancel_url="/setup/email/google/cancel",
                 cancel_label="Cancel and use an app password instead",
             )
+        with turn:
+            return google_answered(request, current, sign_in, answer)
+
+    def google_answered(
+        request: Request,
+        current: Draft,
+        sign_in: google_oauth.SignIn,
+        answer: google_oauth.Callback,
+    ) -> Response:
+        assert current.person is not None
         current.google = None
         try:
             address, token = gmail_api.finish_sign_in(sign_in, answer)
@@ -401,19 +419,14 @@ def install(app: FastAPI, state: State) -> None:
                 method=current.consent_method,
                 recorded_by=current.helper_name,
             )
-        if not state.workspace.lock.acquire(blocking=False):
-            raise StealthError("Stealth is busy with something else right now.")
-        try:
-            profile_id, code = new_profile(
-                state.workspace.store,
-                current.person,
-                google_account(address, is_own_mailbox=own),
-                token,
-                consent=consent,
-                check_mail=False,  # finish_sign_in has just proved Gmail works
-            )
-        finally:
-            state.workspace.lock.release()
+        profile_id, code = new_profile(
+            state.workspace.store,
+            current.person,
+            google_account(address, is_own_mailbox=own),
+            token,
+            consent=consent,
+            check_mail=False,  # finish_sign_in has just proved Gmail works
+        )
         current.profile_id, current.recovery_code = profile_id, code
         return redirect("/setup/recovery")
 
@@ -527,7 +540,8 @@ def install(app: FastAPI, state: State) -> None:
         if sign_in is None:
             return redirect("/settings")
         answer = sign_in.poll()
-        if answer is None:
+        turn = our_turn() if answer is not None else None
+        if answer is None or turn is None:
             return render(
                 request,
                 "setup_google.html",
@@ -536,9 +550,9 @@ def install(app: FastAPI, state: State) -> None:
                 cancel_url="/settings/google/cancel",
                 cancel_label="Cancel",
             )
-        reconnecting.pop("current", None)
-        address, token = gmail_api.finish_sign_in(sign_in, answer)  # errors show as a page
-        with changing(state) as profile:
+        with turn, the_profile(state) as profile:
+            reconnecting.pop("current", None)
+            address, token = gmail_api.finish_sign_in(sign_in, answer)  # errors show as a page
             previous = profile.mail_account()
             if (
                 not previous
@@ -644,9 +658,7 @@ def install(app: FastAPI, state: State) -> None:
         if chosen not in {f.file.id for f in backup.newest_per_profile(drive)}:
             return restore_page(request, {"backup": "Choose one of the backups listed."})
         data = drive.download(chosen)
-        if not state.workspace.lock.acquire(blocking=False):
-            raise StealthError("Stealth is busy with something else right now.")
-        try:
+        with state.workspace.lock.claim(alone=True):
             store = state.workspace.store
             try:
                 restored = backup.open_backup(store, data, form["code"])
@@ -659,8 +671,6 @@ def install(app: FastAPI, state: State) -> None:
                     google_account(current.restore_address, is_own_mailbox=own),
                     password=current.restore_token,
                 )
-        finally:
-            state.workspace.lock.release()
         drafts.pop("current", None)  # forget the token held for this
         return redirect("/")
 
@@ -693,7 +703,7 @@ def install(app: FastAPI, state: State) -> None:
     @app.get("/setup/companies", response_class=HTMLResponse)
     def companies_page(request: Request) -> Response:
         profile_made()
-        with changing(state) as profile:
+        with the_profile(state) as profile:
             brokers = state.workspace.brokers()
             jurisdiction = engine.jurisdiction_of(profile)
             settings = profile.settings()
@@ -729,7 +739,7 @@ def install(app: FastAPI, state: State) -> None:
     @app.get("/setup/finish", response_class=HTMLResponse)
     def finish_page(request: Request) -> Response:
         profile_made()
-        with changing(state) as profile:
+        with the_profile(state) as profile:
             brokers = state.workspace.brokers()
             due = engine.due_selections(
                 profile,
@@ -826,12 +836,9 @@ def install(app: FastAPI, state: State) -> None:
             raise ProfileError(
                 "Nothing was deleted.", hint="To delete someone, type DELETE in the box first."
             )
-        if not state.workspace.lock.acquire(blocking=False):
-            raise StealthError("Stealth is busy with something else right now.")
-        try:
+        # Not in a gap in a check: that check has their files open.
+        with state.workspace.lock.claim(alone=True):
             state.workspace.store.delete(first(form, "profile"))
-        finally:
-            state.workspace.lock.release()
         return redirect("/people")
 
 

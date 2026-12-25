@@ -23,6 +23,7 @@ from stealth_app.dashboard import (
     State,
     changing,
     first,
+    letters_watch,
     not_set_up,
     opened,
     read_form,
@@ -194,10 +195,18 @@ def _same(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
 
+TELLING = "Telling companies about your other address"
+
+
+class _NothingToSendError(StealthError):
+    """What was ticked no longer needs a letter."""
+
+
 def install(app: FastAPI, state: State) -> None:
     def _send(profile: Profile, job: Job) -> None:
         transport, _mailbox = state.workspace.mail(profile)
-        sent, failed, waiting = emails.send_queued(profile, transport, state.workspace.sleep)
+        watch = letters_watch(state, profile, job)
+        sent, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
         for name in sent:
             job.lines.append(f"Told {name} about your other address.")
         for name in failed:
@@ -209,7 +218,9 @@ def install(app: FastAPI, state: State) -> None:
             job.lines.append(
                 f"{waiting} more will go on the following days, within your daily limit."
             )
-        if not sent and not failed and not waiting:
+        if watch.stopped:
+            job.lines.append(watch.stopped)
+        elif not sent and not failed and not waiting:
             job.lines.append("Nothing needed sending.")
 
     @app.get("/details", response_class=HTMLResponse)
@@ -396,9 +407,11 @@ def install(app: FastAPI, state: State) -> None:
         """A follow-up cut short may or may not have gone: only the person can say "send it"."""
         form = await read_form(request)
         chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
-        with changing(state) as profile:
+
+        def retry(profile: Profile) -> None:
             emails.retry(profile, chosen & {item.case.id for item in emails.unsure(profile)})
-        job = start_job(state, "Telling companies about your other address", _send, "/details")
+
+        job = start_job(state, TELLING, _send, "/details", alone=True, first=retry)
         return redirect(f"/jobs/{job.id}")
 
     # Telling companies already written to -----------------------------------------------------
@@ -439,15 +452,25 @@ def install(app: FastAPI, state: State) -> None:
             }
             for name in ("pair", "shown")
         )
-        with changing(state) as profile:
+
+        def decide(profile: Profile) -> None:
             offered = {
                 (item.case.id, a.casefold()) for item in _to_offer(profile) for a in item.addresses
             }
             approved = ticked & shown & offered if first(form, "choice") == "send" else set()
             emails.skip_pairs(profile, sorted((shown & offered) - approved))
-            if not approved:
-                return _back("no-follow-up")
-            emails.queue_pairs(profile, sorted(approved), actor="you")
+            if approved:
+                emails.queue_pairs(profile, sorted(approved), actor="you")
+            elif sending:
+                raise _NothingToSendError("Those companies have been dealt with since.")
 
-        job = start_job(state, "Telling companies about your other address", _send, "/details")
+        sending = first(form, "choice") == "send" and bool(ticked & shown)
+        if not sending:
+            with changing(state) as profile:
+                decide(profile)
+            return _back("no-follow-up")
+        try:
+            job = start_job(state, TELLING, _send, "/details", alone=True, first=decide)
+        except _NothingToSendError:
+            return _back("no-follow-up")
         return redirect(f"/jobs/{job.id}")
