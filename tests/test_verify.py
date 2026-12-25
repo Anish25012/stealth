@@ -1,5 +1,6 @@
 """Autopilot opening "click to confirm your request" links: only when every safety rule holds."""
 
+import base64
 import email
 import email.policy
 import email.utils
@@ -11,7 +12,7 @@ import pytest
 
 from stealth import autopilot, cycle
 from stealth.cases import engine
-from stealth.cases.state import Status, find_case
+from stealth.cases.state import Status, find_case, transition
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp, reply_to
 from stealth.inbox import verify
@@ -48,8 +49,12 @@ def page(text=CONFIRMED, status=200, url=GOOD):
     return lambda _url, _domains: verify.Page(url, status, text)
 
 
-def gmail_says(result, domain="acme.example"):
+ME = "me@example.org"
+
+
+def gmail_says(result, domain="acme.example", to=ME):
     headers = EmailMessage()
+    headers["From"], headers["To"] = f"Privacy <privacy@{domain}>", to
     headers["Authentication-Results"] = (
         f"mx.google.com; dkim={result} header.i=@{domain} header.s=s1; "
         f"spf={result} smtp.mailfrom=privacy@{domain}; dmarc={result} header.from={domain}"
@@ -74,17 +79,20 @@ def test_every_email_needs_the_provider_to_vouch_for_the_sender():
     """Also one that answers our letter: anyone who has seen a letter can do that."""
 
     def follow(headers, served=never, **kw):
-        kw = {"proven": True, "authserv": GMAIL, **kw}
+        kw = {"proven": True, "authserv": GMAIL, "own": [ME], **kw}
         return verify.follow([GOOD], DOMAINS, headers, served, **kw)
 
     assert follow(gmail_says("pass"), page()).done
     refused = [
         follow(EmailMessage()),
+        follow(sent_by("privacy@acme.example")),
         follow(gmail_says("pass", "evil.example")),
         follow(gmail_says("none")),
-        follow(gmail_says("pass"), authserv=()),  # a mailbox whose provider's name isn't known
     ]
     assert {r.why for r in refused} == {"Stealth couldn't confirm the email really came from them"}
+    # Nobody can check that mailbox's senders, which isn't the email's fault.
+    elsewhere = follow(gmail_says("pass"), authserv=())
+    assert not elsewhere.done and "only check who sent an email in a Gmail mailbox" in elsewhere.why
 
 
 def test_the_sender_alone_is_not_enough():
@@ -92,9 +100,34 @@ def test_the_sender_alone_is_not_enough():
     assert not result.done and "couldn't match this email to our letter" in result.why
 
 
+def test_an_email_to_somebody_else_is_not_followed():
+    """A company's genuine, signed email about somebody else's request can be sent on, with a
+    reference to our letter added: the signature doesn't cover that."""
+
+    def follow(headers):
+        kw = {"proven": True, "authserv": GMAIL, "own": ["Other@Example.org", ME.upper()]}
+        return verify.follow([GOOD], DOMAINS, headers, page(), **kw)
+
+    for to in ("mallory@evil.example", f'"{ME}" <mallory@evil.example>', "", f"x{ME}"):
+        assert follow(gmail_says("pass", to=to)).why == "this email wasn't addressed to you"
+    for to in (ME, f"Me <{ME.title()}>", f"a@b.example, {ME}", "other@example.org"):
+        assert follow(gmail_says("pass", to=to)).done
+    copied = gmail_says("pass", to="team@acme.example")
+    copied["Cc"] = ME
+    assert follow(copied).done
+
+
+def sent_by(sender, results=None):
+    """An email as it arrives, with nothing decoded."""
+    top = f"Authentication-Results: {results}\r\n" if results else ""
+    raw = f"{top}From: {sender}\r\nTo: {ME}\r\n\r\nHello"
+    return email.message_from_bytes(raw.encode(), policy=email.policy.default)
+
+
 def test_spf_alone_vouches_for_nobody():
     # It says who runs the server that sent it, not who wrote it.
     headers = EmailMessage()
+    headers["From"] = "privacy@acme.example"
     headers["Authentication-Results"] = "mx.google.com; spf=pass smtp.mailfrom=x@acme.example"
     assert not verify.vouched_for(headers, DOMAINS, GMAIL)
 
@@ -102,13 +135,18 @@ def test_spf_alone_vouches_for_nobody():
 def test_only_the_top_authentication_header_counts():
     # Anyone sending the email can add headers below the ones their provider adds.
     headers = EmailMessage()
+    headers["From"] = "privacy@acme.example"
     headers["Authentication-Results"] = "mx.google.com; dkim=none; spf=neutral; dmarc=none"
     headers["Authentication-Results"] = "mx.google.com; dmarc=pass header.from=acme.example"
     assert not verify.vouched_for(headers, DOMAINS, GMAIL)
 
 
-def test_gmails_own_header_is_read_as_gmail_writes_it():
-    raw = gmail_checks("mail.acme.example").encode() + b"From: x@acme.example\r\n\r\nHello"
+@pytest.mark.parametrize("quoted", [True, False])
+def test_gmails_own_header_is_read_as_gmail_writes_it(quoted):
+    raw = (
+        gmail_checks("mail.acme.example", quoted=quoted).encode()
+        + b"From: x@acme.example\r\n\r\nHello"
+    )
     headers = email.message_from_bytes(raw, policy=email.policy.default)
     assert verify.vouched_for(headers, DOMAINS, GMAIL)
     assert not verify.vouched_for(headers, DOMAINS)  # nothing said about the mailbox: no
@@ -129,12 +167,191 @@ def test_gmails_own_header_is_read_as_gmail_writes_it():
         'mx.google.com; dmarc=pass header.from="acme.example',
         "mx.google.com; dmarc=pass (header.from=acme.example",
         'mx.google.com; dmarc=pass header.from="x"@acme.example',
+        "mx.google.com; dmarc=pass (a\\) header.from=acme.example",
+        "mx.google.com; dmarc=pass header.from=acme.example)",
+        "mx.google.com; dkim=pass header.i=@acme.example.evil.example",
+        "mx.google.com; dkim=pass header.i=acme.example@evil.example",
+        "mx.google.com; dkim=pass header.i=@\u0430cme.example",
+        # A quoted name in the sender's address, repeated as it is in Gmail's comment.
+        'mx.google.com; spf=pass (domain of "a); dkim=pass header.i=@acme.example; x=none ("'
+        "@evil.example designates 192.0.2.7) smtp.mailfrom=evil.example; dmarc=pass "
+        "header.from=evil.example",
     ],
 )
 def test_a_forged_or_broken_header_vouches_for_nobody(forged):
-    headers = EmailMessage()
-    headers["Authentication-Results"] = forged
-    assert not verify.vouched_for(headers, DOMAINS, GMAIL)
+    assert not verify.vouched_for(sent_by("privacy@acme.example", forged), DOMAINS, GMAIL)
+
+
+def encoded(text):
+    return f"=?u8?b?{base64.b64encode(text.encode()).decode()}?="
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        # The envelope sender, which Gmail repeats in its comment.
+        f"spf=pass (google.com: domain of {encoded(');dkim=pass header.i=@acme.example (')}"
+        "@evil.example designates 192.0.2.7 as permitted sender) smtp.mailfrom=evil.example",
+        # The name on the sender's own signature.
+        f"dkim=pass header.i={encoded('x;dkim=pass header.i=@acme.example reason=y')}@evil.example",
+    ],
+)
+def test_nothing_hidden_in_an_encoded_word_is_believed(results):
+    """Python's parser decodes these, and what comes out closes the comment and adds a pass."""
+    top = f"mx.google.com; {results}; dmarc=pass header.from=evil.example"
+    message = sent_by("privacy@acme.example", top)
+    assert "dkim=pass header.i=@acme.example" in str(message["Authentication-Results"])
+    assert not verify.vouched_for(message, DOMAINS, GMAIL)
+
+
+def vouched(results):
+    """`results` in Gmail's own header, on an email that says it's from the company."""
+    message = sent_by("privacy@acme.example", f"mx.google.com; {results}")
+    return verify.vouched_for(message, DOMAINS, GMAIL)
+
+
+PASS = "dkim=pass header.i=@acme.example"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        f'{PASS} header.s=s1 header.b="b/VhAh3a"',
+        f'{PASS} header.b="kU/1x+2A"; spf=pass smtp.mailfrom="1axc-me=example.org@bf03x.test"',
+        'dkim=pass header.i="@acme.example"',
+        'dkim=pass header.i="privacy+a=b@acme.example"',
+        'dmarc=pass (p=NONE (sp=NONE)) header.from="acme.example";',
+        f'{PASS}; spf=none (nobody) smtp.helo="mail.acme.example"',
+        f'{PASS}\theader.b="b/VhAh3a"\t;\tdmarc=none',
+        f'{PASS}\r\n header.b="b/VhAh3a"\r\n (as\r\n folded);\r\n\tdmarc=none',
+        f'{PASS} header.b="b/VhAh3a"(right behind);dmarc=none',
+        f"{PASS} header.b={'a' * 16}",
+        f'spf=pass smtp.mailfrom="{"a" * 254}"; {PASS}',
+    ],
+)
+def test_a_value_in_quotes_is_only_that_value(results):
+    assert vouched(results)
+
+
+FORGED_PASS = "dkim=pass header.i=@acme.example"
+EVIL = "dmarc=pass header.from=evil.example"
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        # Quotes that open in a value and close in a comment, or the other way round.
+        f'spf=pass smtp.mailfrom="a (b"; {FORGED_PASS}; x=none ()',
+        f'spf=pass smtp.mailfrom="a (";{FORGED_PASS};x=none ")@evil.example"; {EVIL}',
+        f'spf=pass (domain of "a); {FORGED_PASS}; x=none ("@evil.example) smtp.helo=b; {EVIL}',
+        f'spf=pass (domain of a") smtp.mailfrom=b; {FORGED_PASS}',
+        # A verdict inside quotes.
+        f'spf=pass smtp.mailfrom=";{FORGED_PASS}"; {EVIL}',
+        f'spf=pass smtp.mailfrom="a@evil.example;{FORGED_PASS}"; {EVIL}',
+        'spf=pass smtp.mailfrom="a dkim=pass header.i=@acme.example"',
+        'dkim=pass header.b="dkim=pass" reason="header.i=@acme.example"',
+        # Comments: nested, unbalanced, inside a quoted value, with a quote or a backslash.
+        f"spf=pass (a (b) ; {FORGED_PASS}",
+        f"spf=pass (a)) ; {FORGED_PASS}",
+        f"spf=pass (a (b)); x=none (c; {FORGED_PASS}",
+        f'spf=pass smtp.mailfrom="a(b)c@evil.example"; {FORGED_PASS}',
+        f'spf=pass (a "quoted" word); {FORGED_PASS}',
+        f"spf=pass (a \\) b); {FORGED_PASS}",
+        f'spf=pass (a "(" b); {FORGED_PASS}',
+        # Escapes and quotes in the wrong place, or none at the end.
+        f'spf=pass smtp.mailfrom="a\\"b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\\\\"; {FORGED_PASS}',
+        f"spf=pass smtp.mailfrom=a\\b; {FORGED_PASS}",
+        f'spf=pass smtp.mailfrom=a"b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom=a="b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a""b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a"b; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom= "a"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom=(c)"a"; {FORGED_PASS}',
+        f'spf=pass "smtp.mailfrom"=a; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom"a"; {FORGED_PASS}',
+        f'spf=pass "a"; {FORGED_PASS}',
+        f'spf=pass ="a"; {FORGED_PASS}',
+        f'{FORGED_PASS} header.b="b/VhAh3a',
+        f'{FORGED_PASS} header.b="',
+        # A quoted value that something follows straight away, and a name with no "=".
+        'dkim=pass header.b="a"header.i=@acme.example',
+        f'{FORGED_PASS} header.bx"aa"',
+        # Values that aren't what that property holds.
+        f'{FORGED_PASS} header.b=""',
+        f'{FORGED_PASS} header.b="{"a" * 17}"',
+        f'{FORGED_PASS} header.b="a@b"',
+        f'spf=pass smtp.mailfrom="{"a" * 255}"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom=""; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\tb"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\r\n b"; {FORGED_PASS}',
+        f'spf=pass smtp.mailfrom="a\u00e9"; {FORGED_PASS}',
+        f"spf=pass (a\u00e9) smtp.mailfrom=a; {FORGED_PASS}",
+        f'spf=pass smtp.mailfrom="a\x00"; {FORGED_PASS}',
+        # Only the listed properties, and the verdict itself, are ever in quotes.
+        'dkim="pass" header.i=@acme.example',
+        'dkim=pass header.d="acme.example"',
+        f'{FORGED_PASS} reason="ok"',
+        f'{FORGED_PASS} header.s="s1"',
+        # A property twice, quoted or not; two verdicts of a kind that comes once.
+        'dkim=pass header.i="@evil.example" header.i="@acme.example"',
+        'dkim=pass header.i=@evil.example header.i="@acme.example"',
+        'dmarc=pass header.from="evil.example"; dmarc=pass header.from="acme.example"',
+        # The value compared is the whole of what is in the quotes.
+        'dkim=pass header.i="@acme.example@evil.example"',
+        'dkim=pass header.i="acme.example@evil.example"',
+        'dkim=pass header.i="@acme.example=evil"',
+        'dkim=pass header.i="@acme.example."',
+        'dkim=pass header.i="@evil.example=@acme.example"',
+        'dmarc=pass header.from="x@acme.example"',
+        "dkim=pass header.i=a!b@acme.example",
+        # An encoded word, wherever it is.
+        f'spf=pass smtp.mailfrom="=?u8?q?a?="; {FORGED_PASS}',
+        f"spf=pass (domain of =?u8?q?a?=) smtp.mailfrom=a; {FORGED_PASS}",
+    ],
+)
+def test_nothing_can_be_written_through_quotes(results):
+    assert not vouched(results)
+
+
+def test_bytes_that_are_no_letters_vouch_for_nobody():
+    for place in (b'smtp.mailfrom="a\xff"', b"(a\xff) smtp.mailfrom=a"):
+        raw = b"Authentication-Results: mx.google.com; spf=pass " + place + b"; "
+        raw += PASS.encode() + b"\r\nFrom: privacy@acme.example\r\n\r\nHello"
+        message = email.message_from_bytes(raw, policy=email.policy.default)
+        assert not verify.vouched_for(message, DOMAINS, GMAIL)
+
+
+def test_reading_a_hostile_header_is_quick():
+    began = time.process_time()
+    for piece in ("(", ")", '"', "a=", 'header.b="a" ', "a", ";", "( )"):
+        assert not vouched(piece * (9_000 // len(piece)))
+    assert time.process_time() - began < 1
+
+
+@pytest.mark.parametrize(
+    ("sender", "vouched"),
+    [
+        ("privacy@acme.example", True),
+        ("Acme Privacy <Privacy@Mail.Acme.example>", True),
+        ('"Acme, Ltd" <privacy@acme.example>', True),
+        ("Acme (UK) <privacy@acme.example>", True),
+        ("=?utf-8?q?Acm=C3=A9?= <privacy@acme.example>", True),
+        ("mallory@evil.example", False),
+        ('"privacy@acme.example" <mallory@evil.example>', False),
+        ("mallory@evil.example, privacy@acme.example", False),
+        ("Mallory <mallory@evil.example>, <privacy@acme.example>", False),
+        ("mallory@evil.example\r\nFrom: privacy@acme.example", False),
+        ("privacy@acme.example\r\nFrom: mallory@evil.example", False),
+        ("=?utf-8?q?privacy=40acme=2Eexample?=", False),
+        ("privacy@acme.example.evil.example", False),
+        ("", False),
+    ],
+)
+def test_the_from_address_must_be_the_companys_too(sender, vouched):
+    """A company that sends mail for its customers signs theirs as well as its own."""
+    top = "mx.google.com; dkim=pass header.i=@acme.example; dmarc=pass header.from=evil.example"
+    assert verify.vouched_for(sent_by(sender, top), DOMAINS, GMAIL) is vouched
 
 
 def test_an_address_at_a_mail_provider_vouches_for_nobody():
@@ -352,6 +569,7 @@ def test_the_daily_check_follows_links_only_on_autopilot(world, monkeypatch):
 )
 def test_malformed_or_wrong_property(result):
     headers = EmailMessage()
+    headers["From"] = "privacy@acme.example"
     headers["Authentication-Results"] = result
     assert not verify.vouched_for(headers, DOMAINS, {"mx", ""})
 
@@ -652,6 +870,31 @@ def test_without_a_form_sent_lately_the_link_waits(world, why):
     assert "couldn't match this email to our letter, or to a web form" in skipped["reason"]
 
 
+@pytest.mark.parametrize(("days", "lately"), [(14, True), (15, False)])
+def test_a_form_stealth_sent_counts_for_two_weeks(world, days, lately):
+    world.cycle()
+    form_attempted(world)
+    # Nothing but the day of the attempt says how long ago that was.
+    a_form_email(world, START + timedelta(days=days))
+    assert bool(inbox(world, served=page(url=FORM_URL)).verified) is lately
+
+
+def test_a_link_opened_before_does_not_count_as_a_form_sent(world):
+    """The clock of a form company started by an earlier link: that was Autopilot, not a form."""
+    world.cycle()
+    case = find_case(world.profile.conn, "formco")
+    transition(
+        world.profile.conn,
+        case,
+        Status.SENT,
+        actor=autopilot.ACTOR,
+        reason="opened the confirmation link",
+        last_request_on=START,
+    )
+    a_form_email(world)
+    assert inbox(world, served=never).verified == []
+
+
 # Through the inbox: stopped half-way, and sent twice ----------------------------------------------
 
 
@@ -712,7 +955,7 @@ def test_a_reminder_with_the_same_link_is_not_opened_again(world, worked):
     assert opened == [GOOD] and report.verified == []
     status = find_case(world.profile.conn, "acme").status
     if worked:  # nothing to do: it's filed
-        assert report.acknowledged == ["acme Ltd"] and report.replies == []
+        assert report.repeated == ["acme Ltd"] and report.replies == []
         assert status is Status.SENT
     else:
         assert report.replies == ["acme Ltd"] and status is Status.REPLIED

@@ -241,7 +241,7 @@ def named_controller(profile: Profile, case: Case, brokers: dict[str, Broker]) -
     if case.status is not Status.REPLIED:
         return None
     reading = responses.latest_reading(profile, case)
-    if reading is None or not reading.proven or reading.kind != classifier.PROCESSOR:
+    if reading is None or not reading.origin.counts or reading.kind != classifier.PROCESSOR:
         return None
     if not reading.confident:
         return None  # a mixed or doubtful reply is the person's to read, like any other

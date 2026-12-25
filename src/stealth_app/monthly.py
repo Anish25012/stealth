@@ -298,8 +298,8 @@ def build(profile: Profile, month: Month) -> Monthly:
         if row["case_id"] not in news or not during(at):
             continue
         if row["direction"] == "in":
-            if row["kind"] == "bounce":
-                continue  # the status change already says the letter didn't arrive
+            if row["kind"] in ("bounce", "unmatched_bounce"):
+                continue  # the status change says a letter didn't arrive; the other is no reply
             replies += 1
             news[row["case_id"]].append((at, 1, "They replied"))
         elif row["kind"] in LETTERS:

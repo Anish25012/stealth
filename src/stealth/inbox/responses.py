@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from email.message import EmailMessage
+from typing import Any
 
 from stealth.cases import deadlines
 from stealth.cases.engine import (
@@ -30,6 +31,7 @@ from stealth.cases.state import TRANSITIONS, Case, Status, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.inbox import classifier
+from stealth.inbox.sender import Origin
 from stealth.mail.base import Transport, compose
 from stealth.profiles.store import Profile
 from stealth.templates.render import (
@@ -55,8 +57,7 @@ class Reading:
     rfc_message_id: str | None
     scores: dict[str, float] = field(default_factory=dict)
     documents: bool = True  # unknown (stored before this was kept) counts as "asks for documents"
-    proven: bool = False  # it provably answers our letter
-    trusted: bool = False  # the mail provider vouches for the sender, and it's about the request
+    origin: Origin = field(default_factory=Origin)  # who sent it, and how sure that is
     phone_format: bool = False  # they asked for the phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words
     # Those given where the reply says who controls the data. Empty for a reply read before
@@ -65,6 +66,8 @@ class Reading:
 
     expects_link: bool = False
     marketing_only: bool = False  # a reply read before this was kept goes to the person
+    unreadable: bool = False
+    cut: bool = False
 
     @property
     def label(self) -> str:
@@ -78,8 +81,11 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         "ORDER BY occurred_at DESC, id DESC LIMIT 1",
         (case.id,),
     ).fetchone()
-    if row is None or not row["classification"]:
-        return None
+    return reading_of(row) if row is not None and row["classification"] else None
+
+
+def reading_of(row: Any) -> Reading:
+    """The reading kept with a stored reply."""
     data = json.loads(row["classification"])
     return Reading(
         kind=str(data.get("kind", classifier.UNKNOWN)),
@@ -90,10 +96,11 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         rfc_message_id=row["rfc_message_id"],
         scores={str(k): float(v) for k, v in data.get("scores", {}).items()},
         documents=bool(data.get("documents", True)),
-        proven=bool(data.get("proven", False)),
-        trusted=bool(data.get("trusted", False)),
+        origin=Origin.of(data),
         expects_link=bool(data.get("expects_link", False)),
         marketing_only=bool(data.get("marketing_only", False)),
+        unreadable=bool(data.get("unreadable", False)),
+        cut=bool(data.get("cut", False)),
         phone_format=bool(data.get("phone_format", False)),
         addresses=tuple(str(a) for a in data.get("addresses", ())),
         controllers=tuple(str(a) for a in data.get("controllers", ())),

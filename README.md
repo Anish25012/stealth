@@ -284,8 +284,10 @@ new replies, spam included. With **Autopilot** on (the default for new profiles)
 first letters to the companies on your list in daily batches, repeat requests, and formal
 complaints to companies that miss their deadline or refuse. It opens a company's "click to
 confirm your request" link too, but only when Gmail confirms the email is really theirs, it's about
-your request, and the link is on their own website. One that asks for a CAPTCHA or a button press
-comes to you, and so does every such link if your mailbox isn't Gmail. Once per request, it
+your request, it's addressed to you, and the link leads to their own website. A robot check, and
+anything else Stealth won't do or isn't sure about, comes to you, and so does every such link if
+your mailbox isn't Gmail. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits
+for you: Stealth does nothing about it by itself. Once per request, it
 pushes back politely on an ID request that names no documents, sends your details when a company
 asks for more, and chases a reply that only says you've been unsubscribed. It never sends ID
 documents: a request for a passport, licence or bill comes to you. You can give it a start date,

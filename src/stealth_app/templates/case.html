@@ -22,6 +22,7 @@
     <h2 id="form-h">Fill in their web form</h2>
     <p>This company only accepts removal requests through its own website.
     {% if form_url %}Open <a href="{{ form_url }}" target="_blank" rel="noopener noreferrer">their removal form</a> (it opens in your web browser), fill it in, then come back here.{% endif %}</p>
+    {% if reply %}{% include "_email_notes.html" %}{% endif %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/form-done">
       {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit" data-done="Saved">{{ icon("check") }} I've filled in their form</button>
@@ -39,6 +40,7 @@
     {% if reply %}
     <p class="muted">Their latest reply, from {{ reply.sender }}:</p>
     <pre class="mail">{{ reply.body }}</pre>
+    {% include "_email_notes.html" %}
     {% endif %}
     {% if suggestion %}
     <div class="notice reading{{ ' action' if suggestion.kind == 'form_required' }}">
@@ -63,7 +65,7 @@
       {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <fieldset class="choices tiles">
         <legend class="visually-hidden">Their answer</legend>
-        {% for value, label in outcomes %}
+        {% for value, label in outcomes if value != "link_confirmed" or not suggestion or suggestion.kind == "verify_link" %}
         <div class="choice">
           <input type="radio" id="o-{{ value }}" name="outcome" value="{{ value }}" required{{ " checked" if suggestion and suggestion.outcome == value }}>
           <label for="o-{{ value }}">{{ label }}</label>
@@ -142,6 +144,14 @@
 {% endset %}
 
 {% set notice %}
+    {% for step in story if step.doubtful %}
+    <div class="notice">
+      {{ icon("mail-open") }}
+      <p><strong>An email says your letter to {{ case.broker_name }} didn't arrive, but Stealth couldn't match it to your letter.</strong>
+      Nothing has changed. <a href="/cases/{{ case.broker_id|urlencode }}/messages/{{ step.message_id }}">Read the email</a></p>
+    </div>
+    {% with reply = step.doubtful %}{% include "_email_notes.html" %}{% endwith %}
+    {% endfor %}
     {% if dead_contact %}
     <div class="notice problem">
       {{ icon("flag") }}

@@ -182,8 +182,16 @@ def test_press(visit):
 
 
 def test_never_repeat(visit):
-    result, calls = visit(Response(200, FORM), Response(200, FORM))
+    # Another button, at another address: nothing but the rule stops it being pressed as well.
+    second = Response(200, FORM.replace("/finish", "/finish-again"))
+    result, calls = visit(Response(200, FORM), second, OK)
     assert result.pressed and not result.done and len(calls) == 2
+
+
+def test_a_page_is_never_visited_twice(visit):
+    there = Response(302, location="/verify/2")
+    result, calls = visit(there, Response(302, location=OWN), OK)
+    assert not result.done and len(calls) == 2
 
 
 def contexts(tmp_path):
@@ -375,7 +383,7 @@ def test_a_reminder_never_presses_the_button_again(world, second):
     assert read(world).verified == ["acme Ltd"]
     add_reply(world, second)
     report = read(world)
-    assert (report.verified, report.acknowledged, report.replies) == ([], ["acme Ltd"], [])
+    assert (report.verified, report.repeated, report.replies) == ([], ["acme Ltd"], [])
     assert [method for method, _url in world.asked].count("POST") == 1
     assert [url for _method, url in world.asked].count(ACME) == 1
 
@@ -452,6 +460,7 @@ def test_exact_only(domain):
 
 def test_a_vouched_sender_alone_opens_nothing(visit):
     headers = EmailMessage()
+    headers["From"] = "privacy@company.test"
     headers["Authentication-Results"] = "mx.google.com; dkim=pass header.d=company.test"
     for urls in ([OWN], [TRACK]):
         assert not visit(urls=urls, headers=headers, proven=False)[1]
@@ -460,7 +469,7 @@ def test_a_vouched_sender_alone_opens_nothing(visit):
 def test_a_tracking_link_from_an_unknown_sender_is_not_looked_up(visit):
     headers = EmailMessage()  # it answers our letter, and nobody vouches for who wrote it
     result, calls = visit(urls=[TRACK], headers=headers, resolve=pytest.fail)
-    assert not calls and "couldn't confirm the email really came from them" in result.why
+    assert not calls and "Stealth can only check who sent an email" in result.why
 
 
 @pytest.mark.parametrize(

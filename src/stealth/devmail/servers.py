@@ -225,6 +225,8 @@ def bounce_of(original: bytes, recipient: str, *, day: datetime) -> bytes:
         "Subject: Delivery Status Notification (Failure)",
         f"Date: {email.utils.format_datetime(day)}",
         f"Message-ID: {email.utils.make_msgid(domain='mail.example.test')}",
+        f"In-Reply-To: {source['Message-ID']}",
+        f"References: {source['Message-ID']}",
         "MIME-Version: 1.0",
         f'Content-Type: multipart/report; report-type=delivery-status; boundary="{boundary}"',
         "",

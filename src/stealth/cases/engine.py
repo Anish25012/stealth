@@ -9,6 +9,7 @@ from __future__ import annotations
 import email
 import email.policy
 import hashlib
+import json
 import logging
 import secrets as pysecrets
 from collections.abc import Callable
@@ -393,18 +394,58 @@ def mark_sent(
     today = on or clock.local_date(jurisdiction.tz)
     deadline = deadlines.response_deadline(today, jurisdiction)
     sent = f"request sent on {today.isoformat()}" if on else "request sent"
+    waits = case.status is Status.AWAITING_FORM and _link_waits(profile, case)
+    with one_step(profile.conn):
+        case = transition(
+            profile.conn,
+            case,
+            Status.SENT,
+            actor=actor,
+            reason=f"{sent}, reply due {deadline.isoformat()}",
+            round=case.round + 1,
+            relevant_time=today,
+            deadline_on=deadline,
+            complaint_on=None,
+            last_request_on=today,
+            next_action_on=deadline,
+        )
+        if waits and actor in ("you", "stealth"):  # not when its link was what confirmed it
+            case = transition(profile.conn, case, Status.REPLIED, reason=LINK_WAITS)
+    return case
+
+
+LINK_WAITS = "their email with a link to confirm your request is still waiting"
+LINK_DAYS = 14
+
+
+def _link_waits(profile: Profile, case: Case) -> bool:
+    """A "click to confirm" email came before anybody told Stealth the form had been sent. The
+    request isn't confirmed until its link is opened, so it stays in front of the person."""
+    earliest = clock.now() - timedelta(days=LINK_DAYS)
+    return any(
+        json.loads(row["classification"]).get("kind") == "verify_link"
+        and datetime.fromisoformat(row["occurred_at"]) >= earliest
+        for row in profile.conn.execute(
+            "SELECT occurred_at, classification FROM message WHERE case_id = ? "
+            "AND direction = 'in' AND kind = 'reply' AND classification IS NOT NULL",
+            (case.id,),
+        )
+    )
+
+
+def link_confirmed(profile: Profile, case: Case, *, actor: str) -> Case:
+    """The link in a company's email has been opened and the request confirmed, so there's
+    nothing left to read: back to waiting for their answer, with the deadline unchanged."""
+    if case.status is not Status.REPLIED or not case.last_request_on:
+        raise ProfileError(f"{case.broker_name} has no link waiting to be confirmed.")
+    who = "you" if actor == "you" else "Stealth"
+    due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
     return transition(
         profile.conn,
         case,
-        Status.SENT,
+        Status.COMPLAINT_SENT if case.complained else Status.SENT,
         actor=actor,
-        reason=f"{sent}, reply due {deadline.isoformat()}",
-        round=case.round + 1,
-        relevant_time=today,
-        deadline_on=deadline,
-        complaint_on=None,
-        last_request_on=today,
-        next_action_on=deadline,
+        reason=f"{who} confirmed the request with the link they emailed{due}",
     )
 
 
@@ -590,8 +631,10 @@ def confirm(profile: Profile, broker: str, outcome: str) -> Case:
     case = find_case(profile.conn, broker)
     if outcome == "info_supplied":
         return _clock_restarted(profile, case, jurisdiction_of(profile))
+    if outcome == "link_confirmed":
+        return link_confirmed(profile, case, actor="you")
     if outcome not in OUTCOMES:
-        choices = ", ".join([*OUTCOMES, "info_supplied"])
+        choices = ", ".join([*OUTCOMES, "info_supplied", "link_confirmed"])
         raise ProfileError(f"Unknown outcome '{outcome}'.", hint=f"Choose from: {choices}.")
     return apply_outcome(profile, case, outcome, actor="you")
 
@@ -910,6 +953,7 @@ def _timeline(profile: Profile, case: Case, jurisdiction: Jurisdiction) -> list[
         ("out", "complaint"): "Formal complaint sent",
         ("in", "reply"): "Reply received",
         ("in", "bounce"): "Email bounced",
+        ("in", "unmatched_bounce"): "Email saying the letter didn't arrive (not confirmed)",
     }
     lines = []
     for row in rows:

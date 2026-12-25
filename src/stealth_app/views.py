@@ -14,6 +14,7 @@ import io
 import json
 import re
 import zipfile
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
@@ -29,8 +30,8 @@ from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
 from stealth.db import events
-from stealth.inbox import classifier, verify
-from stealth.inbox.responses import latest_reading, what_they_asked
+from stealth.inbox import classifier, sender, verify
+from stealth.inbox.responses import Reading, latest_reading, reading_of, what_they_asked
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
@@ -327,6 +328,9 @@ def today_for(profile: Profile) -> date:
 
 # Reply outcomes, in the words a person would use.
 OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
+    # For an email that asks for a click on a link. The page offers it only beside one of those,
+    # or a reply Stealth couldn't read.
+    ("link_confirmed", None, "I've confirmed it myself with the link they sent"),
     ("removed", Status.REMOVED, "They've deleted my data"),
     ("no_data", Status.NO_DATA, "They hold no data about me"),
     ("refused", Status.REFUSED, "They refused"),
@@ -344,7 +348,10 @@ def outcomes_for(case: Case) -> list[tuple[str, str]]:
     allowed = TRANSITIONS[case.status]
     choices = []
     for value, target, label in OUTCOME_CHOICES:
-        if target is None:
+        if value == "link_confirmed":
+            if case.status is Status.REPLIED and case.last_request_on:
+                choices.append((value, label))
+        elif target is None:
             if case.status is Status.ID_REQUESTED:
                 choices.append((value, label))
         elif target is Status.ESCALATED:
@@ -443,8 +450,8 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
         else ADVICE.get(reading.kind, ""),
-        link=found if reading.trusted else None,
-        address=None if reading.trusted else found,
+        link=found if reading.origin.trusted else None,
+        address=None if reading.origin.trusted else found,
     )
 
 
@@ -496,6 +503,7 @@ EVENT_TEXT = {
     "sender_request_sent": "Stealth wrote again from your other address",
     "sender_request_skipped": "You chose not to write from your other address",
     "link_opening": "Autopilot went to open their confirmation link",
+    "link_replayed": "Stealth left the link in this old email unopened",
     "link_repeated": "They sent a confirmation link that Autopilot had already opened",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
@@ -512,6 +520,7 @@ MESSAGE_TEXT = {
     ("out", "extra_email"): "Told them about your other email address",
     ("in", "reply"): "Reply received",
     ("in", "bounce"): "Email bounced",
+    ("in", "unmatched_bounce"): "An email says your letter didn't arrive",
 }
 
 
@@ -611,8 +620,12 @@ class _TextOnly(HTMLParser):
 
 def html_to_text(html: str) -> str:
     parser = _TextOnly()
-    parser.feed(html)
-    lines = (line.strip() for line in "".join(parser.parts).splitlines())
+    try:
+        parser.feed(html)
+        text = "".join(parser.parts)
+    except AssertionError:  # broken HTML: the page must still open
+        text = classifier.without_tags(html)
+    lines = (line.strip() for line in text.splitlines())
     return "\n".join(line for line in lines if line)
 
 
@@ -625,6 +638,36 @@ class ReadableMessage:
     body: str
     sha256: str
     verified: bool  # the file still matches the hash recorded when it was saved
+    warning: str = ""  # when nothing vouches for who sent it
+    link_note: str = ""  # what to do with the link it asks the person to use...
+    link: str = ""  # ...and its address, to copy: shown as text, never as a link
+
+
+def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
+    """What to tell the person about a confirmation link left for them, and its address if it's
+    one Stealth can show. Nothing for an email that failed its sender checks."""
+    if (
+        reading is None
+        or reading.kind != classifier.VERIFY_LINK
+        or case.status not in (*READS_REPLIES, Status.AWAITING_FORM)
+        or reading.origin.sender == sender.FAILED
+    ):
+        return "", ""
+    if reading.origin.sender == sender.UNCONFIRMED:
+        return (
+            "If you're sure it's from them, open the email in your own mailbox to use its link.",
+            "",
+        )
+    domains = {case.broker_domain.lower()} if case.broker_domain else set()
+    try:
+        link = verify.link_to_copy(
+            reading.urls, domains, vouched=reading.origin.sender == sender.CONFIRMED
+        )
+    except ValueError:
+        link = None
+    if link is None:
+        return "Open the email in your own mailbox to use its link.", ""
+    return "To use the link in this email, copy this address into your web browser:", link
 
 
 def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
@@ -635,11 +678,15 @@ def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
         raise ProfileError("That message isn't part of this case.")
     raw = _evidence_path(profile, row["path"]).read_bytes()
     parsed: EmailMessage = email.message_from_bytes(raw, policy=email.policy.default)
-    body_part = parsed.get_body(preferencelist=("plain", "html"))
     body = ""
-    if body_part is not None:
-        content = body_part.get_content()
-        body = html_to_text(content) if body_part.get_content_type() == "text/html" else content
+    with suppress(LookupError, ValueError, AttributeError, TypeError):  # an odd email
+        body_part = parsed.get_body(preferencelist=("plain", "html"))
+        if body_part is not None:
+            content = body_part.get_content()
+            html = body_part.get_content_type() == "text/html"
+            body = html_to_text(content) if html else content
+    reading = reading_of(row) if row["direction"] == "in" and row["classification"] else None
+    link_note, link = link_to_use(case, reading)
     return ReadableMessage(
         subject=str(parsed.get("Subject", "")),
         sender=str(parsed.get("From", "")),
@@ -648,6 +695,9 @@ def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
         body=body.strip() or "(This message has no readable text.)",
         sha256=row["sha256"],
         verified=hashlib.sha256(raw).hexdigest() == row["sha256"],
+        warning=reading.origin.warning if reading else "",
+        link_note=link_note,
+        link=link,
     )
 
 
@@ -828,6 +878,9 @@ class Step:
     tone: str  # "good", "waiting", "action", "problem", "accent" or ""
     glyph: str
     message_id: int | None = None
+    # The latest email, if it says the letter didn't arrive and carries nothing of ours: anyone
+    # could have sent it, so the person is told and nothing else happens.
+    doubtful: ReadableMessage | None = None
 
 
 def _look(entry: Entry) -> tuple[str, str]:
@@ -875,8 +928,14 @@ def story(profile: Profile, case: Case) -> list[Step]:
         for e in entries
         if e.message_id and e.who != "Stealth"
     }
+    latest = messages(profile, case)[-1:]
+    doubtful = latest[0]["id"] if latest and latest[0]["kind"] == "unmatched_bounce" else None
     steps = []
+    opening, before = EVENT_TEXT["link_opening"], ""
     for entry in entries:
+        again, before = entry.text == before == opening, entry.text
+        if again:
+            continue  # one link, by way of a page or two
         change = entry.text.startswith("Now: ")
         minute = entry.at.replace(second=0, microsecond=0)
         if change and minutes.get(minute):
@@ -904,6 +963,9 @@ def story(profile: Profile, case: Case) -> list[Step]:
                 tone=tone,
                 glyph=glyph,
                 message_id=entry.message_id,
+                doubtful=readable(profile, case, doubtful)
+                if doubtful and entry.message_id == doubtful
+                else None,
             )
         )
     steps.reverse()

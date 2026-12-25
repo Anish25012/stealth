@@ -214,18 +214,18 @@ def set_aside(conn: Connection, case: Case) -> Case:
     event for the reply, follows once the step ends. A case that is the person's already stays
     where it is."""
     if Status.REPLIED in TRANSITIONS[case.status]:
-        _move(conn, case, Status.REPLIED)
+        conn.execute("UPDATE cases SET status = ? WHERE id = ?", (Status.REPLIED.value, case.id))
     return get_case(conn, case.id)
 
 
 def put_back(conn: Connection, case: Case) -> Case:
-    """Undo `set_aside`: `case` is the case as it was before."""
-    _move(conn, case, case.status)
+    """Undo `set_aside`: `case` is the case as it was before. A case that has moved since, by
+    the person's own answer for one, stays as it is."""
+    conn.execute(
+        "UPDATE cases SET status = ? WHERE id = ? AND status = ?",
+        (case.status.value, case.id, Status.REPLIED.value),
+    )
     return get_case(conn, case.id)
-
-
-def _move(conn: Connection, case: Case, to: Status) -> None:
-    conn.execute("UPDATE cases SET status = ? WHERE id = ?", (to.value, case.id))
 
 
 def _stored(value: Any) -> Any:

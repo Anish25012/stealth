@@ -187,7 +187,8 @@ def _arrives(profile, demo, case, body, *, vouched, subject="Your request"):  # 
     """An email from the company's own address, read as if from a Gmail mailbox."""
     domain = case.broker_domain
     raw = (
-        f"From: privacy@{domain}\r\nTo: me@example.org\r\nSubject: {subject}\r\n"
+        f"From: privacy@{domain}\r\nTo: {profile.mail_account().address}\r\n"
+        f"Subject: {subject}\r\n"
         f"Message-ID: <{subject}-{vouched}@{domain}>\r\n\r\n{body}"
     ).encode()
     report = InboxReport()
@@ -245,9 +246,15 @@ def test_a_confirmation_email_for_a_web_form_shows_under_needs_you(
     assert task.key == f"form-{case.id}" and task.group == tasks.DECISION
     # No web form was sent, so even a vouched email isn't tied to anything Stealth asked for.
     assert task.text == (
-        f"An email that says it's from {case.broker_name} asks you to confirm its web form with a "
-        "link. Read it before you do anything."
+        f"{case.broker_name} emailed you a link to confirm its web form. Read it before you use "
+        "it. Stealth couldn't match this to your request."
+        if vouched
+        else f"An email that says it's from {case.broker_name} asks you to confirm its web form "
+        "with a link. Read it before you do anything. This email failed its sender checks. It may "
+        "not be from them."
     )
+    said = "Stealth couldn't confirm who sent the email."
+    assert (said in task.why) is not vouched
     assert not task.external and task.href.startswith(f"/cases/{case.broker_id}/messages/")
     assert "/verify?t=1" in client.get(task.href).text  # as text: the page has no such link
     for path in (task.href, "/needs"):

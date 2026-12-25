@@ -186,8 +186,12 @@ def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
             raw = (profile.folder / path).read_bytes()
         except OSError:
             return False
-        message = email.message_from_bytes(raw, policy=email.policy.default)
-        said.append(" ".join(classifier.own_words(_body_text(message)).casefold().split()))
+        try:
+            message = email.message_from_bytes(raw, policy=email.policy.default)
+            words = classifier.own_words(_body_text(message)[: classifier.MAX_HTML], strict=True)
+        except Exception:  # an email nobody can read says nothing for certain
+            return False
+        said.append(" ".join(words.casefold().split()))
     return bool(said[0]) and said[0] == said[1]
 
 
@@ -236,7 +240,7 @@ def due(profile: Profile) -> list[FollowUp]:
         if not case.contact or not case.last_request_on or case.id in going:
             continue
         reading = responses.latest_reading(profile, case)
-        if reading is None or not reading.proven:
+        if reading is None or not reading.origin.counts:
             continue
         overdue = case.deadline_on is not None and today > case.deadline_on
         kind = _kind(case, reading, overdue)

@@ -16,8 +16,12 @@
     <div><dt>From</dt><dd>{{ message.sender }}</dd></div>
     <div><dt>To</dt><dd>{{ message.to }}</dd></div>
   </dl>
+  {% with reply = message %}{% include "_email_notes.html" %}{% endwith %}
   <pre class="mail">{{ message.body }}</pre>
-  {% if message.verified %}
+  {% if message.verified and message.warning %}
+  <div class="notice">{{ icon("file-check") }}<p>This copy is the same as when Stealth saved it. That says nothing about who sent it.
+  <span class="fingerprint">SHA-256 {{ message.sha256 }}</span></p></div>
+  {% elif message.verified %}
   <div class="notice good">{{ icon("shield-check") }}<p>This copy matches the fingerprint Stealth recorded when it was saved, so it hasn't been changed.
   <span class="fingerprint">SHA-256 {{ message.sha256 }}</span></p></div>
   {% else %}

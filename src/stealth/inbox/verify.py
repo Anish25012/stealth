@@ -2,9 +2,11 @@
 
 A link is opened only if all of these hold:
 
-- the sender is vouched for: the person's own mail provider says, in the Authentication-Results
-  header it stamps itself, that DKIM or DMARC passed for the company's own domain, and no check
-  failed. Quoting our reference or answering our letter proves nothing about who wrote it;
+- the sender is vouched for (`sender.vouched_for`): the person's own mail provider says, in the
+  Authentication-Results header it stamps itself, that DKIM or DMARC passed for the company's own
+  domain, the From address is on that domain too, and no check failed. Quoting our reference or
+  answering our letter proves nothing about who wrote it;
+- it was addressed to the person. A genuine, signed email to somebody else can be sent on;
 - the email is tied to the request: it answers our letter (threaded, or quotes the case
   reference), or the company's web form was sent, or may have been, in the last 14 days;
 - its own words are about a removal, erasure, opt-out or data request, and nothing in it is about
@@ -24,12 +26,13 @@ import hashlib
 import re
 import socket
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from concurrent.futures import Future
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from email.message import Message
 from functools import partial
 from html import unescape
@@ -42,6 +45,7 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from stealth.core import tls
 from stealth.inbox.classifier import PUBLIC_MAIL
+from stealth.inbox.sender import checks_failed, on, sent_to, under, vouched_for
 
 _REDIRECTS = {301, 302, 303, 307, 308}
 TIMEOUT = 20
@@ -88,41 +92,6 @@ RELAYS: frozenset[str] = frozenset(
         "r20.rs6.net",  # Brevo, Postmark, Mailjet, Constant Contact
     }
 )
-_SHARED = frozenset(
-    [
-        "github.io",
-        "web.app",
-        "pages.dev",
-        "netlify.app",
-        "vercel.app",
-        "herokuapp.com",
-        "azurewebsites.net",
-        "cloudfront.net",
-        "amazonaws.com",
-        "blogspot.com",
-        "wixsite.com",
-        "hubspotpagebuilder.com",
-        "hs-sites.com",
-        "firebaseapp.com",
-        "appspot.com",
-        "wordpress.com",
-        "gitlab.io",
-        "workers.dev",
-        "onrender.com",
-        "surge.sh",
-        "sites.google.com",
-        "weebly.com",
-        "squarespace.com",
-        "notion.site",
-        "readthedocs.io",
-        "zendesk.com",
-        "myshopify.com",
-        "webflow.io",
-        "windows.net",  # Azure's web and file hosting
-        "onetrust.com",  # each customer's privacy forms
-    ]
-)
-
 ROBOT_CHECK = re.compile(
     r"captcha|turnstile|challenge-platform|challenges\.cloudflare\.com|just a moment|cf-chl|"
     r"arkoselabs|geetest|datadome|perimeterx|press and hold|awswaf|aws-waf-token|"
@@ -135,26 +104,12 @@ def _set(words: str) -> frozenset[str]:
     return frozenset(words.split())
 
 
-# What a page must say to count as confirmed, twice over: `DONE` is the broad test, on the whole
-# page's words, and `_SAYS_SO` then wants one sentence that is about the request itself.
-DONE = re.compile(
-    r"\b(?:has been (?:confirmed|verified|validated|received|submitted|processed|completed)|"
-    r"is (?:now )?(?:confirmed|verified|complete)|"
-    r"we have (?:confirmed|verified|received|processed) (?:your|the) "
-    r"(?:request|email|address|identity)|successfully (?:confirmed|verified|submitted)|"
-    r"thank you for (?:confirming|verifying)|"
-    r"you have (?:been )?(?:successfully )?(?:opted out|unsubscribed|removed)|"
-    r"your (?:data|information|details|record|listing) "
-    r"(?:has|have) been (?:deleted|removed|erased))\b",
-    re.I,
-)
 _NEGATIVE = re.compile(
     r"\b(?:not|unable|cannot|couldn't|could not|failed|expired|invalid|error|no longer valid|"
     r"yet to|pending|in order to|to confirm|please confirm|click|must|need to|never|"
-    r"\w+n't)\b",
+    r"declined|rejected|refused|\w+n't)\b",
     re.I,
 )
-_BROKEN = re.compile(r"\b(?:expired|invalid|error|no longer valid)\b", re.I)
 _CONDITIONAL = re.compile(
     r"\b(?:if|once|when|whenever|after|until|unless|before|as soon as|in order to|should)\b"
 )
@@ -173,38 +128,80 @@ _KIND = (
 _NOUN = r"(?:request|removal|erasure|deletion|opt[- ]?out|suppression)"
 _REQUEST = rf"(?:your|the|this) {_KIND}{_NOUN}"
 _EMAIL = r"(?:your|the|this) e-?mail(?: address)?"
-_NOW = r"(?:has|have) (?:now )?been (?:successfully )?"
+_NOW = r"(?:(?:has|have) (?:now |already )?been|was) (?:now )?(?:successfully )?"
+_DONE_TO_IT = r"(?:confirmed|verified|validated|received|submitted|processed|completed)"
 _SAYS_SO = [
     re.compile(pattern)
     for pattern in (
         # A request "for a quote" is another matter: see `_says_so`.
-        rf"\b{_REQUEST}(?P<what> (?:to|for|of|about) .{{1,80}}?)? (?:{_NOW}(?:confirmed|verified|"
-        r"validated|received|submitted|processed|completed)|is (?:now )?(?:confirmed|verified|"
-        r"complete))\b",
-        rf"\b(?:we have (?:confirmed|verified|received|processed)|successfully (?:confirmed|"
-        rf"verified|submitted)|thank you for (?:confirming|verifying)) {_REQUEST}\b"
+        rf"\b{_REQUEST}(?P<what> (?:to|for|of|about) .{{1,80}}?)? (?:{_NOW}{_DONE_TO_IT}|"
+        r"is (?:now )?(?:confirmed|verified|complete))\b",
+        r"\b(?:we (?:have|had) (?:now |already )?(?:confirmed|verified|received|processed)|"
+        r"we've (?:now |already )?(?:confirmed|verified|received|processed)|"
+        r"successfully (?:confirmed|verified|submitted)|"
+        rf"(?:thank you|thanks) for (?:confirming|verifying)) {_REQUEST}\b"
         r"(?P<what> (?:to|for|of|about) .{1,80})?",
         r"\byou have (?:been )?(?:successfully )?opted out\b|"
         r"\byou have been (?:successfully )?removed\b",
         r"\byour (?:data|information|details|record|listing) (?:has|have) been "
         r"(?:deleted|removed|erased)\b",
+        # A heading: nothing but this.
+        r"^(?:(?:removal|erasure|deletion|opt[- ]?out|suppression|data (?:removal|deletion)) )"
+        r"request (?:successfully )?(?:confirmed|verified|received|submitted|complete)$",
     )
 ]
 _EMAIL_SO = re.compile(
     rf"\b{_EMAIL} (?:{_NOW}(?:confirmed|verified|validated)|is (?:now )?(?:confirmed|verified))\b|"
-    rf"\b(?:we have (?:confirmed|verified)|successfully (?:confirmed|verified)|"
-    rf"thank you for (?:confirming|verifying)) {_EMAIL}\b"
+    r"\b(?:we (?:have|had) (?:confirmed|verified)|we've (?:confirmed|verified)|"
+    r"successfully (?:confirmed|verified)|"
+    rf"(?:thank you|thanks) for (?:confirming|verifying)) {_EMAIL}\b|"
+    r"^e-?mail(?: address)? (?:successfully )?(?:confirmed|verified)$"
 )
-# The page still wants something, so nothing on it is finished.
+
+# Anything of this kind, anywhere on the page (a part a script would show later included), and
+# nothing on it is finished. When in doubt, it isn't: the person looks.
+_WANTS_MORE = re.compile(
+    r"\bupload\w*|\bpassports?\b|\bdriving licen[cs]e\b|\bproof of\b|\bphotos?\b|\bidentity\b|"
+    r"(?<!request )(?<!reference )(?<!case )(?<!ticket )\bids?\b(?! ?(?:number|no\b|is\b|[:#0-9]))|"
+    r"\b(?:next|more|further|final|last) steps?\b|"
+    r"(?<!reference )(?<!post )\bcode\b|\bcheck your (?:e-?mails?|inbox|junk|spam|phone)\b|"
+    r"\bsent (?:you )?(?:an? |another )(?:e-?mail|code|link|text)\b|"
+    r"\b(?:click|follow|open|use|tap|press)(?: on)? (?:the|this|that|its|your)(?: \w+){0,2} "
+    r"(?:links?|buttons?)\b|\bwaiting for you\b"
+)
+_REFUSES = re.compile(
+    r"\b(?:declined|rejected|refused|unable|cannot|fail(?:ed|ure)?|errors?|expired|(?<!/)invalid|"
+    r"no longer valid|went wrong|try again|pending|not yet|yet to)\b|"
+    r"\b(?:not|never|\w+n't)(?: \w+){0,3} (?:confirm|verif|validat|process|complet|receiv|submit|"
+    r"remov|delet|eras|accept|find|found)\w*"
+)
 _STILL_ASKS = re.compile(
     r"\b(?:please|must|need to|have to|required to)(?: \w+){0,2} (?:confirm|verify|click|press|"
-    r"check your (?:e-?mail|inbox)|enter|upload|sign in|log in|complete|submit)\b"
+    r"check your (?:e-?mail|inbox)|enter|upload|sign in|log in|complete|submit)\b|"
+    r"\b(?:click|finish|provide|send us)\b|\benter (?:the|your|a|an)\b|"
+    r"\b(?:to|please|must|now) complete\b|\bcomplete (?:the|this|your|our|a|an)\b|"
+    r"\b(?:we|you)(?: \w+){0,2} need\b|\b(?:log|sign) in to\b"
+)
+# None of the above, though it sounds like it.
+_HARMLESS = re.compile(
+    r"(?:,? ?\b(?:and|so) )?\byou (?:do not|don't) (?:need|have) to (?:do anything|take any"
+    r"(?: further)? action)(?: else| more| further)?\b|"
+    r"\b(?:no (?:further|other|more) action|nothing (?:else|more|further)) (?:is )?"
+    r"(?:needed|required|you need to do|for you to do|to do)\b|"
+    r"\b(?:please )?click here to (?:return|go(?: back)?) to (?:our|the) "
+    r"(?:home ?page|web ?site|site)\b"
 )
 
 # Words that make an email, a link or a page about something other than the request.
 _CANCELS = (
-    r"\bcancel\w*|\bwithdr[ae]w\w*|\bchang\w+ (?:your |my )?mind\b|"
-    r"\bkeep(?:ing)?\b(?! this (?:e-?mail|message|page|reference)\b)|"
+    r"\bcancel\w*|\bwithdr[ae]w\w*|\bchang\w+ (?:your |my )?mind\b|\bhalt\w*|\bpaus(?:e|ing)\b|"
+    r"\bkeep(?:ing)?\b(?! this (?:e-?mail|message|page|reference)\b)"
+    r"(?! (?:your|this) (?:data|information|details) (?:safe|secure)\b)|"
+    r"\bleav(?:e|ing) (?:your|my|the) (?:data|details|information|listing|records?)\b|"
+    r"\bstop(?! (?:(?:our|all|any|these|further|receiving|sending|you) )*(?:marketing|e-?mails?|"
+    r"mailings?|contact\w*|selling|sharing|using|processing (?:of )?(?:your|my) (?:personal )?"
+    r"(?:data|information|details))\b)\b|"
+    r"\b(?:exclud|reject)\w*(?: \w+){0,3} (?:requests?|removal|erasure|deletion|opt[- ]?out)\b|"
     r"\b(?:stop\w*|undo|reverse|revoke)(?: \w+){0,3} (?:requests?|removal|erasure|deletion|"
     r"opt[- ]?out)\b|"
     r"\b(?:restore|reinstate|retain)(?: \w+){0,3} (?:data|details|information|listing|records?)\b"
@@ -220,12 +217,32 @@ _CHARGES = (
     r"\b(?:pay|paying|paid|payments?|cards?|prices?|pricing|fees?)\b|(?<!free of )\bcharg\w+|"
     r"[£$€]\s?\d|\b\d+(?:\.\d\d)? ?(?:gbp|eur|usd|pounds)\b"
 )
-_WELCOMES = r"(?<!you are )(?<!you're )(?<!most )\bwelcome\b|\bstart receiving\b|\bjoin our\b"
+_AGREES = (
+    r"\bagree(?:ing)? to receive\b|\be-?mail updates\b|\bthird[- ]part(?:y|ies)\b|"
+    r"\bshar(?:e|ing) (?:your|my) (?:personal )?(?:data|details|information)\b|"
+    r"\bmembership\b|(?<!in )\bterms\b"
+)
+_WELCOMES = (
+    r"(?<!always )(?<!you are )(?<!you're )(?<!most )\bwelcome\b|\bstart receiving\b|\bjoin our\b"
+)
 Topics = tuple[tuple[re.Pattern[str], str], ...]
 _WRONG_EMAIL: Topics = (
     (re.compile(_CANCELS), "cancelling the request or keeping your data"),
     (re.compile(_ACCOUNTS), "an account"),
     (re.compile(f"{_SIGNS_UP}|{_WELCOMES}"), "signing up for something"),
+    (re.compile(_AGREES), "agreeing to something else"),
+)
+# Whole sentences that name one of those things only to say it isn't so, or what happens if the
+# request is NOT confirmed. The whole sentence, so nothing else can be said in it.
+_HARMLESS_IN_EMAIL = re.compile(
+    r"(?:please note:? )?we(?: will|'ll) never ask (?:you )?for your password(?: by e-?mail)?|"
+    r"(?:please do not reply(?: to this e-?mail)?:? ?)?this (?:e-?mail )?"
+    r"(?:mailbox|inbox|address|account) is not monitored|"
+    r"(?:no account is|you (?:do not|don't) need an account) ?(?:needed|required)?"
+    r"(?: to (?:make|confirm|submit) (?:this|your) request)?|"
+    r"this is (?:a service e-?mail, )?not a (?:newsletter|marketing e-?mail)|"
+    r"if you (?:do not|don't) confirm(?: (?:it|this|your request))?(?: (?:with)?in \w+ "
+    r"(?:hours|days))?,? (?:then )?(?:your|this) request will (?:be cancelled|expire)"
 )
 _WRONG_PAGE: Topics = (
     *_WRONG_EMAIL[:2],
@@ -237,19 +254,36 @@ _WRONG_DONE = re.compile(
     r"\bpurchases?\b|\bmembership\b|\bappointments?\b"
 )
 # The same, for an address, a field's name or its value, where words run together
-# ("emailOptIn", "/deletion/cancel"). The short ones count only as a word of their own.
+# ("emailOptIn", "/deletion/cancel"). The short ones count only as a word of their own, and
+# the next few at the start of one ("undoremoval").
 _WRONG_IN_NAMES = _set(
     "cancel withdraw keepmy keepdata account activat password register registration signup "
-    "subscri newsletter marketing optin offers partner promotion advertis payment consent"
+    "subscri newsletter marketing optin optback offers partner promotion advertis payment consent "
+    "abort rescind purchase checkout membership donotremove donotdelete donoterase"
 )
 _WRONG_ALONE = _set(
     "keep stop undo reverse revoke restore reinstate retain decline reject deny pay paid card "
-    "charge price fee join promo"
+    "charge price fee join promo abandon halt pause buy order orders"
 )
+_WRONG_STARTS = ("undo", "dont", "keep")
+
+
+# Characters nobody sees, which break up a word for a program and not for a person.
+_INVISIBLE = re.compile(
+    "[\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180e\u200b-\u200f\u202a-\u202e"
+    "\u2060-\u206f\ufe00-\ufe0f\ufeff]"
+)
+_LATIN, _LOOKS_LATIN = "a-z\u00c0-\u024f", "\u0370-\u03ff\u0400-\u052f\u0530-\u058f\u13a0-\u13ff"
+_MIXED = re.compile(f"[{_LATIN}][{_LOOKS_LATIN}]|[{_LOOKS_LATIN}][{_LATIN}]")
+
+
+def _plain(text: str) -> str:
+    """The text as a person sees it: no invisible characters, and one form of each letter."""
+    return _INVISIBLE.sub("", unicodedata.normalize("NFKC", text))
 
 
 def _flat(text: str) -> str:
-    return " ".join(text.lower().replace("\u2019", "'").split())
+    return " ".join(_plain(text).lower().replace("\u2019", "'").split())
 
 
 def _wrong_topic(text: str, topics: Topics) -> str | None:
@@ -257,18 +291,79 @@ def _wrong_topic(text: str, topics: Topics) -> str | None:
     return next((what for pattern, what in topics if pattern.search(flat)), None)
 
 
+def _decoded(text: str) -> str | None:
+    """Percent-decoded until there's nothing left to decode, or None if it goes on and on."""
+    for _time in range(3):
+        once = unquote(text)
+        if once == text:
+            return text
+        text = once
+    return text if unquote(text) == text else None
+
+
 def _wrong_name(name: str) -> bool:
-    name = unquote(name)
+    decoded = _decoded(name)
+    if decoded is None:
+        return True
+    name = _plain(decoded)
     words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", name)}
     joined = re.sub(r"[^a-z]", "", name.lower())
-    return bool(words & _WRONG_ALONE) or any(w in joined for w in _WRONG_IN_NAMES)
-
-
-def _sentences(text: str) -> list[str]:
-    """One per sentence, never running on from one block of the page into the next."""
-    found = (
-        _flat(s) for line in text.split("\n") for s in re.split(r"(?<![.!?])[.!?]+(?:\s|$)", line)
+    return (
+        bool(words & _WRONG_ALONE)
+        or any(w in joined for w in _WRONG_IN_NAMES)
+        or any(w.startswith(_WRONG_STARTS) for w in words)
+        or bool(_MIXED.search(name.lower()))
     )
+
+
+def _is_token(value: str) -> bool:
+    """A long run of letters and digits with no meaning, where any three letters turn up."""
+    return any(
+        len(part) >= 16 and re.search(r"[0-9]|[a-z][A-Z]", part)
+        for part in re.split(r"[^A-Za-z0-9]+", value)
+    )
+
+
+def _wrong_in_token(value: str) -> bool:
+    """A wrong word spelt out in a long value ("cancelRemovalRequest2"), and not one that chance
+    letters make: in one case throughout, and long enough."""
+    words = {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])", value)}
+    return (
+        any(len(w) > 3 for w in words & _WRONG_ALONE)
+        or re.search(r"[Dd]o[-_]?[Nn]ot|DO[-_]?NOT", value) is not None
+        or any(form in value for w in _WRONG_IN_NAMES for form in (w, w.capitalize(), w.upper()))
+    )
+
+
+def _wrong_address(url: str, domains: Iterable[str] = ()) -> bool:
+    """Whether an address, by its own words, does something other than confirm a request: the
+    names under the company's domain, the path, and the query's names and worded values."""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    ends = [d.lower() for d in domains if host == d.lower() or host.endswith("." + d.lower())]
+    under_it = host.removesuffix(max(ends, key=len)) if ends else ""
+    pieces = [*under_it.split("."), *parts.path.split("/")]
+    for pair in re.split("[&;]", parts.query):
+        name, _, value = pair.partition("=")
+        pieces.append(name)
+        if (_decoded(value) or "").strip().lower() in {"no", "false"}:
+            return True
+        if _decoded(value) is None or not _is_token(value):
+            pieces.append(value)
+        elif _wrong_in_token(_decoded(value) or ""):
+            return True
+    return any(_wrong_name(p) or (_decoded(p) or "").strip().lower() == "no" for p in pieces if p)
+
+
+def _sentences(text: str, *, statements: bool = False) -> list[str]:
+    """One per sentence, never running on from one block of the page into the next.
+    `statements`: leave out the questions."""
+    found = []
+    for line in text.split("\n"):
+        parts = re.split(r"(?<![.!?])([.!?]+)(?:\s|$)", line)
+        for said, end in zip(parts[::2], [*parts[1::2], ""], strict=True):
+            if not (statements and "?" in end):
+                found.append(_flat(said))
     return [s for s in found if s]
 
 
@@ -281,54 +376,87 @@ def _says_so(sentence: str) -> bool:
     return False
 
 
-def _done(words: str) -> bool:
+def _wants_more(everything: str) -> bool:
+    """Whether any part of a page refuses the request, or wants something else done about it."""
+    for sentence in _sentences(everything):
+        if len(sentence) > MAX_SENTENCE:
+            return True  # nobody writes one, and looking for a meaning in it takes a while
+        if re.search(r"\bcookies?\b", sentence) and not _ABOUT.search(sentence):
+            continue
+        said = _HARMLESS.sub(" ", sentence)
+        if _WANTS_MORE.search(said) or _MIXED.search(said):
+            return True
+        if not re.search(r"\bif\b", said) and (_REFUSES.search(said) or _STILL_ASKS.search(said)):
+            return True
+    return False
+
+
+_MASKED = "\ue000"  # where words were that a style rule hides
+
+
+def _done(words: str, everything: str | None = None, plain: str | None = None) -> bool:
     """Whether a page says the request is confirmed, and asks for nothing more. `words` is its
-    visible text, one line for each block."""
-    flat = _flat(words)
-    broadly = False
-    for sentence in re.split(r"[.!?]+", flat):
-        if "link" in sentence and _BROKEN.search(sentence):
-            return False
-        if DONE.search(sentence) and not _NEGATIVE.search(sentence):
-            broadly = True
-    if not broadly:
+    visible text, one line for each block, and `everything` its hidden text too. `plain`: its
+    visible text with a mark where a style rule hides some: only that can confirm."""
+    plain = words if plain is None else plain
+    if _wants_more(words if everything is None else everything):
         return False
+    flat = _flat(words)
     # An email address is only ever verified "for the request" on a page that is about one.
     email_counts = (
-        _ABOUT.search(flat) or re.search(r"\b(?:your|this) request\b", flat)
+        _ABOUT.search(_flat(plain)) or re.search(r"\b(?:your|this) request\b", _flat(plain))
     ) and not _wrong_topic(flat, _WRONG_PAGE)
-    said = False
-    for sentence in _sentences(words):
+    for sentence in _sentences(plain, statements=True):
+        sentence = _HARMLESS.sub(" ", sentence).strip()
         if len(sentence) > MAX_SENTENCE:
-            return False  # nobody writes one, and looking for a meaning in it takes a while
-        if re.search(r"\bif\b", sentence):
-            continue
-        if _STILL_ASKS.search(sentence):
             return False
         if (
-            _CONDITIONAL.search(sentence)
+            _MASKED in sentence
+            or _CONDITIONAL.search(sentence)
             or _NEGATIVE.search(sentence)
             or _WRONG_DONE.search(sentence)
         ):
             continue
-        said = said or _says_so(sentence)
-        said = said or bool(email_counts and _EMAIL_SO.search(sentence))
-    return said
+        if _says_so(sentence) or (email_counts and _EMAIL_SO.search(sentence)):
+            return True
+    return False
 
 
-def wrong_email(words: str) -> str | None:
-    """Why an email isn't one to follow a link from, going by its own words, or None."""
-    topic = _wrong_topic(words, _WRONG_EMAIL)
+def wrong_email(words: str, below: str = "", letters: str = "") -> str | None:
+    """Why an email isn't one to follow a link from, going by its own words, or None.
+
+    `below`: what comes after the line where quoted text starts. Anyone can draw one of those, so
+    it's read too, apart from what is our own `letters` quoted back."""
+    if _MIXED.search(_plain(f"{words}\n{below}").lower()):
+        return "the email mixes letters from different alphabets, so Stealth didn't open its link"
+    # An email's lines break anywhere, so its sentences run on until a blank one.
+    whole = "\n".join(" ".join(part.split()) for part in re.split(r"\n\s*\n", words))
+    sentences = _sentences(whole)
+    topic = _wrong_topic(
+        "\n".join(s for s in sentences if not _HARMLESS_IN_EMAIL.fullmatch(s)), _WRONG_EMAIL
+    ) or _wrong_below(below, letters)
     if topic:
         return f"the email mentions {topic}, so Stealth didn't open its link"
-    # "If you don't confirm, we will delete your details" isn't about a request. An email's
-    # lines break anywhere, so its sentences run on until a blank one.
-    whole = "\n".join(" ".join(part.split()) for part in re.split(r"\n\s*\n", words))
-    asked = [s for s in _sentences(whole) if not re.search(r"\b(?:if|unless|otherwise)\b", s)]
+    # "If you don't confirm, we will delete your details" isn't about a request.
+    asked = [s for s in sentences if not re.search(r"\b(?:if|unless|otherwise)\b", s)]
     if not any(_ABOUT.search(s) for s in asked):
         return (
             "the email doesn't say it's about removing your data, so Stealth didn't open its link"
         )
+    return None
+
+
+def _wrong_below(below: str, letters: str) -> str | None:
+    def flat(text: str) -> str:
+        return _flat(re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text))
+
+    text, ours = flat(below), flat(letters)
+    for pattern, what in _WRONG_EMAIL:
+        for match in pattern.finditer(text):
+            before = text[: match.start()].split(" ")[-3:]
+            after = text[match.end() :].split(" ")[:3]
+            if " ".join(before) + match.group() + " ".join(after) not in ours:
+                return what
     return None
 
 
@@ -337,38 +465,52 @@ class _Anchors(HTMLParser):
         super().__init__()
         self.found: list[tuple[str, str]] = []
         self.reading = False
+        self.quotes = 0  # how deep inside a quoted email
+        self.quoted = True  # whether to keep those as well
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        if tag == "a":
+        self.quotes += tag == "blockquote"
+        if tag == "a" and (self.quoted or not self.quotes):
             self.found.append((dict(attrs).get("href") or "", ""))
             self.reading = True
 
     def handle_endtag(self, tag: str) -> None:
         self.reading = self.reading and tag != "a"
+        self.quotes -= tag == "blockquote" and self.quotes > 0
 
     def handle_data(self, data: str) -> None:
         if self.reading and len(self.found[-1][1]) < MAX_SENTENCE:
             self.found[-1] = (self.found[-1][0], self.found[-1][1] + data)
 
 
-def anchors(html: str) -> list[tuple[str, str]]:
-    """The links in an HTML email, each with the text it shows."""
+def anchors(html: str, *, quoted: bool = True) -> list[tuple[str, str]]:
+    """The links in an HTML email, each with the text it shows. The address is as it's meant:
+    the parser has turned "&amp;" into "&"."""
     parser = _Anchors()
+    parser.quoted = quoted
     with suppress(AssertionError):
         parser.feed(html)  # never closed: see `_Page.read`
     return parser.found
+
+
+# On every page of a great many sites, and no challenge by themselves: Cloudflare's background
+# script, and Google's reCAPTCHA script where nothing on the page uses it.
+_NO_CHALLENGE = re.compile(
+    r"/cdn-cgi/challenge-platform/(?:h/[a-z]/)?scripts/jsd/[\w./-]{0,200}|"
+    r"<script\b[^<>]{0,100}\bsrc=[\"']?https://www\.(?:google\.com|recaptcha\.net)/recaptcha/"
+    r"(?:api|enterprise)\.js(?:\?(?:hl|render)=(?!explicit)[\w-]{1,100})?[\"']?"
+    r"(?: (?:async|defer)(?:=[\"']{2})?){0,2} ?></script>",
+    re.I,
+)
 
 
 def _robot(text: str, words: str) -> bool:
     """`words`: the page's text, seen or not, with a mark (a zero byte) where each tag was."""
     decoded = unescape(text)
     return any(
-        ROBOT_CHECK.search(" ".join(t.split()))
+        ROBOT_CHECK.search(_NO_CHALLENGE.sub(" ", " ".join(t.split())))
         for t in (decoded, words.replace("\0", " "), words.replace("\0", ""))
     )
-
-
-FAILED_CHECK = re.compile(r"\b(spf|dkim|dmarc)\s*=\s*(fail|softfail|permerror)\b", re.I)
 
 
 @dataclass(frozen=True)
@@ -397,24 +539,20 @@ Get = Callable[[str, set[str]], Page]
 
 
 def fingerprint(url: str) -> str:
-    """What Stealth keeps of a link it opened. The link itself can carry a token."""
-    return hashlib.sha256(unescape(url).split("#", 1)[0].encode()).hexdigest()
+    """What Stealth keeps of a link it opened. The link itself can carry a token. One page has
+    one fingerprint, however its address is spelt."""
+    return hashlib.sha256(_tidy(url).encode()).hexdigest()
 
 
-def _under(host: str, domains: Iterable[str]) -> bool:
-    return any(host == d or host.endswith("." + d) for d in domains)
-
-
-def _on(host: str, domains: Iterable[str]) -> bool:
-    """Whether `host` is one of the company's `domains`, or a name under one. Where anyone can
-    have a name of their own (web hosts, mail providers), only the exact name listed counts,
-    even for the company that runs the service."""
-    host, domains = host.lower(), {d.lower() for d in domains}
-    if host in domains:
-        return True
-    if "xn--" in host or _under(host, _SHARED) or PUBLIC_MAIL.fullmatch(host):
-        return False
-    return any(host.endswith("." + d) for d in domains)
+def _tidy(url: str) -> str:
+    url = url.split("#", 1)[0]
+    match = re.match(r"(https?)://([^/?]*)(.*)", url, re.I | re.S)
+    if match is None:
+        return url
+    scheme, host, rest = match.group(1).lower(), match.group(2).lower(), match.group(3)
+    host = host.removesuffix(":443" if scheme == "https" else ":80")
+    rest = rest.rstrip("?&")
+    return f"{scheme}://{host}{rest if rest.startswith('/') else '/' + rest}"
 
 
 def safe_url(url: str, domains: set[str], *, reserved: bool = False) -> bool:
@@ -424,110 +562,34 @@ def safe_url(url: str, domains: set[str], *, reserved: bool = False) -> bool:
     callers that only compare names and reach the network some other way.
     """
     try:
-        return _on(_host(url, reserved=reserved), domains)
+        return on(_host(url, reserved=reserved), domains)
     except (ValueError, _Stop):
         return False
 
 
 def confirmation_links(urls: Iterable[str]) -> list[str]:
     """Links that look like "confirm your request", not the logo, policy or unsubscribe."""
-    links = [unescape(u) for u in urls if CONFIRM_URL.search(u) and not NOT_CONFIRM_URL.search(u)]
+    links = [u for u in urls if CONFIRM_URL.search(u) and not NOT_CONFIRM_URL.search(u)]
     return list(dict.fromkeys(links))
 
 
-def _results(value: str) -> str:
-    server, _, results = value.partition(";")
-    return results if re.fullmatch(r"[\w.-]+(?:\s+\d+)?", server.strip(), re.ASCII) else ""
-
-
-def checks_failed(headers: Message | None) -> bool:
-    return headers is not None and any(
-        FAILED_CHECK.search(_results(str(value)))
-        for value in headers.get_all("Authentication-Results", [])
-    )
-
-
-_PROPERTIES = {"dkim": {"header.d", "header.i"}, "dmarc": {"header.from"}}
-
-
-def _bare(results: str) -> str | None:
-    """The results with comments dropped, and quoted text (part of a signature, say) swapped for
-    a mark that no domain can match. None if a quote or bracket is left open."""
-    kept: list[str] = []
-    depth, quoted, skip = 0, False, False
-    for char in results:
-        if skip:
-            skip = False
-        elif char == "\\" and (depth or quoted):
-            skip = True
-        elif quoted:
-            quoted = char != '"'
-        elif char == "(":
-            depth += 1
-            kept.append(" ")
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                return None
-        elif depth:
-            continue
-        elif char == '"':
-            quoted = True
-            kept.append("*")
-        else:
-            kept.append(char)
-    return None if depth or quoted or skip else "".join(kept)
-
-
-def vouched_for(
-    headers: Message | None, domains: Iterable[str], authserv: Iterable[str] = ()
-) -> bool:
-    """Whether the person's mail provider says DKIM or DMARC passed for the company's domain.
-
-    `authserv`: the names the provider signs its own checks with (`providers.authserv_ids`).
-    Only the top header counts, and only under one of those names: where a provider adds none of
-    its own, the top one is whatever the sender wrote. With no names, nothing is vouched for.
-    Anything unusual in it means no.
-    """
-    if headers is None:
-        return False
-    # Anyone can have an address at a mail provider, so its domain vouches for nobody.
-    domains = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
-    value = str(headers.get("Authentication-Results", "")).lower()
-    server = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", value.partition(";")[0].strip(), re.ASCII)
-    if server is None or server.group(1) not in {a.lower() for a in authserv}:
-        return False
-    results = _bare(value.partition(";")[2])
-    if results is None:
-        return False
-    matched = False
-    methods = []
-    for clause in results.strip().removesuffix(";").split(";"):
-        fields = re.sub(r"\s*=\s*", "=", clause).split()
-        if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", fields[0]):
-            return False
-        method, verdict = fields[0].split("=")
-        methods.append(method)
-        seen = set()
-        for field in fields[1:]:
-            if not re.fullmatch(r"(?:reason|[\w-]+\.[\w-]+)=[^\s()\";]+", field):
-                return False
-            key, value = field.split("=", 1)
-            if key in seen:
-                return False
-            seen.add(key)
-            if verdict == "pass" and key in _PROPERTIES.get(method, set()):
-                if value.count("@") > int(key == "header.i"):
-                    return False
-                domain = value.rsplit("@", 1)[-1]
-                if not re.fullmatch(r"[\w-]+(?:\.[\w-]+)*", domain, re.ASCII):
-                    return False
-                matched |= _on(domain, domains)
-    # A provider gives one SPF and one DMARC verdict. A second is something slipped in.
-    return matched and methods.count("spf") <= 1 and methods.count("dmarc") <= 1
+def link_to_copy(urls: Iterable[str], domains: set[str], *, vouched: bool) -> str | None:
+    """The one confirmation link in an email, to show the person as text, or None if it isn't
+    plain which one that is or what it does. Unless the sender is vouched for, only a link on
+    the company's own website."""
+    links = _candidates(urls, domains, confident=True)
+    if len(links) != 1 or not links[0].isascii() or _wrong_address(links[0], domains):
+        return None
+    allowed = {_hostname(links[0])} if vouched else domains
+    return links[0] if safe_url(links[0], allowed, reserved=True) else None
 
 
 _UNKNOWN_SENDER = "Stealth couldn't confirm the email really came from them"
+_NOT_TO_YOU = "this email wasn't addressed to you"
+_CANT_CHECK = (
+    "Stealth can only check who sent an email in a Gmail mailbox, so this link is left for you"
+)
+_WRONG_ADDRESS = "the link's address suggests it does something else"
 
 
 def follow(
@@ -543,9 +605,12 @@ def follow(
     relays: Iterable[str] = (),
     authserv: Iterable[str] = (),
     words: str | None = None,
+    below: str = "",
+    letters: str = "",
     anchors: Iterable[tuple[str, str]] = (),
     opened: Iterable[str] = (),
     opening: Callable[[str], None] | None = None,
+    own: Iterable[str] = (),
 ) -> Result:
     """Visit the confirmation link if the rules allow, and say whether it's done.
 
@@ -555,7 +620,9 @@ def follow(
     `proven`: the email is tied to the request (see `processor`).
     `confident`: the classifier confidently identified a verification email. Only then
     may a single opaque external link stand in for a recognisable confirmation link.
-    `words`: the email's own words, subject included; `anchors`: its links, with the text shown.
+    `words`: the email's own words, subject included; `below`: what it quotes, or seems to;
+    `letters`: ours to the company, to know them by. `anchors`: its links, with the text shown.
+    `own`: the person's addresses. An email that isn't to one of them is somebody else's.
     `opened`: the `fingerprint` of each link opened before; `opening` is told each new one just
     before it is visited, so it can be put on record first.
     """
@@ -567,6 +634,7 @@ def follow(
             None,
             "Stealth couldn't match this email to our letter, or to a web form sent lately",
         )
+    authserv = frozenset(authserv)
     domains = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
     known_relays = RELAYS.union(relays)
     vouched = headers is None or vouched_for(headers, domains, authserv)
@@ -589,7 +657,9 @@ def follow(
                 f"the link goes through another website ({host}), and {_UNKNOWN_SENDER}",
                 held=True,
             )
-        return Result(False, None, _UNKNOWN_SENDER)
+        return Result(False, None, _UNKNOWN_SENDER if authserv else _CANT_CHECK)
+    if headers is not None and not sent_to(headers, own):
+        return Result(False, None, _NOT_TO_YOU)
     if len(links) > 1:
         return Result(False, None, "there was more than one link, so Stealth didn't guess")
     if not links:
@@ -597,13 +667,17 @@ def follow(
             return Result(False, found[0], "the link isn't on the company's own website over HTTPS")
         return Result(False, None, "Stealth couldn't find the confirmation link")
     link = links[0]
+    # Before what the email says: a reminder may well warn of cancelling a request that is, by
+    # now, confirmed.
+    if fingerprint(link) in set(opened):
+        return Result(False, link, _REPEAT, repeat=fingerprint(link))
     if words is not None:
-        shown = " ".join(text for href, text in anchors if unescape(href) == link)
-        wrong = wrong_email(f"{words}\n{shown}")
+        shown = " ".join(text for href, text in anchors if href == link)
+        wrong = wrong_email(f"{words}\n\n{shown}", below, letters)
         if wrong:
             return Result(False, link, wrong)
-    if _wrong_name(urlsplit(link).path + "?" + urlsplit(link).query):
-        return Result(False, link, "the link's address suggests it does something else")
+    if _wrong_address(link, domains):
+        return Result(False, link, _WRONG_ADDRESS)
     if get is None:
         return _visit(
             link,
@@ -616,8 +690,6 @@ def follow(
         )
 
     mark = fingerprint(link)
-    if mark in set(opened):
-        return Result(False, link, _REPEAT, repeat=mark)
     if opening is not None:
         opening(mark)
     origin = "https://" + _hostname(link)
@@ -717,14 +789,13 @@ def _hostname(url: str) -> str:
 
 def _candidates(urls: Iterable[str], domains: set[str], confident: bool) -> list[str]:
     links = []
-    for raw in urls:
-        url = unescape(raw)
+    for url in urls:
         host = _hostname(url)
         decoded = unquote(url)
-        if NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or _under(host, _SOCIAL):
+        if NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or under(host, _SOCIAL):
             continue
-        if confirmation_links([raw]) or (
-            confident and urlsplit(url).scheme == "https" and not _on(host, domains)
+        if confirmation_links([url]) or (
+            confident and urlsplit(url).scheme == "https" and not on(host, domains)
         ):
             links.append(url)
     return list(dict.fromkeys(links))
@@ -953,17 +1024,24 @@ _BUTTON_IS_NOT = re.compile(r"\b(?:if|unless|not|never|no|without|except|\w+n't)
 
 _VOID = _set("area base br col embed hr img input link meta param source track wbr")
 _BLOCKS = _set(
-    "address article aside blockquote body br button dd details dialog div dl dt fieldset figure "
+    "address article aside blockquote body button dd details dialog div dl dt fieldset figure "
     "footer form h1 h2 h3 h4 h5 h6 header hr label legend li main nav ol option p pre section "
     "summary table tbody td tfoot th thead tr ul"
 )
-_ENDS_PARAGRAPH = _BLOCKS - _set("br button label legend option summary body")
+_ENDS_PARAGRAPH = _BLOCKS - _set("button label legend option summary body")
 # Never on show as text, whatever their attributes.
 _UNSEEN = _set(
-    "script style template noscript title noframes iframe object textarea select datalist"
+    "script style template noscript title noframes iframe object textarea select datalist "
+    "s strike del"
 )
 _HIDING_CLASSES = _set(
     "hidden hide d-none is-hidden invisible visually-hidden sr-only w-form-done w-form-fail"
+)
+
+
+_NO_SIZE = re.compile(
+    r"(?:^|;)(?:(?:opacity|font-size|width|height|max-width|max-height):0(?:\.0*)?(?:[a-z]{2,4}|%)?|"
+    r"(?:left|top|right|bottom|text-indent):-\d{3,}(?:\.\d*)?[a-z]{0,4})(?:!important)?(?:;|$)"
 )
 
 
@@ -979,10 +1057,111 @@ def _hides(tag: str, a: dict[str, str]) -> bool:
         or "display:none" in style
         or "visibility:hidden" in style
         or "visibility:collapse" in style
-        or any(part in {"opacity:0", "font-size:0"} for part in style.split(";"))
+        or _NO_SIZE.search(style) is not None
         or "\\" in style
         or "/*" in style  # written to be hard to read
     )
+
+
+# The same, with an area cut to nothing or the whole thing moved out of view.
+_CUT_AWAY = re.compile(
+    r"(?:^|;)(?:clip:rect\((?:0|1px)|clip-path:(?:inset\((?:50|100)%|circle\(0|polygon\(00)|"
+    r"margin-(?:left|top):-\d{3,}|transform:(?:translate(?:x|y|3d)?\(-\d{3,}|scale\(0\)))"
+)
+MAX_RULES = 300
+
+
+@dataclass(frozen=True)
+class _Rule:
+    """What one hiding rule in a page's own <style> applies to: an element with all of these."""
+
+    tag: str
+    id: str
+    classes: frozenset[str]
+
+    def covers(self, tag: str, a: dict[str, str]) -> bool:
+        return (
+            self.tag in ("", tag)
+            and self.id in ("", a.get("id", "").strip())
+            and self.classes.issubset(a.get("class", "").split())
+        )
+
+
+def _style_hides(style: str) -> bool:
+    style = "".join(style.lower().split())
+    return any(
+        (
+            "display:none" in style,
+            "visibility:hidden" in style,
+            "visibility:collapse" in style,
+            _NO_SIZE.search(style),
+            _CUT_AWAY.search(style),
+        )
+    )
+
+
+def _hiding_rules(page: str) -> frozenset[_Rule]:
+    """The classes and ids the page's own style blocks hide. Not a reader of style sheets: it
+    doesn't ask which rule wins, or for which screen. Doubt counts as hidden."""
+    rules: set[_Rule] = set()
+    for block in re.split(r"<style\b", page, flags=re.I)[1:]:
+        sheet = re.split(r"</style", block.partition(">")[2], maxsplit=1, flags=re.I)[0]
+        kept = "".join(part.partition("*/")[2] for part in ("*/" + sheet).split("/*"))
+        for rule in kept.split("}"):
+            before, _, style = rule.rpartition("{")
+            if not _style_hides(style):
+                continue
+            selectors = before.rpartition("{")[2].rpartition(";")[2]
+            selectors = re.sub(r"\([^()]*\)|\[[^\[\]]*\]", "", selectors)
+            for selector in selectors.split(","):
+                last = (re.split(r"[\s>+~]+", selector.strip()) or [""])[-1]
+                if re.search(r"::|:(?:before|after|first-l)", last, re.I):
+                    continue  # a decoration, not the element
+                name = re.sub(r"(?<!\\):[\w-]+", "", last)
+                ids = re.findall(r"#((?:\\.|[\w-])+)", name)
+                classes = re.findall(r"\.((?:\\.|[\w-])+)", name)
+                if len(ids) > 1 or not (ids or classes):
+                    continue
+                tag = re.match(r"[\w-]*", name)
+                rules.add(
+                    _Rule(
+                        tag.group().lower() if tag else "",
+                        "".join(ids).replace("\\", ""),
+                        frozenset(c.replace("\\", "") for c in classes),
+                    )
+                )
+                if len(rules) > MAX_RULES:
+                    raise _Stop("the page was too large to check")
+    return frozenset(rules)
+
+
+_TYPED = _set("text search email tel number password url date")
+_SEARCHES = _set("q s query search keyword keywords")
+_GOES_ON = re.compile(r"(?:continue|proceed|next(?: step)?|finish)\W*")
+_GOES_HOME = re.compile(
+    r"(?:continue|return|back|go|go back) to (?:our |the )?(?:home ?page|home|web ?site|site)\W*"
+)
+
+
+@dataclass
+class _Form:
+    method: str
+    search: bool  # it says that's what it is
+    words: list[str] = field(default_factory=list)
+    plain: list[str] = field(default_factory=list)  # as `_Page.plain`
+    inputs: list[tuple[str, str]] = field(default_factory=list)  # (type, name) of each in sight
+    sends: bool = False
+
+    def only_searches(self) -> bool:
+        """The site's search box, with nothing in it about the request."""
+        flat = _flat(" ".join(self.words))
+        return (
+            self.method == "get"
+            and len(self.inputs) == 1
+            and self.inputs[0][0] in {"search", "text"}
+            and (self.search or self.inputs[0][0] == "search" or self.inputs[0][1] in _SEARCHES)
+            and not (_ABOUT.search(flat) or _ASKS_TO_CONFIRM.search(flat) or "request" in flat)
+        )
 
 
 class _Page(HTMLParser):
@@ -993,11 +1172,22 @@ class _Page(HTMLParser):
 
     def __init__(self) -> None:
         super().__init__()
-        self.open: list[tuple[str, bool]] = []  # each open element, and whether it's out of sight
+        # Each open element, and whether it's out of sight: for certain, and by a style rule.
+        self.open: list[tuple[str, bool, bool]] = []
+        self.rules: frozenset[_Rule] = frozenset()
         self.count: dict[str, int] = {}
         self.pieces: list[str] = []  # every word, seen or not, with a mark at each tag
         self.seen: list[str] = []  # the words in sight, a new line at each block
-        self.outside: list[str] = []  # of those, the ones outside any form
+        self.outside: list[str] = []  # of those, the ones outside any form that asks
+        # The same, with a mark in place of what a style rule hides. It counts against the page,
+        # and never for it: a script, or another rule, may bring it into view.
+        self.plain: list[str] = []
+        self.everything: list[str] = []  # the words, seen or not, but no scripts or styles
+        self.form: _Form | None = None  # the one being read
+        self.cookies: int | None = None  # how deep the cookie notice being read is
+        self.cookie_words: list[str] = []  # what it says
+        self.cookie_asks = False  # and whether it has a button that would count anywhere else
+        self.moves_on = False  # it sends the visitor to another page, or shows one inside it
         self.asks = False  # it still has a form to send, or a button that asks to confirm
         self.link: list[str] | None = None  # the words of the <a> or loose button being read
         self.link_is_button = False
@@ -1014,6 +1204,7 @@ class _Page(HTMLParser):
     def read(self, text: str) -> None:
         if len(text.split()) + sum(text.count(c) for c in "\"'/") > MAX_PARTS:
             raise _Stop("the page was too large to check")
+        self.rules = _hiding_rules(text)
         # Fed once and never closed: closing makes the parser start again at every "<" of an
         # unfinished tag, which on a hostile page takes minutes. An unfinished tag is refused.
         self.feed(text + " ")
@@ -1022,6 +1213,8 @@ class _Page(HTMLParser):
         if len(self.words) > MAX_WORDS:
             raise _Stop("the page was too large to check")
         self._end_link()
+        self._end_form()
+        self._end_cookies()
 
     def _add(self, piece: str) -> None:
         self.pieces.append(piece)
@@ -1040,25 +1233,67 @@ class _Page(HTMLParser):
     def hidden(self) -> bool:
         return bool(self.open) and self.open[-1][1]
 
+    @property
+    def masked(self) -> bool:
+        return bool(self.open) and self.open[-1][2]
+
     def _close(self, tag: str) -> None:
         """Close the nearest open `tag`, and everything left open inside it."""
         while self.count.get(tag):
-            name, _hidden = self.open.pop()
+            name, _hidden, _masked = self.open.pop()
             self.count[name] -= 1
+            if self.cookies is not None and len(self.open) <= self.cookies:
+                self._end_link()
+                self._end_cookies()
             if name == tag:
                 return
 
+    def _say(self, words: str, *, hidden: bool = False) -> None:
+        """Words, or a break: a space for one inside a sentence, a new line between blocks."""
+        if not (self.count.get("script") or self.count.get("style") or self.count.get("title")):
+            self.everything.append(words)
+        if hidden:
+            return
+        self.seen.append(words)
+        if self.cookies is not None:
+            self.cookie_words.append(words)
+        plain = _MASKED if self.masked and words.strip() else words
+        into = self if self.form is None else self.form
+        into.plain.append(plain)
+        (self.outside if self.form is None else self.form.words).append(words)
+
     def _break(self, tag: str) -> None:
-        if tag in _BLOCKS:
-            self.seen.append("\n")
-            self.outside.append("\n")
+        if tag in _BLOCKS or tag == "br":
+            self._say(" " if tag == "br" else "\n")
+
+    def _end_form(self) -> None:
+        form, self.form = self.form, None
+        if form is None:
+            return
+        if form.sends or form.inputs:
+            self.asks = self.asks or not form.only_searches()
+        else:  # nothing to fill in or press: some sites put the whole page in one
+            self.outside += form.words
+            self.plain += form.plain
+
+    def _end_cookies(self) -> None:
+        """Its buttons are nothing to do with the request, unless it says otherwise: some sites
+        put the whole page inside something named after cookies."""
+        words = _flat("".join(self.cookie_words))
+        if self.cookie_asks and ("request" in words or _ABOUT.search(words)):
+            self.asks = True
+        self.cookies, self.cookie_words, self.cookie_asks = None, [], False
 
     def _end_link(self) -> None:
         if self.link is None:
             return
         label = _flat("".join(self.link))
         asks = _BUTTON_ASKS if self.link_is_button else _ASKS_TO_CONFIRM
-        self.asks = self.asks or asks.search(label) is not None
+        if not _GOES_HOME.fullmatch(label) and (asks.search(label) or _GOES_ON.fullmatch(label)):
+            if self.cookies is None:
+                self.asks = True
+            else:
+                self.cookie_asks = True
         self.link = None
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
@@ -1075,9 +1310,25 @@ class _Page(HTMLParser):
         if self.open and self.open[-1][0] == tag and tag in {"li", "dt", "dd", "tr", "td", "th"}:
             self._close(tag)
         self._break(tag)
+        framed = tag == "iframe" and not (
+            self.hidden or _hides("div", a) or {a.get("width"), a.get("height")} & {"0", "1"}
+        )
+        refresh = tag == "meta" and a.get("http-equiv", "").strip().lower() == "refresh"
+        self.moves_on |= framed or (refresh and "url" in a.get("content", "").lower())
         out_of_sight = self.hidden or _hides(tag, a)
+        if (
+            self.cookies is None
+            and tag in {"div", "section", "aside", "dialog"}
+            and re.search(r"cookie|onetrust", f"{a.get('id', '')} {a.get('class', '')}".lower())
+        ):
+            self.cookies = len(self.open)
         if tag not in _VOID:
-            self.open.append((tag, out_of_sight))
+            masked = (
+                self.masked
+                or any(rule.covers(tag, a) for rule in self.rules)
+                or _style_hides(a.get("style", ""))
+            )
+            self.open.append((tag, out_of_sight, masked))
             self.count[tag] = self.count.get(tag, 0) + 1
         if not out_of_sight:
             self._look_for_buttons(tag, a)
@@ -1085,12 +1336,24 @@ class _Page(HTMLParser):
 
     def _look_for_buttons(self, tag: str, a: dict[str, str]) -> None:
         kind = a.get("type", "submit" if tag == "button" else "text").lower()
-        looks = a.get("role", "").lower() == "button" or re.search(
-            r"\bbtn|\bbutton|\bcta\b", a.get("class", "").lower()
+        looks = (
+            a.get("role", "").lower() == "button"
+            or re.search(r"\bbtn|\bbutton|\bcta\b", a.get("class", "").lower())
+            or ("onclick" in a and tag not in _BLOCKS)
         )
-        sends = kind in {"submit", "image"} and (self.inside or "form" in a)
-        if tag in {"button", "input"} and sends:
+        if tag == "img" and self.link is not None:
+            self.link.append(f" {a.get('alt', '')} ")
+        self.asks = self.asks or (tag == "input" and kind == "file")
+        typed = tag == "textarea" or (tag == "input" and kind in _TYPED)
+        if tag in {"button", "input"} and kind in {"submit", "image"} and self.form is not None:
+            self.form.sends = True
+            self.form.words.append(f"\n{a.get('value', '')} {a.get('aria-label', '')}\n")
+        elif tag in {"button", "input"} and kind in {"submit", "image"} and "form" in a:
             self.asks = True
+        elif (typed or tag == "select") and self.form is not None:
+            self.form.inputs.append((kind, a.get("name", "").lower()))
+        elif typed:
+            self.asks = self.asks or not (kind == "search" or a.get("name", "") in _SEARCHES)
         elif tag == "input" and kind in {"submit", "image", "button"}:
             self.asks = self.asks or bool(_BUTTON_ASKS.search(_flat(a.get("value", ""))))
         elif tag in {"a", "button"} or looks:
@@ -1132,6 +1395,10 @@ class _Page(HTMLParser):
         if tag == "form":
             self.forms += 1
             self.inside = True
+            self._end_form()
+            if not out_of_sight:
+                self.form = _Form(a.get("method", "get").lower(), a.get("role", "") == "search")
+                self.form.words.append(f"\n{_decoded(a.get('action', '')) or 'confirm'}\n")
             self.method = a.get("method", "get").upper()
             self.action = a.get("action", "")
             self.invalid = self.invalid or out_of_sight
@@ -1164,13 +1431,11 @@ class _Page(HTMLParser):
         self._add(data)
         if self.button:
             self.label += data
-        if self.hidden:
-            return
-        self.seen.append(data)
-        if not self.inside:
-            self.outside.append(data)
-        if self.link is not None:
-            self.link.append(data)
+        # A line break in the source is only a space on the page.
+        words = re.sub(r"\s+", " ", data)
+        self._say(words, hidden=self.hidden)
+        if self.link is not None and not self.hidden:
+            self.link.append(words)
 
     def handle_endtag(self, tag: str) -> None:
         self._add("\0")
@@ -1184,6 +1449,7 @@ class _Page(HTMLParser):
             if not self.inside or self.button:
                 self.invalid = True
             self.inside = False
+            self._end_form()
 
     def submission(self, url: str, domains: set[str]) -> tuple[str, str, bytes | None]:
         if (
@@ -1234,12 +1500,16 @@ def _check_page(
         raise _Stop("the page asks you to prove you're not a robot")
     # A page that still has a button to press is never finished, whatever else it says. If it
     # also says it's done, which of the two is true is anyone's guess: never press after success.
-    done = _done("".join(page.outside))
+    done = _done("".join(page.outside), "".join(page.everything), "".join(page.plain))
+    if done and page.moves_on:
+        raise _Stop("the page opens another one, so Stealth couldn't be sure")
+    if done and page.asks:
+        raise _Stop("the page has other buttons, so Stealth couldn't be sure")
+    if done:
+        return None
     if not page.asks:
-        if done:
-            return None
         raise _Stop("the page didn't say it was confirmed")
-    if pressed or done:
+    if pressed:
         raise _Stop(_CLICK)
     submission = page.submission(url, domains)
     if not PRESS_ALLOWED:
@@ -1280,15 +1550,16 @@ def _visit(
             deadline = min(end, time.monotonic() + TIMEOUT)
             host = _host(url)
             url = url.split("#", 1)[0]
-            own = _on(host, domains)
+            own = on(host, domains)
             # A service may pass the link along inside itself. It can't pass it to another one,
             # and the company's site can't pass it back.
             within = service is not None and _relay(host, [service]) is not None
             if hops and not own and not within:
                 raise _Stop(f"the link went to another website ({host}), so Stealth stopped")
-            arriving = not hops or (own and service is not None)
             if own:
                 service = None
+                if _wrong_address(url, domains):
+                    raise _Stop(_WRONG_ADDRESS)
             elif not hops:
                 service = _relay(host, relays)
                 if service is None:
@@ -1303,14 +1574,15 @@ def _visit(
             if key in seen:
                 raise _Stop("the link went back to a page already visited")
             seen.add(key)
-            if arriving:  # the email's own link, and where a service's link comes out
-                mark = fingerprint(url)
-                if mark in opened:
-                    raise _Repeat(mark)
-                if opening is not None:
+            # The email's own link, and every page of the company's: two links can lead to one.
+            mark = fingerprint(url) if own or not hops else None
+            if mark in opened and not (submitting or pressed):
+                raise _Repeat(mark)
+            address = _address(host, resolve, deadline)
+            if mark is not None and mark not in marks:
+                if opening is not None:  # just before it's asked for: a failed lookup isn't a visit
                     opening(mark)
                 marks.append(mark)
-            address = _address(host, resolve, deadline)
             request = Request(url, address, deadline, method, body)
             _remaining(deadline)
             hops.append("https://" + host)
