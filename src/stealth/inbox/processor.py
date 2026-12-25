@@ -29,6 +29,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
 from html import escape, unescape
+from pathlib import Path
 
 import sqlcipher3
 
@@ -193,28 +194,36 @@ class Matcher:
         """The case a bounce is about, and whether it provably is: it carries our letter's
         Message-ID or reference, in its own headers or in what it returns of the letter. An
         address proves nothing: anyone who knows the company's can write "it didn't arrive"."""
-        parts = list(message.walk())
-        ids = [
-            value
-            for part in parts
-            for name in ("In-Reply-To", "References", "Message-ID")
-            for value in senders.raw_headers(part, name)
-        ]
-        for message_id in re.findall(r"<[^<>\s]{3,300}>", "\n".join([*ids, unescape(text)])):
-            if message_id in self.sent_ids:
-                return self.by_id[self.sent_ids[message_id]], True
-        ref = REF_RE.search("\n".join([*map(senders.subject, parts), text]))
+        for message_id in self.letters_named(message, text):
+            return self.by_id[self.sent_ids[message_id]], True
+        ref = REF_RE.search("\n".join([*map(senders.subject, message.walk()), text]))
         if ref and ref.group() in self.by_ref:
             return self.by_ref[ref.group()], True
         recipient = FINAL_RECIPIENT.search(text)
         named = (recipient.group(1) if recipient else text[:100_000]).lower()
         for case in self.cases:
-            contact = (case.contact or "").lower()
-            if not contact or contact not in named:  # quick, however long the email
-                continue
-            if re.search(rf"(?<![\w.+-]){re.escape(contact)}(?![\w-]|\.\w)", named):
+            if _names(named, case.contact):
                 return case, False
         return None, False
+
+    def letters_named(self, message: Message, text: str) -> list[str]:
+        """The Message-IDs of our letters that a bounce carries, anywhere in it."""
+        ids = [
+            value
+            for part in message.walk()
+            for name in ("In-Reply-To", "References", "Message-ID")
+            for value in senders.raw_headers(part, name)
+        ]
+        found = re.findall(r"<[^<>\s]{3,300}>", "\n".join([*ids, unescape(text)]))
+        return [i for i in dict.fromkeys(found) if i in self.sent_ids]
+
+
+def _names(text: str, address: str | None) -> bool:
+    """Whether `text`, in lower case, names this whole address."""
+    address = (address or "").lower()
+    if not address or address not in text:  # quick, however long the email
+        return False
+    return re.search(rf"(?<![\w.+-]){re.escape(address)}(?![\w-]|\.\w)", text) is not None
 
 
 def _is_bounce(message: EmailMessage, sender: str) -> bool:
@@ -469,7 +478,7 @@ def _handle(
             found = replace(found, known=senders.FAILED)
 
     if found.bounced:
-        _bounced(profile, raw, found, report)
+        _bounced(profile, matcher, raw, found, report)
         return
     if sender == own:
         return  # our own BCC copy
@@ -551,14 +560,29 @@ def _read(
     )
 
 
-def _bounced(profile: Profile, raw: bytes, found: Found, report: InboxReport) -> None:
+def _bounced(
+    profile: Profile, matcher: Matcher, raw: bytes, found: Found, report: InboxReport
+) -> None:
     if found.case is None:
         return
     case = get_case(profile.conn, found.case.id)
-    if not found.proven:
+    text = _body_text(found.message)
+    letters = matcher.letters_named(found.message, text) if found.proven else []
+    written_to = {_letter_to(profile, message_id) for message_id in letters} - {""}
+    contact = (case.contact or "").lower()
+    if written_to and contact not in written_to:
+        # A late one, about an address the company isn't written to at any more.
+        _record(profile, case, raw, found, "bounce")
+        return
+    if not found.proven or (not written_to and not _names(text.lower(), contact)):
         # It may be real, or anyone's: on file for the person to see, and nothing else changes.
         if case.last_request_on is not None:
-            _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
+            with one_step(profile.conn):
+                _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
+                old = _drop_old_doubtful(profile, case)
+            for path in old:
+                with suppress(OSError):  # still in use: a stray file, and nothing points to it
+                    path.unlink(missing_ok=True)
             report.doubtful.append(case.broker_name)
         return
     with one_step(profile.conn):
@@ -567,6 +591,36 @@ def _bounced(profile: Profile, raw: bytes, found: Found, report: InboxReport) ->
         if case.status in CAN_BOUNCE:
             transition(profile.conn, case, Status.BOUNCED, reason="email bounced")
     report.bounces.append(case.broker_name)
+
+
+def _letter_to(profile: Profile, message_id: str) -> str:
+    """The address one of our letters went to, from the copy on file, or nothing."""
+    row = profile.conn.execute(
+        "SELECT path FROM message WHERE direction = 'out' AND rfc_message_id = ?", (message_id,)
+    ).fetchone()
+    try:
+        letter = parsing.parse((profile.folder / row["path"]).read_bytes())
+        return email.utils.parseaddr(senders.raw_header(letter, "To"))[1].lower()
+    except Exception as exc:
+        log.warning("A letter on file couldn't be read: %s", type(exc).__name__)
+        return ""
+
+
+KEPT_DOUBTFUL = 5  # for each company
+
+
+def _drop_old_doubtful(profile: Profile, case: Case) -> list[Path]:
+    """Anyone can send an email that says a letter didn't arrive, so only the newest few that
+    can't be matched are kept. The older ones' files are the caller's to delete."""
+    rows = profile.conn.execute(
+        "SELECT id, path, sha256 FROM message WHERE case_id = ? AND kind = 'unmatched_bounce' "
+        "ORDER BY id DESC LIMIT -1 OFFSET ?",
+        (case.id, KEPT_DOUBTFUL),
+    ).fetchall()
+    for row in rows:
+        _give_up_on(profile, row["sha256"], "")  # still in the mailbox, and not filed again
+        profile.conn.execute("DELETE FROM message WHERE id = ?", (row["id"],))
+    return [profile.folder / row["path"] for row in rows]
 
 
 def _tied(profile: Profile, case: Case, proven: bool) -> bool:

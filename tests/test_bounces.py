@@ -349,3 +349,74 @@ def test_the_stand_in_bounce_is_threaded_like_gmails():
         bounce_of(original, COMPANY, day=at(START)), policy=email.policy.default
     )
     assert made["In-Reply-To"] == made["References"] == "<a@example.org>"
+
+
+# A bounce of a letter that isn't the latest -------------------------------------------------------
+
+
+@pytest.fixture
+def moved(world):
+    """The first letter bounced, and Autopilot has written again to a new address."""
+    world.cycle()
+    world.first = world.sent_to(COMPANY).data
+    world.imap.add(bounce_of(world.first, COMPANY, day=at(START)))
+    world.cycle()
+    world.cycle()
+    assert world.case().status is Status.SENT and world.case().contact == NEW
+    return world
+
+
+def flagged(world):
+    rows = world.profile.conn.execute("SELECT contact FROM broker_contact_flag").fetchall()
+    return [row["contact"] for row in rows]
+
+
+def of_kind(world, kind):
+    rows = world.profile.conn.execute("SELECT path FROM message WHERE kind = ?", (kind,))
+    return [world.profile.folder / row["path"] for row in rows]
+
+
+def test_a_late_bounce_of_the_first_letter_leaves_the_new_address_alone(moved):
+    moved.imap.add(bounce_of(moved.first, COMPANY, day=at(START)))
+    report = process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    assert moved.case().status is Status.SENT and NEW not in flagged(moved)
+    assert report.bounces == report.doubtful == [] and len(of_kind(moved, "bounce")) == 2
+    raw = reply_to(moved.sent_to(NEW).data, NEW, "We have deleted all of your data.", day=at(START))
+    moved.imap.add(checked_by_gmail(raw, "acme.example"))
+    moved.cycle()
+    assert moved.case().status is Status.REMOVED
+
+
+def test_a_bounce_of_the_new_letter_still_counts(moved):
+    moved.imap.add(bounce_of(moved.sent_to(NEW).data, NEW, day=at(START)))
+    assert process_inbox(moved.profile, moved.mailbox, moved.brokers).bounces == ["acme Ltd"]
+    assert moved.case().status is Status.BOUNCED and NEW in flagged(moved)
+
+
+@pytest.mark.parametrize(("address", "counts"), [(NEW, True), (COMPANY, False)])
+def test_a_bounce_with_only_a_reference_goes_by_the_address_it_names(moved, address, counts):
+    raw = (
+        f"From: mailer-daemon@mx.example.test\nTo: me@example.org\nDate: {DAY}\n"
+        f"Message-ID: <late@mx.example.test>\nSubject: Undelivered [Ref {moved.case().ref}]\n\n"
+        f"<{address}>: 550 5.1.1 User unknown\n"
+    )
+    moved.imap.add(raw.encode())
+    report = process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    assert (report.bounces, report.doubtful) == (["acme Ltd"], []) if counts else ([], ["acme Ltd"])
+    assert moved.case().status is (Status.BOUNCED if counts else Status.SENT)
+
+
+def test_only_the_newest_few_that_nothing_matches_are_kept(moved):
+    for i in range(12):
+        moved.imap.add(
+            f"From: mailer-daemon@evil.example\nTo: x@y.example\nDate: {DAY}\n"
+            f"Message-ID: <{i}@evil.example>\n\n550 5.1.1 <{NEW}> no such user".encode()
+        )
+    process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    kept = of_kind(moved, "unmatched_bounce")
+    assert len(kept) == 5 and all(path.exists() for path in kept)
+    assert [f"<{i}@evil" in kept[i - 7].read_text() for i in range(7, 12)] == [True] * 5
+    folder = kept[0].parent
+    assert sum("evil.example" in p.read_text() for p in folder.iterdir()) == 5  # no stray files
+    again = process_inbox(moved.profile, moved.mailbox, moved.brokers)
+    assert again.doubtful == [] and of_kind(moved, "unmatched_bounce") == kept
