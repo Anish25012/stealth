@@ -226,6 +226,19 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             more=_case_url(case),
             why=why,
         )
+    if reading and reading.only_marketing:
+        return Task(
+            f"read-{case.id}",
+            name,
+            DECISION,
+            f"{who} only says it has stopped marketing emails. Read it and say what happened."
+            if reading.marketing_only
+            else f"{who} says it has stopped marketing emails. Read it and say what happened.",
+            2,
+            "Read the reply",
+            _case_url(case),
+            why=why,
+        )
     if reading and reading.kind in READINGS and reading.kind != classifier.REFUSED:
         says, outcome = READINGS[reading.kind]
         allowed = {value for value, _label in views.outcomes_for(case)}

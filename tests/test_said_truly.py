@@ -1,0 +1,75 @@
+"""What Stealth says about a reply is so, and what it tells the person to do can be done."""
+
+import json
+from contextlib import nullcontext
+
+import pytest
+from typer.testing import CliRunner
+
+from stealth.cases.state import Status, transition
+from stealth.devmail.servers import reply_to
+from stealth_app import dashboard, tasks, views
+from stealth_app.scheduler import summary_line
+from stealth_cli import main
+from tests.helpers import checked_by_gmail
+from tests.test_email_notes import pages, text_of  # noqa: F401
+from tests.test_lifecycle import START, at, go_to
+from tests.test_verify_relay import read, world  # noqa: F401
+from tests.test_waiting import CALL, DELETED, says, to_do
+
+OPT_OUT = "You have been unsubscribed from our marketing emails."
+OFF_THE_LIST = "We have removed you from our mailing list."
+# Marketing again, with a word more, so it isn't said to be all there is in the reply.
+AND_MORE = f"{OPT_OUT} Your account stays open."
+REFUSED = "We are refusing your request because it is manifestly unfounded."
+MORE_DETAILS = "Please provide more information so that we can locate your data."
+
+
+def check(world, text):  # noqa: F811
+    """A whole check, with this reply in the mailbox."""
+    go_to(START)
+    letter = world.sent_to("privacy@acme.example").data
+    raw = reply_to(letter, "privacy@acme.example", text, day=at(START))
+    world.imap.add(checked_by_gmail(raw, "acme.example"))
+    return world.cycle()
+
+
+def in_one_line(report):
+    return " ".join(dashboard._cycle_summary(report)), summary_line(report, 0)
+
+
+# An opt-out isn't a deletion ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("kept_by", ["this version", "0.5.0"])
+@pytest.mark.parametrize("text", [OPT_OUT, OFF_THE_LIST, AND_MORE])
+def test_an_opt_out_is_never_called_a_deletion(world, pages, text, kept_by):  # noqa: F811
+    world.profile.save_settings(autopilot=False)
+    says(world, text, 1)
+    conn = world.profile.conn
+    if kept_by == "0.5.0":  # which didn't keep what kind of "removed" it was
+        row = conn.execute("SELECT id, classification FROM message WHERE direction = 'in'")
+        ((number, reading),) = row.fetchall()
+        reading = {k: v for k, v in json.loads(reading).items() if k != "marketing_only"}
+        conn.execute(
+            "UPDATE message SET classification = ? WHERE id = ?", (json.dumps(reading), number)
+        )
+        conn.commit()
+    task = to_do(world)["acme Ltd"]
+    assert (task.group, task.button, task.post) == (tasks.DECISION, "Read the reply", {})
+    only = "only " if kept_by == "this version" and text != AND_MORE else ""
+    assert task.text.startswith(f"acme Ltd {only}says it has stopped marketing emails.")
+    page = pages.get("/cases/acme")
+    for shown in (" ".join(task.why), text_of(page)):
+        assert "reading: they've stopped marketing emails." in shown
+        assert "reading: they've deleted your data" not in shown
+    assert "They haven't confirmed erasure." in text_of(page)
+    assert " checked" not in page.text  # nothing is chosen for them
+
+
+def test_a_deletion_is_still_one_click(world):  # noqa: F811
+    world.profile.save_settings(autopilot=False)
+    says(world, f"{DELETED} We keep a record of your request.", 1)
+    task = to_do(world)["acme Ltd"]
+    assert (task.group, task.button) == (tasks.QUICK, "Yes, that's right")
+    assert task.text == "acme Ltd says it has deleted your data. Check that's right."

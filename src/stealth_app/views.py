@@ -478,7 +478,9 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
     if reading is None or reading.kind == classifier.UNKNOWN:
         return None
     choices = {value for value, _label in outcomes_for(case)}
-    outcome = SUGGESTED_OUTCOME.get(reading.kind)
+    # A reply that only stops marketing emails is an opt-out, whatever word it uses.
+    kind = classifier.OPT_OUT_ONLY if reading.only_marketing else reading.kind
+    outcome = SUGGESTED_OUTCOME.get(kind)
     link = None
     if reading.kind == classifier.FORM_REQUIRED:
         own = _own_domains(case, domains)
@@ -492,7 +494,7 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         advice=MAY_NEED_YOU
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
-        else ADVICE.get(reading.kind, ""),
+        else ADVICE.get(kind, ""),
         link=link,
         theirs=reading.origin.counts,
     )
