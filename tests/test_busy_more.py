@@ -1261,7 +1261,7 @@ def test_off_with_a_letter_already_on_its_way_says_so(world, monkeypatch, theirs
     letters = HungOnce()
     hang(world, monkeypatch, letters)
     world.save(autopilot=True)
-    if theirs:  # one that the person approved isn't stopped by Off
+    if theirs:  # what has been handed over can't be stopped, whoever approved it
         with world.store.open(world.id) as profile:
             engine.approve(profile, ["acme"])
     world.check()
@@ -1274,18 +1274,25 @@ def test_off_with_a_letter_already_on_its_way_says_so(world, monkeypatch, theirs
     assert NOTHING_ELSE not in page
 
 
-def test_off_leaves_a_letter_the_person_approved(world, monkeypatch):  # noqa: F811
+def test_off_puts_off_a_letter_the_person_approved(world, monkeypatch):  # noqa: F811
+    """ "Stopped before sending anything else" is true of their own letters too. Nothing is lost:
+    the page says that it waits, and it goes at the next check."""
     world.save(autopilot=True)
     with world.store.open(world.id) as profile:
         engine.approve(profile, ["acme"])
-    real, pressed = deliveries.claim, []
+    real, said = deliveries.claim, []
 
     def off_first(*args, **kwargs):
-        if not pressed:
-            pressed.append(world.post("/settings/autopilot"))
+        if not said:
+            said.append(off_page(world))
         return real(*args, **kwargs)
 
     monkeypatch.setattr(deliveries, "claim", off_first)
+    world.check()
+    world.finish()
+    assert NOTHING_ELSE in said[0] and world.sent_to() == []
+    assert "1 email you approved yourself is still waiting, to go at the next check." in said[0]
+    assert world.statuses()["acme"] is Status.QUEUED
     world.check()
     world.finish()
     assert world.sent_to() == ["acme"]
@@ -1349,7 +1356,6 @@ def test_an_email_about_an_extra_address_cut_short_is_asked_about(world, went): 
             emails.send_queued(profile, CutOff(), NOTHING)
         # For the first two minutes it is only on its way.
         assert emails.unsure(profile) == [] and unsure.find(profile) == []
-        assert not emails.retry(profile, [find_case(profile.conn, "acme").id])
     clock.set_time(NOON + LATER)
     needs = words(world.client.get("/needs"))
     assert "may or may not have gone" in needs and "your other address" in needs
@@ -1377,8 +1383,8 @@ def test_extra_emails_that_may_have_gone_count_towards_the_limit(four):
     go_to(START + timedelta(days=1))
     profile.save_settings(daily_send_limit=2)
     mail = Drops()
-    emails.send_queued(profile, mail, NOTHING)
-    emails.send_queued(profile, mail, NOTHING)
+    for _ in range(3):  # each run ends at the first that may have gone
+        emails.send_queued(profile, mail, NOTHING)
     assert len(mail.to) == 2
 
 

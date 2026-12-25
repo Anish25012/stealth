@@ -181,7 +181,9 @@ def save_message(
 
 
 def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
-    """How many of the day's places are taken. An email that may have gone has taken one."""
+    """How many of the day's places are taken. An email that may have gone has taken one, and
+    keeps it whatever the person says: "It went" files its copy as of when it was sent, and
+    "Send it again anyway" leaves the first try in the history."""
     conn, today = profile.conn, clock.local_date(jurisdiction.tz)
     rows = conn.execute(
         "SELECT occurred_at FROM message WHERE direction = 'out' "
@@ -189,7 +191,9 @@ def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
         "UNION ALL SELECT sent_at FROM sender_request WHERE state = 'sending' "
         # One of these emails can tell a company of several addresses.
         "UNION ALL SELECT sent_at FROM email_followup WHERE state = 'sending' "
-        "GROUP BY case_id, sent_at"
+        "GROUP BY case_id, sent_at "
+        "UNION ALL SELECT json_extract(payload, '$.tried_at') FROM event "
+        "WHERE type = 'delivery_again'"
     )
     return sum(
         clock.to_local_date(datetime.fromisoformat(at), jurisdiction.tz) == today
@@ -203,6 +207,7 @@ MayGo = Callable[[], bool]
 
 def _go(
     profile: Profile,
+    case: Case,
     message: EmailMessage,
     transport: Transport,
     account: MailAccount,
@@ -223,19 +228,20 @@ def _go(
                 raise
             log.warning("couldn't note that an email didn't go: the person will be asked")
 
-    try:
-        called_off = may_go is not None and not may_go()
-    except Exception:
-        undo()
-        raise
-    if called_off:
-        undo()
-        raise deliveries.CalledOffError
-    try:
-        hand_over(transport, message, account.address if transport.wants_bcc else None)
-    except DIDNT_GO:
-        undo()
-        raise
+    with deliveries.in_hand(profile.id, case.id):
+        try:
+            called_off = may_go is not None and not may_go()
+        except Exception:
+            undo()
+            raise
+        if called_off:
+            undo()
+            raise deliveries.CalledOffError
+        try:
+            hand_over(transport, message, account.address if transport.wants_bcc else None)
+        except DIDNT_GO:
+            undo()
+            raise
 
 
 @contextmanager
@@ -264,9 +270,11 @@ def _deliver(
 ) -> None:
     """Send an email its caller has already noted as "sending", and keep a copy. `record` is
     the caller's own note that it went, saved in the same step as the copy, and `put_back` the
-    one that it certainly didn't."""
-    _go(profile, message, transport, account, put_back=put_back, may_go=may_go)
+    one that it certainly didn't. Neither happens twice, if the person has said that it went."""
+    _go(profile, case, message, transport, account, put_back=put_back, may_go=may_go)
     with _recorded(profile):
+        if _filed(profile, case, str(message["Message-ID"])):
+            return
         _file(profile, case, message, kind, account)
         if record is not None:
             record()
@@ -284,6 +292,7 @@ def send_once(
     went: Callable[[Case], Case],
     may_go: MayGo | None = None,
     still_due: Callable[[], bool] | None = None,
+    room: Callable[[], bool] | None = None,
 ) -> Case:
     """Send one email about a case, and move the case on, never twice.
 
@@ -292,15 +301,24 @@ def send_once(
     is taken away and it can go at the next try. If Stealth stops, the line drops or the server
     never answers, the note stays and the person is asked. `went` moves the case on once the
     email has gone, in the same step as the copy kept of it: however long the server took, and
-    whatever Stealth has let go of meanwhile. `may_go`: see `_go`."""
+    whatever Stealth has let go of meanwhile. `may_go`: see `_go`. `room`: whether the day has a
+    place left, asked as the place is taken (`DayFullError`)."""
     account, conn = _account(profile), profile.conn
     try:
         get_ready(transport)  # the slow part, before anything is noted or looked at
         noted = deliveries.claim(
-            conn, case, message, kind=kind, what=what, actor=actor, still_due=still_due
+            conn,
+            case,
+            message,
+            kind=kind,
+            what=what,
+            actor=actor,
+            still_due=still_due,
+            room=room,
         )
         _go(
             profile,
+            case,
             message,
             transport,
             account,
@@ -312,8 +330,9 @@ def send_once(
     with _recorded(profile):
         deliveries.forget(conn, noted)
         now = get_case(conn, case.id)
-        if not _filed(profile, case, noted.message_id):  # they may have said that it went
-            _file(profile, case, message, kind, account)
+        if _filed(profile, case, noted.message_id):
+            return now  # they have said that it went, and all of this was done then
+        _file(profile, case, message, kind, account)
         # Otherwise it was dealt with another way while the email was on its way. A complaint
         # still counts as this round's one.
         fits = noted.still_fits(now) and deliveries.find(conn, case.id) is None
@@ -324,19 +343,41 @@ def send_once(
 
 def file_delivery(profile: Profile, case: Case, delivery: deliveries.Delivery) -> None:
     """Keep the copy of an email the person says went, as of when it was being sent."""
-    message = email.message_from_bytes(delivery.raw, policy=email.policy.default)
     if not _filed(profile, case, delivery.message_id):
+        file_copy(profile, case, delivery.kind, delivery.raw, delivery.started_at)
+
+
+def file_copy(profile: Profile, case: Case, kind: str, raw: bytes, at: datetime) -> None:
+    """`at`: when it was being sent, or now, if the computer's clock was ahead at the time."""
+    message = email.message_from_bytes(raw, policy=email.policy.default)
+    message_id = str(message["Message-ID"])
+    if not _filed(profile, case, message_id):
         save_message(
             profile,
             case,
             direction="out",
-            kind=delivery.kind,
-            raw=delivery.raw,
-            rfc_message_id=delivery.message_id,
+            kind=kind,
+            raw=raw,
+            rfc_message_id=message_id,
             sender=parseaddr(str(message["From"]))[1],
             subject=str(message["Subject"]),
-            at=delivery.started_at,
+            at=min(at, clock.now()),
         )
+
+
+def written_to_since(profile: Profile, last_message: int) -> list[str]:
+    """The companies an email has gone to since the message with this id was filed."""
+    rows = profile.conn.execute(
+        "SELECT c.broker_name FROM message m JOIN cases c ON c.id = m.case_id "
+        "WHERE m.id > ? AND m.direction = 'out' ORDER BY m.id",
+        (last_message,),
+    )
+    return list(dict.fromkeys(name for (name,) in rows))
+
+
+def last_message(profile: Profile) -> int:
+    row = profile.conn.execute("SELECT COALESCE(MAX(id), 0) FROM message").fetchone()
+    return int(row[0])
 
 
 def _filed(profile: Profile, case: Case, message_id: str) -> bool:
@@ -551,6 +592,7 @@ def send_requests(
     hold_for_approval: bool = False,
     watch: Watch | None = None,
     on_sent: Callable[[Case], None] | None = None,
+    report: SendReport | None = None,
 ) -> SendReport:
     """Live send to new brokers and anything queued, within today's limit.
 
@@ -563,8 +605,10 @@ def send_requests(
 
     `watch` may pause the run between letters and let the person change things, so everything
     is read again for each letter: one they have skipped, or that no longer fits today's limit,
-    doesn't go. `on_sent` is told of each letter as it goes, so what is on record is right
-    however the run ends.
+    doesn't go. If `watch` says to stop, that is the last look before each letter too, whoever
+    approved it: it stays queued. `on_sent` is told of each letter in the step that records it,
+    so what is on record is right however the run ends, and `report` is the one to fill in, for
+    a caller that wants to know what had gone when a run broke off.
     """
     watch = watch or Watch(sleep)
     account, jurisdiction, settings = (
@@ -572,7 +616,7 @@ def send_requests(
         jurisdiction_of(profile),
         profile.settings(),
     )
-    report = SendReport()
+    report = SendReport() if report is None else report
 
     report.forms = open_cases(profile, brokers, hold=hold_for_approval)
     if not hold_for_approval:
@@ -607,11 +651,21 @@ def send_requests(
             on = autopilot.sends_letters(profile.settings(), today) and not watch.autopilot_off()
             return on or not its_own
 
+        def room(law: Jurisdiction = jurisdiction) -> bool:
+            used = sent_today(profile, law) + len(report.failed)
+            return used < profile.settings().daily_send_limit
+
+        def went(now: Case, law: Jurisdiction = jurisdiction) -> Case:
+            now = mark_sent(profile, now, law, actor="stealth")
+            if on_sent is not None:
+                on_sent(now)
+            return now
+
         if not may_go():
             continue
         if _account(profile) != account:
             break  # the connection in hand belongs to the mailbox they used before
-        if sent_today(profile, jurisdiction) + len(report.failed) >= settings.daily_send_limit:
+        if not room():
             report.held_back += len(todays) - number
             break
         try:
@@ -636,13 +690,15 @@ def send_requests(
                 kind="request",
                 what="request",
                 actor="stealth",
-                went=lambda now, law=jurisdiction: mark_sent(  # type: ignore[misc]
-                    profile, now, law, actor="stealth"
-                ),
-                may_go=may_go,
+                went=went,
+                may_go=lambda may=may_go: watch.carry_on() and may(),  # type: ignore[misc]
+                room=room,
             )
         except (MovedOnError, deliveries.AlreadyGoingError, deliveries.CalledOffError):
             continue  # somebody else got to it first, or Autopilot is off since the last look
+        except deliveries.DayFullError:
+            report.held_back += len(todays) - number
+            break
         except MailSendError as exc:
             # One bad address must not stop the rest. Sign-in or network failures still propagate,
             # because they would fail every message after this one too.
@@ -656,8 +712,6 @@ def send_requests(
             report.failed.append(case.broker_name)
             continue
         report.sent.append(case.broker_name)
-        if on_sent is not None:
-            on_sent(case)
     return report
 
 
@@ -893,12 +947,15 @@ def send_complaint(
     grievance: str = NO_REPLY,
     actor: str = "stealth",
     may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
+    on_sent: Callable[[Case], None] | None = None,
 ) -> Case:
     """Send the company a formal complaint, once.
 
     The case is read again first: whoever asked may hold it as it was a moment ago (a second
     press of the button, another window, a retry), and a complaint already sent must not go
-    again. Nothing is sent unless the case, as it stands now, can take a complaint.
+    again. Nothing is sent unless the case, as it stands now, can take a complaint. `on_sent` is
+    told in the step that records that it went.
     """
     case = find_case(profile.conn, case.broker_id)
     if case.status is Status.REFUSED:
@@ -931,6 +988,13 @@ def send_complaint(
     message = complaint_message(
         person, account, jurisdiction, case, grievance=grievance, details=details_for(profile, case)
     )
+
+    def went(now: Case) -> Case:
+        now = complained(profile, now, was=case.status, actor=actor)
+        if on_sent is not None:
+            on_sent(now)
+        return now
+
     try:
         return send_once(
             profile,
@@ -940,8 +1004,9 @@ def send_complaint(
             kind="complaint",
             what=deliveries.COMPLAINT,
             actor=actor,
-            went=lambda now: complained(profile, now, was=case.status, actor=actor),
+            went=went,
             may_go=may_go,
+            room=room,
         )
     except deliveries.AlreadyGoingError:
         now = find_case(profile.conn, case.broker_id)

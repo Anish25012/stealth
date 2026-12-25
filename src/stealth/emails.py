@@ -9,8 +9,8 @@ import hmac
 import math
 import re
 import secrets
-from collections.abc import Collection, Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from email.errors import HeaderParseError
 from email.headerregistry import Address
@@ -23,7 +23,7 @@ from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import MailSendError, MayHaveGoneError, ProfileError, StealthError
-from stealth.core.watch import SEND_SECONDS, Watch
+from stealth.core.watch import SEND_SECONDS, Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import one_step, patient
 from stealth.inbox.responses import latest_reading
@@ -232,6 +232,9 @@ def confirm(profile: Profile, address: str, code: str, *, now: datetime | None =
 class Missing:
     case: Case
     addresses: list[str]
+    # Of one that is being sent, or may have gone: when, and the email itself.
+    at: datetime | None = field(default=None, compare=False)
+    raw: bytes | None = field(default=None, compare=False)
 
 
 _OPEN = {Status.SENT, Status.EXTENDED, Status.REPLIED, Status.COMPLAINT_SENT, Status.ESCALATED}
@@ -373,18 +376,21 @@ def skip_pairs(profile: Profile, pairs: Pairs) -> None:
 def unsure(profile: Profile, *, on_the_way: bool = False) -> list[Missing]:
     """Follow-ups that were being sent when Stealth stopped, or that the mail server never
     answered about: they may or may not have gone, so they are never sent again by themselves.
-    Or, `on_the_way`, those being sent right now."""
-    by_case: dict[int, list[str]] = {}
+    Or, `on_the_way`, those being sent right now. One for each email, which can tell a company of
+    several addresses."""
+    found: dict[tuple[int, str | None], Missing] = {}
     for row in profile.conn.execute(
-        "SELECT case_id, address, sent_at FROM email_followup WHERE state = 'sending' "
+        "SELECT case_id, address, sent_at, raw FROM email_followup WHERE state = 'sending' "
         "ORDER BY rowid"
-    ):
+    ).fetchall():
         started = datetime.fromisoformat(row["sent_at"]) if row["sent_at"] else None
-        if deliveries.in_doubt(started) is not on_the_way:
-            by_case.setdefault(row["case_id"], []).append(row["address"])
-    return [
-        Missing(case, by_case[case.id]) for case in all_cases(profile.conn) if case.id in by_case
-    ]
+        if deliveries.in_doubt(started) is on_the_way:
+            continue
+        key = (row["case_id"], row["sent_at"])
+        if key not in found:
+            found[key] = Missing(get_case(profile.conn, key[0]), [], started, row["raw"])
+        found[key].addresses.append(row["address"])
+    return sorted(found.values(), key=lambda item: item.case.broker_name)
 
 
 def _approved(profile: Profile, case: Case) -> list[str]:
@@ -430,32 +436,37 @@ def message_for(profile: Profile, case: Case, addresses: list[str]) -> EmailMess
     return message
 
 
-def retry(profile: Profile, case_ids: Collection[int]) -> bool:
-    """The person's decision to send again a follow-up that may or may not have gone. Never one
-    that is on its way right now."""
-    with one_step(profile.conn):
-        again = [item for item in unsure(profile) if item.case.id in case_ids]
-        for item in again:
-            _set(profile, item.case, item.addresses, "sending", "queued")
-    return bool(again)
+def put_back(profile: Profile, case: Case, addresses: list[str]) -> None:
+    """It didn't go, or the person has said to send it again."""
+    for address in addresses:
+        profile.conn.execute(
+            "UPDATE email_followup SET state = 'queued', sent_at = NULL, raw = NULL "
+            "WHERE case_id = ? AND address = ? AND state = 'sending'",
+            (case.id, address),
+        )
 
 
 def went(profile: Profile, case: Case, addresses: list[str], *, actor: str = "stealth") -> None:
-    """A company has been told of these addresses."""
-    _set(profile, case, addresses, "sending", "sent")
+    """A company has been told of these addresses. If the person had meanwhile said to send it
+    again, there is no need to now."""
+    for address in addresses:
+        profile.conn.execute(
+            "UPDATE email_followup SET state = 'sent', raw = NULL, sent_at = COALESCE(sent_at, ?) "
+            "WHERE case_id = ? AND address = ? AND state IN ('sending', 'queued')",
+            (clock.now().isoformat(), case.id, address),
+        )
     events.append(
         profile.conn, "email_followup_sent", case_id=case.id, actor=actor, addresses=addresses
     )
 
 
-def _set(profile: Profile, case: Case, addresses: list[str], old: str, new: str) -> None:
-    """Move exactly these addresses' follow-ups for this case from one state to another."""
-    stamp = clock.now().isoformat() if new in ("sending", "sent") else None
+def _take(profile: Profile, case: Case, addresses: list[str], message: EmailMessage) -> None:
+    """Note that this email is about to go, and keep it until that is settled."""
     for address in addresses:
         profile.conn.execute(
-            "UPDATE email_followup SET state = ?, sent_at = ? "
-            "WHERE case_id = ? AND address = ? AND state = ?",
-            (new, stamp, case.id, address, old),
+            "UPDATE email_followup SET state = 'sending', sent_at = ?, raw = ? "
+            "WHERE case_id = ? AND address = ? AND state = 'queued'",
+            (clock.now().isoformat(), message.as_bytes(), case.id, address),
         )
 
 
@@ -482,6 +493,10 @@ def _ready(profile: Profile, case_id: int) -> tuple[Case, list[str]]:
 def send_queued(
     profile: Profile, transport: Transport, sleep: engine.Sleep, watch: Watch | None = None
 ) -> tuple[list[str], list[str], int]:
+    """Send what the person has approved. Returns the companies told, those the mail server
+    turned away (they stay in the queue), and how many are still waiting. One that may have
+    gone is in none of them (`unsure`), and ends the run: whatever is wrong with the line would
+    only make the same question of every other company."""
     watch = watch or Watch(sleep)
     conn = profile.conn
     sent: list[str] = []
@@ -492,10 +507,9 @@ def send_queued(
     settings = profile.settings()
     jurisdiction = engine.jurisdiction_of(profile)
 
-    refused = 0  # tried, and certainly not sent: that uses one of the day's places too
-
     def room() -> bool:
-        used = engine.sent_today(profile, jurisdiction) + refused
+        # One that was turned away uses one of the day's places too.
+        used = engine.sent_today(profile, jurisdiction) + len(failed)
         return used < settings.daily_send_limit
 
     delay = settings.send_delay_seconds
@@ -515,7 +529,7 @@ def send_queued(
                 # Marked before it goes and saved at once: if Stealth stops between the send and
                 # the record of it, the follow-up is left as "may have gone" and never sent again
                 # unless the person says so.
-                _set(profile, case, addresses, "queued", "sending")
+                _take(profile, case, addresses, message)
             watch.sent()
             engine._deliver(
                 profile,
@@ -525,10 +539,14 @@ def send_queued(
                 transport,
                 engine._account(profile),
                 record=partial(went, profile, case, addresses),
-                put_back=partial(_set, profile, case, addresses, "sending", "queued"),
+                put_back=partial(put_back, profile, case, addresses),
+                may_go=watch.carry_on,
             )
-        except StealthError as exc:
-            refused += not isinstance(exc, MayHaveGoneError)
+        except Stopped:
+            raise
+        except (deliveries.CalledOffError, MayHaveGoneError):
+            break
+        except StealthError:
             failed.append(item.case.broker_name)
             continue
         except Exception as exc:

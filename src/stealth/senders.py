@@ -15,7 +15,7 @@ from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.core import clock
 from stealth.core.errors import MayHaveGoneError, ProfileError, StealthError
-from stealth.core.watch import SEND_SECONDS, Watch
+from stealth.core.watch import SEND_SECONDS, Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import one_step
 from stealth.inbox import classifier
@@ -213,29 +213,28 @@ def send_queued(
     sleep: engine.Sleep,
     watch: Watch | None = None,
 ) -> tuple[list[str], list[str], int]:
+    """As `emails.send_queued`, and like it, one that may have gone ends the run."""
     watch = watch or Watch(sleep)
     conn = profile.conn
     sent: list[str] = []
     failed: list[str] = []
     law = engine.jurisdiction_of(profile)
-    refused = 0  # tried, and certainly not sent: that uses one of the day's places too
     pending = "SELECT case_id, address FROM sender_request WHERE state = 'queued' ORDER BY rowid"
+
+    def room() -> bool:
+        # One that was turned away uses one of the day's places too.
+        used = engine.sent_today(profile, law) + len(failed)
+        return used < profile.settings().daily_send_limit
 
     def ready(case: Case, address: str) -> bool:
         item = _wanted(profile, case)
-        return bool(
-            item
-            and address.lower() in {a.lower() for a in item.connected}
-            and engine.sent_today(profile, law) + refused < profile.settings().daily_send_limit
-        )
+        return bool(item and address.lower() in {a.lower() for a in item.connected} and room())
 
     listed = conn.execute(pending).fetchall()
     for number, (case_id, address) in enumerate(listed):
-        settings = profile.settings()
-        delay = settings.send_delay_seconds
+        delay = profile.settings().send_delay_seconds
         watch.progress(number, len(listed), delay + SEND_SECONDS)
-        room = engine.sent_today(profile, law) + refused < settings.daily_send_limit
-        if not watch.next_email(delay, room=room):
+        if not watch.next_email(delay, room=room()):
             break
         case = get_case(conn, case_id)
         try:
@@ -259,8 +258,8 @@ def send_queued(
             get_ready(transport)
             # Saved before it goes: if Stealth stops before the record that it went, it stays
             # "sending", which means it may have gone, and it is never sent again by itself.
-            if not _take(profile, case, address):
-                continue  # taken by another sender, or the case has moved on since
+            if not _take(profile, case, address, message, room):
+                continue  # taken by another sender, or the case has moved on, or the day is full
             watch.sent()
             engine._deliver(
                 profile,
@@ -272,14 +271,20 @@ def send_queued(
                 record=partial(went, profile, case, address),
                 put_back=partial(_give_back, profile, case, address),
                 may_go=lambda its_own=by_autopilot: (  # type: ignore[misc]
-                    not its_own
-                    or (not watch.autopilot_off() and autopilot.is_on(profile.settings()))
+                    watch.carry_on()
+                    and (
+                        not its_own
+                        or (not watch.autopilot_off() and autopilot.is_on(profile.settings()))
+                    )
                 ),
             )
+        except Stopped:
+            raise
         except deliveries.CalledOffError:
             continue  # it goes back to the person
-        except StealthError as exc:
-            refused += not isinstance(exc, MayHaveGoneError)
+        except MayHaveGoneError:
+            break
+        except StealthError:
             failed.append(case.broker_name)
             continue
         except Exception as exc:
@@ -292,14 +297,17 @@ def send_queued(
     return sent, failed, len(conn.execute(pending).fetchall())
 
 
-def _take(profile: Profile, case: Case, address: str) -> bool:
+def _take(
+    profile: Profile, case: Case, address: str, message: EmailMessage, room: Callable[[], bool]
+) -> bool:
     with one_step(profile.conn):
         return bool(
             get_case(profile.conn, case.id) == case
+            and room()
             and profile.conn.execute(
-                "UPDATE sender_request SET state = 'sending', sent_at = ? "
+                "UPDATE sender_request SET state = 'sending', sent_at = ?, raw = ? "
                 "WHERE case_id = ? AND address = ? AND state = 'queued'",
-                (clock.now().isoformat(), case.id, address),
+                (clock.now().isoformat(), message.as_bytes(), case.id, address),
             ).rowcount
         )
 
@@ -308,7 +316,7 @@ def _give_back(profile: Profile, case: Case, address: str) -> bool:
     """It didn't go, or it is to go again."""
     return bool(
         profile.conn.execute(
-            "UPDATE sender_request SET state = 'queued', sent_at = NULL "
+            "UPDATE sender_request SET state = 'queued', sent_at = NULL, raw = NULL "
             "WHERE case_id = ? AND address = ? AND state = 'sending'",
             (case.id, address),
         ).rowcount
@@ -320,7 +328,7 @@ def went(profile: Profile, case: Case, address: str, *, actor: str = "stealth") 
     to answer, so a reply waiting to be read no longer is."""
     conn = profile.conn
     conn.execute(
-        "UPDATE sender_request SET state = 'sent', sent_at = ? "
+        "UPDATE sender_request SET state = 'sent', raw = NULL, sent_at = COALESCE(sent_at, ?) "
         "WHERE case_id = ? AND address = ? AND state IN ('sending', 'queued')",
         (clock.now().isoformat(), case.id, address),
     )
@@ -333,25 +341,36 @@ def went(profile: Profile, case: Case, address: str, *, actor: str = "stealth") 
             autopilot.record(profile, now, "response", reason)
 
 
-def unsure(profile: Profile, *, on_the_way: bool = False) -> list[tuple[Case, str]]:
+@dataclass(frozen=True)
+class Sending:
+    """One request that is being sent, or may have gone."""
+
+    case: Case
+    address: str
+    at: datetime | None
+    raw: bytes | None  # the email itself
+
+
+def unsure(profile: Profile, *, on_the_way: bool = False) -> list[Sending]:
     """Requests that were being sent when Stealth stopped, or that the mail server never
     answered about: they may have gone, so they are never sent again by themselves. Or,
     `on_the_way`, those being sent right now."""
     found = []
     for row in profile.conn.execute(
-        "SELECT case_id, address, sent_at FROM sender_request WHERE state = 'sending' "
+        "SELECT case_id, address, sent_at, raw FROM sender_request WHERE state = 'sending' "
         "ORDER BY rowid"
     ).fetchall():
         started = datetime.fromisoformat(row["sent_at"]) if row["sent_at"] else None
         if deliveries.in_doubt(started) is not on_the_way:
-            found.append((get_case(profile.conn, row["case_id"]), row["address"]))
+            case = get_case(profile.conn, row["case_id"])
+            found.append(Sending(case, row["address"], started, row["raw"]))
     return found
 
 
 def retry(profile: Profile, case: Case, address: str) -> bool:
     """The person's decision to send again a request that may or may not have gone."""
     with one_step(profile.conn):
-        taken = (case.id, address) in [(c.id, a) for c, a in unsure(profile)]
+        taken = (case.id, address) in [(s.case.id, s.address) for s in unsure(profile)]
         if taken and _give_back(profile, case, address):
             events.append(
                 profile.conn,

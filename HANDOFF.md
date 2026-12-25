@@ -1157,7 +1157,8 @@ Known limits:
   address as the original request (`response.j2`). Not changed here: it is letter wording.
 - `stealth details --email ...` can still drop the sending mailbox's address from the list;
   the app refuses to.
-- The daily limit is checked per send, not reserved across two copies of Stealth running at once.
+- (Fixed for 0.5.1.) The daily limit is now checked as each email is noted, so two copies of
+  Stealth running at once can't share the day's last place.
 
 ## Built, waiting for the maintainer: Needs you (branch `needs-you`, on `multiple-emails`)
 Goal: far fewer things under Needs you, and what's left obvious. Ends as a **draft** pull request

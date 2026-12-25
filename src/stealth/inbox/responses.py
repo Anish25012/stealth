@@ -209,6 +209,7 @@ def send_response(
     actor: str = "you",
     also: Also | None = None,
     may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
 ) -> Case:
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never answer twice
     asked = what_they_asked(profile, case)
@@ -225,6 +226,7 @@ def send_response(
         actor=actor,
         went=lambda now: _then(answered(profile, now, asked, actor=actor), also),
         may_go=may_go,
+        room=room,
     )
 
 
@@ -257,6 +259,7 @@ def send_chase(
     actor: str,
     also: Also | None = None,
     may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
 ) -> Case:
     """Ask a company whose reply was vague to confirm the erasure. Their deadline doesn't move."""
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never chase twice
@@ -273,6 +276,7 @@ def send_chase(
         actor=actor,
         went=lambda now: _then(followed_up(profile, now, "chase", actor=actor), also),
         may_go=may_go,
+        room=room,
     )
 
 
@@ -414,6 +418,7 @@ def send_follow_up(
     actor: str,
     also: Also | None = None,
     may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
 ) -> Case:
     """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
     waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
@@ -435,6 +440,7 @@ def send_follow_up(
         actor=actor,
         went=lambda now: _then(followed_up(profile, now, kind, actor=actor), also),
         may_go=may_go,
+        room=room,
         # This one leaves the case as it was, so the case can't tell a second sender that it went.
         still_due=lambda: kind != "phone" or not _phone_given(profile, case),
     )

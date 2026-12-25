@@ -146,7 +146,7 @@ def test_interrupted(profile, case, account, monkeypatch):
     assert senders.queue(profile, [(case.id, ADDRESS)], actor="you") == 1
     monkeypatch.setattr(engine, "save_message", Mock(side_effect=RuntimeError))
     tried = senders.send_queued(profile, lambda _: mail, lambda _: None)
-    assert tried == ([], [case.broker_name], 0)
+    assert tried == ([], [], 0)  # it isn't a failure: it may have gone, and the person is asked
     assert senders.send_queued(profile, lambda _: mail, lambda _: None) == ([], [], 0)
     assert len(mail.sent) == 1
     assert (
@@ -169,7 +169,7 @@ def test_a_send_that_may_have_gone_is_not_retried(profile, case, account, refuse
     assert senders.queue(profile, pairs, actor="you") == 1
     assert senders.send_queued(profile, lambda _: mail, lambda _: None) == (
         [],
-        [case.broker_name],
+        [case.broker_name] * refused,  # one that may have gone isn't called a failure
         int(refused),  # a clear "no" means it didn't go, so it is still to go
     )
     assert not senders.queue(profile, pairs, actor="you")

@@ -29,7 +29,7 @@
   {{ icon("info") }}
   <form method="post" action="/details/follow-up/again" data-alone>
     {{ csrf_field(csrf) }}
-    <p>Sending stopped partway while telling {% for item in unsure %}{{ item.case.broker_name }}{{ ", " if not loop.last }}<input type="hidden" name="case" value="{{ item.case.id }}">{% endfor %} about your other address, so that follow-up may or may not have gone. Stealth won't send it again by itself.</p>
+    <p>Sending stopped partway while telling {% for item in unsure %}{{ item.case.broker_name }}{{ ", " if not loop.last }}<input type="hidden" name="email" value="{{ item.mark }}">{% endfor %} about your other address, so that follow-up may or may not have gone. Stealth won't send it again by itself.</p>
     <p>If it went, say so under <a href="/needs">Needs you</a>.</p>
     <p><button class="button secondary small" type="submit">Send it again anyway</button></p>
   </form>

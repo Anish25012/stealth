@@ -8,6 +8,7 @@ says they've kept it.
 
 from __future__ import annotations
 
+import asyncio
 import ipaddress
 import logging
 import os
@@ -368,7 +369,7 @@ def install(app: FastAPI, state: State) -> None:
         current.google_address = form.get("address", "").strip() or current.person.emails[0]
         current.google_whose = form.get("whose", "")
         current.google = google_oauth.start(client, hint=current.google_address)
-        google_oauth.open_browser(current.google.url)
+        await asyncio.to_thread(google_oauth.open_browser, current.google.url)
         return redirect("/setup/email/google")
 
     @app.get("/setup/email/google", response_class=HTMLResponse)
@@ -533,7 +534,7 @@ def install(app: FastAPI, state: State) -> None:
             reconnecting.pop("current").close()
         sign_in = google_oauth.start(client, hint=google_target[1])
         reconnecting["current"] = sign_in
-        google_oauth.open_browser(sign_in.url)
+        await asyncio.to_thread(google_oauth.open_browser, sign_in.url)
         return redirect("/settings/google")
 
     @app.get("/settings/google", response_class=HTMLResponse)
@@ -617,7 +618,7 @@ def install(app: FastAPI, state: State) -> None:
         if current.google is not None:
             current.google.close()
         current.google = google_oauth.start(client)
-        google_oauth.open_browser(current.google.url)
+        await asyncio.to_thread(google_oauth.open_browser, current.google.url)
         return redirect("/setup/restore/google")
 
     @app.get("/setup/restore/google", response_class=HTMLResponse)

@@ -304,7 +304,9 @@ straight away, with your name and email only, if Stealth found a privacy address
 privacy page and the site isn't on a public scam list; otherwise it waits for you. All of it is
 listed under **Sent automatically**. With Autopilot off, it sends only letters you've approved, and complaints wait for
 your OK unless you turn on **Send complaints automatically**. Either way, ID documents, web forms,
-ICO complaints and replies it can't read stay with you. If the computer was off, it catches up
+ICO complaints and replies it can't read stay with you. Switching Autopilot off in the middle of
+a check stops it before the next email, letters you approved included: those go at the next
+check. If the computer was off, it catches up
 shortly after it's next on, and the tray tells you when something needs you. Turn on **Start with
 Windows** in Settings and it runs even if you never open it.
 

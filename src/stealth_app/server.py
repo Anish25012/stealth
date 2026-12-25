@@ -179,7 +179,7 @@ def error_page(request: Request, exc: BaseException) -> Response:
     else:
         log.exception("page failed: %s", request.url.path, exc_info=exc)
         status, heading = 500, "Something went wrong"
-        message = "Stealth hit a problem it didn't expect. Your data is safe, and nothing was sent."
+        message = "Stealth hit a problem it didn't expect. Your data is safe."
         hint = "Try again. If it keeps happening, copy the details below."
         if type(exc) is sqlcipher3.DatabaseError:
             # The database says it is damaged, or isn't a database: exactly this kind of error,

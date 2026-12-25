@@ -184,10 +184,47 @@ async function waitForTurn(form, button) {
   if (wait.over) return;
   if (!form.isConnected || (sheet && !sheet.open)) return calledOff();
   stop();
+  keepTyped(form);
   turnTaken.add(form);
   form.requestSubmit(button?.isConnected && button.form === form ? button : null);
   turnTaken.delete(form); // still there if the browser found a field to put right
 }
+// What was typed in another box while a form waited: the page is about to go, so it is put back in
+// the same box when this page next opens. Never a password or a code, or what a sheet asked for.
+const boxes = "input:not([type=hidden], [type=password], [type=radio], [type=checkbox]), textarea";
+const TYPED = "stealth-typed";
+const nameOf = (box) => {
+  const hidden = [...box.form.querySelectorAll("input[type=hidden]:not([name=csrf])")];
+  const about = hidden.map((field) => `${field.name}=${field.value}`);
+  return [box.form.getAttribute("action"), ...about, box.name].join(" ");
+};
+function keepTyped(going) {
+  const typed = [...document.querySelectorAll(`main form :is(${boxes})`)].filter(
+    (box) =>
+      box.form && box.form !== going && box.value !== box.defaultValue && !box.closest("dialog") &&
+      !/passw|secret|token|code|key|pin/i.test(box.name),
+  );
+  if (typed.length === 0) return;
+  const kept = typed.map((box) => [nameOf(box), box.value]);
+  remember(TYPED, JSON.stringify({ path: location.pathname, kept }));
+}
+(() => {
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(TYPED));
+    if (saved?.path !== location.pathname) return;
+    sessionStorage.removeItem(TYPED);
+  } catch {
+    return; // no storage: nothing was kept
+  }
+  for (const box of document.querySelectorAll(`main form :is(${boxes})`)) {
+    const found = saved.kept.find(([name]) => name === nameOf(box));
+    if (!found) continue;
+    box.value = found[1];
+    const folded = box.closest("details");
+    if (folded) folded.open = true;
+  }
+})();
 function waitingNote(button, calledOff) {
   const note = document.createElement("div");
   note.className = "waiting-turn";

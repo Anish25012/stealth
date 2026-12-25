@@ -42,7 +42,7 @@ from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import MayHaveGoneError, StealthError
-from stealth.core.watch import SEND_SECONDS, Watch
+from stealth.core.watch import SEND_SECONDS, Stopped, Watch
 from stealth.db import events
 from stealth.inbox import classifier, parsing, responses
 from stealth.inbox.responses import Reading
@@ -86,23 +86,24 @@ def vague(reading: Reading) -> bool:
 def _already(profile: Profile, case: Case, kind: str) -> bool:
     """Autopilot has followed up once this round: a second time is the person's call.
 
-    Giving the phone number counts on its own: it answers a different question.
+    Giving the phone number counts on its own: it answers a different question. One that may have
+    gone counts too, even if nobody ever said whether it did.
     """
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
-        if (
-            event["type"] != autopilot.EVENT
-            or payload.get("what") not in ("response", "chase")
-            or payload.get("round") != case.round
-        ):
+        if payload.get("round") != case.round:
             continue
-        if (payload.get("asked") != "phone") == (kind != "phone"):
+        if event["type"] == deliveries.UNSETTLED and payload.get("by") == autopilot.ACTOR:
+            asked = payload.get("what")
+            if asked == deliveries.COMPLAINT:
+                continue
+        elif event["type"] == autopilot.EVENT and payload.get("what") in ("response", "chase"):
+            asked = payload.get("asked")
+        else:
+            continue
+        if (asked != "phone") == (kind != "phone"):
             return True
-        if (
-            kind == "phone"
-            and payload.get("asked") == "info"
-            and _details_give_phone(profile, case)
-        ):
+        if kind == "phone" and asked == "info" and _details_give_phone(profile, case):
             return True  # the details already sent this round gave the number
     return False
 
@@ -306,6 +307,11 @@ def send_due(
     room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
     planned = [item for item in sorted(due(profile), key=_last_chance) if not leave(item.case)]
     planned = planned[:room]
+
+    def has_room() -> bool:
+        used = sent_today(profile, jurisdiction_of(profile)) + len(failed)
+        return used < profile.settings().daily_send_limit
+
     for number, listed in enumerate(planned):
         watch.progress(number, len(planned), delay + SEND_SECONDS)
         if not watch.next_email(delay):
@@ -316,8 +322,7 @@ def send_due(
         )
         if item is None:
             continue
-        used = sent_today(profile, jurisdiction_of(profile)) + len(failed)
-        if used >= profile.settings().daily_send_limit:
+        if not has_room():
             break
         watch.sent()
 
@@ -339,12 +344,21 @@ def send_due(
                 transport=transport,
                 actor=autopilot.ACTOR,
                 also=also,
-                may_go=lambda: not watch.autopilot_off() and autopilot.is_on(profile.settings()),
+                may_go=lambda: (
+                    watch.carry_on()
+                    and not watch.autopilot_off()
+                    and autopilot.is_on(profile.settings())
+                ),
+                room=has_room,
             )
+        except Stopped:
+            raise
         except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
             continue  # somebody else got to it first, or Autopilot is off since the last look
-        except MayHaveGoneError:
-            continue  # counted by its note, and the person is asked: not "couldn't be sent"
+        except (MayHaveGoneError, deliveries.DayFullError):
+            # Counted by its note, and the person is asked. Whatever is wrong with the line would
+            # only make the same question of the next company: it goes at the next check.
+            break
         except StealthError:
             failed.append(item.case.broker_name)
             continue
