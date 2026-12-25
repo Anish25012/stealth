@@ -161,7 +161,8 @@ and does more of the work for you.
   it's addressed to, through your email provider.
 - **Some contacts will be out of date.** When a letter bounces, Autopilot looks once for a new
   address on the company's own website and writes again if it's surely theirs. If Stealth can't tell
-  whether an email about a bounce is real, it asks you, and does nothing more until you answer.
+  whether an email about a bounce is real, it asks you, and does nothing more until you answer. If
+  the company answers your letter after all, Stealth carries on from its answer.
 - **The scan is assisted, not automatic.** People-search sites forbid programs from searching
   them, so you do the searching and Stealth keeps the evidence. Only you can say a listing is
   you, because many people share a name.
@@ -289,7 +290,9 @@ confirm your request" link too, but only when Gmail confirms the email is really
 Stealth's letter, it's addressed to you, and the link leads straight to their own website. A
 confirmation email for a web form you filled in yourself is always left for you. So is a robot
 check, anything else Stealth won't do or isn't sure about, and every such link if your mailbox
-isn't Gmail. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits for you,
+isn't Gmail. Stealth shows you the link's address only when it's sure the company wrote the email.
+If more email has arrived than it can read in one go, it reads the rest at the next check, and until
+then sends no complaint, chaser or repeat request. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits for you,
 unless it only says they got your letter: that is filed. Once per request, it
 pushes back politely on an ID request that names no documents, sends your details when a company
 asks for more, and chases a reply that only says you've been unsubscribed. It never sends ID

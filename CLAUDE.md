@@ -106,7 +106,10 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   or reference (`processor.Matcher.match_bounce`). Any other about the company's present address
   is one question under Needs you ("Yes, it bounced" / "No, ignore it"), however many come; until
   it's answered, or a reply answers our letter, there is no chase, complaint or "ready for the
-  ICO" (`cases/waiting.unsure_bounce`). "No" stands until another letter goes. Bounces (`addresses.py`): Autopilot reads the company's own site
+  ICO" (`cases/waiting.unsure_bounce`). "No" stands until another letter goes. An answer to our letter after a bounce means it arrived:
+  the case goes on from there with its old deadline, and a letter lined up for a new address is
+  called off (`processor._arrived_after_all`; not for an out-of-office one, or one that failed its
+  sender checks). Bounces (`addresses.py`): Autopilot reads the company's own site
   once per bounced address and writes again only to an address passing the four checks below;
   a "we're a processor" reply that names exactly one other company's address gets that company
   written to as a company the person added (same checks, name and email only), and the first
@@ -136,7 +139,8 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - Rebuild from Gmail (`stealth/rebuild.py`, `stealth rebuild [--live]`): recreates cases from
   sent letters' `[Ref STL-...]`, replaying letters and replies in date order with the clock set
   to each one's time. The dry run replays into a throwaway profile. A live rebuild pauses
-  Autopilot. Letters to companies not in the broker list are listed, never guessed.
+  Autopilot. Letters to companies not in the broker list are listed, never guessed. Only an email
+  Gmail itself labels SENT is a letter of ours (`IncomingMail.sent`): a "From" line can be forged.
 - In-app updates (`stealth_app/app_update.py`): checked at launch and daily, installed only after
   "Install now", Windows installed copies only. The installer comes from GitHub only, must match
   `SHA256SUMS`, and `SHA256SUMS` must be signed with the update key (`SHA256SUMS.sig`, made by
@@ -187,8 +191,9 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   - The page is confirmed only if a sentence in sight says so, plainly, about the request, with no
     "will", "if" or "once", and nothing on it, hidden parts included, refuses, asks for more
     (ID, a code, another email) or leaves a form or button (a site search and a cookie notice
-    don't count). "Received" or "submitted" counts only if nothing on the page mentions another
-    email, link, call or step. A sentence the page's own `<style>` block hides confirms nothing; external style
+    don't count). A sentence in another language counts against it, since Stealth can't tell what it
+    says. "Received" or "submitted" counts only if nothing on the page mentions another
+    email, link, call or step. A sentence that its own style or the page's `<style>` block hides confirms nothing; external style
     sheets and scripts aren't seen. When in doubt it isn't confirmed.
   - A button is pressed only on a page with one form, nothing in it but tokens, and a sentence that
     says it confirms the removal. Once pressed, every later message says so.
@@ -197,15 +202,28 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
     Links and tokens are never logged. "I've confirmed it myself" is offered only while such an
     email waits, and deals with that email only: the case goes back to what it was waiting for,
     deadline unchanged, or stays with the person if another reply waits (`cases/waiting.replies`).
-- Reading an email never stops or freezes the check (`inbox/parsing.py` has the limits). One that
-  can't be read is remembered by its fingerprint and not read again; if it says it's from a
-  company, the person is shown it.
+- Reading an email never stops or freezes the check (`inbox/parsing.py` has the limits). Every
+  email is remembered once read (`unreadable_mail`: a fingerprint of the whole email, never the
+  Message-ID its sender chose, and the mailbox's own name for it) and not downloaded again. One
+  that can't be read and says it's from a company is shown to the person.
+- A mailbox is listed whole and read oldest first, one email at a time, at most 2,000 emails or ten
+  minutes a check (`processor._to_read`). While any are left, or a mailbox couldn't be read, no
+  company can be said not to have answered: no chase, repeat, complaint, new address or "ready for
+  the ICO" (`cycle._unheard`), and the summary says the rest is for next time.
+- One company's trouble never costs the others (`cases/fence.py`), nor one step's the next
+  (`cycle._step`, and `_run` says what does rest on what). An email's own ID goes in our headers
+  only through `mail.base.thread_under`. A website has 10 seconds a request, 30 a page and a
+  minute in all, and whatever goes wrong with it counts as its one try.
 - Replies from an unconfirmed sender wait for the person (`sender.Origin.counts`): when a check
   failed, or in a Gmail mailbox unless Gmail vouches for the sender, Stealth settles, answers and
   chases nothing by itself, and says so beside the reply. An acknowledgement is still filed,
   unless a check failed.
-- A link in an email about a web form can be clicked on the company page only if that email is
-  vouched for, addressed to the person and answers our letter; otherwise its address is shown as plain text.
+- An address in an email is shown for the person to use, as a link to a web form or as text to copy,
+  only if that email is vouched for, addressed to the person and answers our letter, and the
+  address is on the company's own website (`views.can_show`). Otherwise none is shown, and the page
+  says to go to the company's website themselves. A contact form that emails out what a stranger
+  typed is signed by the company too. An email that may not be theirs is quoted as "The email
+  says", and Needs you says "Someone who says they're ...".
 - Form-only companies: email first (`stealth/reach.py`: an address from the company's own
   privacy or contact page, read in that run, passing the four checks, source link kept; never
   guessed, and never for people-search sites); then the form. Bounced addresses follow the same

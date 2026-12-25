@@ -106,7 +106,9 @@ the clock.
 
 Once a day (9am, unless you change it in **Settings**), Stealth:
 
-- reads new replies in the inbox (it only reads, and never deletes or moves your email);
+- reads new replies in the inbox (it only reads, and never deletes or moves your email). If there
+  is more than it can read in one go, it says so, reads the rest next time, and complains to nobody
+  until it has;
 - records clear answers, like "we've deleted your data", by itself (in a Gmail mailbox, only when
   Gmail confirms who sent them);
 - with **Autopilot** on (the default for new profiles), sends first letters in daily batches
