@@ -1,0 +1,9 @@
+{# Beside an email from a company (`reply`): a warning when nothing vouches for its sender, and
+   the address of the link it asks the person to use, as text. Never as a link. #}
+{% from "_macros.html" import icon %}
+{% if reply.warning %}
+<div class="notice problem">{{ icon("triangle-alert") }}<p><strong>{{ reply.warning }}</strong></p></div>
+{% endif %}
+{% if reply.link_note %}
+<div class="notice">{{ icon("mail-open") }}<p>{{ reply.link_note }}{% if reply.link %} <span class="fingerprint">{{ reply.link }}</span>{% endif %}</p></div>
+{% endif %}

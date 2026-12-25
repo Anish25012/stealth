@@ -107,11 +107,13 @@ the clock.
 Once a day (9am, unless you change it in **Settings**), Stealth:
 
 - reads new replies in the inbox (it only reads, and never deletes or moves your email);
-- records clear answers, like "we've deleted your data", by itself;
+- records clear answers, like "we've deleted your data", by itself (in a Gmail mailbox, only when
+  Gmail confirms who sent them);
 - with **Autopilot** on (the default for new profiles), sends first letters in daily batches
   within your limit, repeat requests, and formal complaints to companies that miss their deadline
-  or refuse, and opens "click to confirm your request" links on the company's own website, if Gmail
-  confirms who sent the email (with another kind of mailbox, those links wait for you), and, once
+  or refuse, and opens "click to confirm your request" links that lead to the company's own website,
+  if Gmail confirms who sent the email and nothing about the link or its page is in doubt (with
+  another kind of mailbox, those links wait for you), and, once
   per request, answers a general ID request with polite pushback, sends your
   details when a company asks for more, and chases a reply that only says you've been
   unsubscribed, all listed under **Sent automatically**. Settings › Autopilot › **Start first
@@ -130,7 +132,9 @@ needs you.
 **Needs you** in the sidebar shows everything waiting for a person:
 
 - **A reply Stealth couldn't be sure about.** It shows its best guess. Read the reply and confirm
-  what it meant.
+  what it meant. If it says the email failed its sender checks, it may not be from the company.
+- **A link to confirm your request.** Stealth shows its address as text when it can. Once you've used
+  it, choose **I've confirmed it myself with the link they sent**.
 - **A company asking for ID.** Stealth drafts a polite reply explaining that ID isn't normally
   needed to stop marketing. You don't have to send a passport or driving licence.
 - **Ready for the ICO.** A company had its deadline and a formal complaint and still didn't put it

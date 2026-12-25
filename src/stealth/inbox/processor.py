@@ -24,9 +24,11 @@ import json
 import logging
 import re
 from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
+from html import escape
 
 from stealth import autopilot, followups
 from stealth.cases.engine import (
@@ -113,6 +115,9 @@ class InboxReport:
 def _body_text(message: EmailMessage) -> str:
     """All readable text, including the machine-readable part of a bounce."""
     chunks: list[str] = []
+    # Read together with an HTML part, the plain one would be taken for HTML too: "&copy=1" in
+    # an address would turn into a symbol, and an address in <angle brackets> into a tag.
+    with_html = any(part.get_content_type() == "text/html" for part in message.walk())
     for part in message.walk():
         kind = part.get_content_type()
         if kind == "message/delivery-status":
@@ -121,7 +126,8 @@ def _body_text(message: EmailMessage) -> str:
         elif kind.startswith("text/"):
             payload = part.get_payload(decode=True)
             if isinstance(payload, bytes):
-                chunks.append(payload.decode(errors="replace"))
+                text = payload.decode(errors="replace")
+                chunks.append(escape(text) if with_html and kind != "text/html" else text)
     return "\n".join(chunks)
 
 
@@ -257,6 +263,7 @@ class Found:
     known: str = ""  # who sent it: `sender.check`
     addressed: bool = True  # to the person
     words: str = ""  # the company's own, subject included, for a reply with a link to confirm
+    below: str = ""  # and what it quotes, or seems to
     anchors: tuple[tuple[str, str], ...] = ()
     bounced: bool = False
 
@@ -360,8 +367,12 @@ def _read(
     case, proven = matcher.match(message, found.sender, text)
     if case is None:
         return found
-    reading = classifier.classify(senders.subject(message), text, message)
-    words, anchors = _own_parts(message) if reading.kind == classifier.VERIFY_LINK else ("", [])
+    links = _html_links(message)
+    reading = classifier.classify(senders.subject(message), text, message, links)
+    words, below = "", ""
+    anchors: list[tuple[str, str]] = []
+    if reading.kind == classifier.VERIFY_LINK:
+        words, below, anchors = _own_parts(message)
     return replace(
         found,
         case=case,
@@ -370,6 +381,7 @@ def _read(
         known=senders.check(message, matcher.domains[case.id], authserv),
         addressed=senders.sent_to(message, addresses),
         words=words,
+        below=below,
         anchors=tuple(anchors),
     )
 
@@ -429,18 +441,53 @@ def _form_sent_lately(profile: Profile, case: Case) -> bool:
     return False
 
 
-def _own_parts(message: EmailMessage) -> tuple[str, list[tuple[str, str]]]:
-    """The company's own words, subject included, from every readable part of the email; and the
-    links in it, each with the text it shows."""
-    words, anchors = [senders.subject(message)], []
+def _html_links(message: EmailMessage) -> list[str]:
+    """The links behind the words of an HTML email that comes with no plain text, or with plain
+    text that has no address in it. Where there is one, that is the one to go by."""
+    links: list[str] = []
+    for part in message.walk():
+        payload = part.get_payload(decode=True)
+        if part.get_content_maintype() != "text" or not isinstance(payload, bytes):
+            continue
+        text = payload.decode(errors="replace")[: classifier.MAX_HTML]
+        if part.get_content_subtype() == "html":
+            shown = classifier.links_in(classifier.own_words(text))
+            links += [*shown, *(url for url, _words in verify.anchors(text, quoted=False))]
+        elif classifier.links_in(classifier.own_words(text)):
+            return []
+    return [url for url in dict.fromkeys(links) if url.lower().startswith(("http://", "https://"))]
+
+
+def _letters(profile: Profile, case: Case) -> str:
+    """The words of every letter sent to a company, to know them when they're quoted back."""
+    texts = []
+    for row in profile.conn.execute(
+        "SELECT path FROM message WHERE case_id = ? AND direction = 'out'", (case.id,)
+    ):
+        with suppress(OSError):
+            letter = email.message_from_bytes((profile.folder / row["path"]).read_bytes())
+            texts.append(letter.get("Subject", ""))
+            for part in letter.walk():
+                payload = part.get_payload(decode=True)
+                if part.get_content_type() == "text/plain" and isinstance(payload, bytes):
+                    texts.append(payload.decode(errors="replace"))
+    return "\n".join(map(str, texts))
+
+
+def _own_parts(message: EmailMessage) -> tuple[str, str, list[tuple[str, str]]]:
+    """The company's own words, subject included, from every readable part of the email; what it
+    quotes, or seems to; and the links in it, each with the text it shows."""
+    words, below, anchors = [senders.subject(message)], [], []
     for part in message.walk():
         payload = part.get_payload(decode=True)
         if part.get_content_maintype() == "text" and isinstance(payload, bytes):
             text = payload.decode(errors="replace")[: classifier.MAX_HTML]
-            words.append(classifier.own_words(text))
+            own, quoted = classifier.split_quote(text)
+            words.append(own)
+            below.append(quoted)
             if part.get_content_subtype() == "html":
                 anchors += verify.anchors(text)
-    return "\n\n".join(words), anchors
+    return "\n\n".join(words), "\n\n".join(below), anchors
 
 
 def _request_began(profile: Profile, case: Case) -> tuple[int, str]:
@@ -514,6 +561,8 @@ def _follow(
         confident=True,
         authserv=authserv,
         words=found.words,
+        below=found.below,
+        letters=_letters(profile, case) if found.below else "",
         anchors=found.anchors,
         opened=links.opened | links.replayed,
         opening=opening,

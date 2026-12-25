@@ -409,6 +409,7 @@ def test_only_a_link_email_keeps_a_form_company_in_needs_you(world):  # noqa: F8
 def test_an_email_nobody_can_read_can_still_be_shown(world, body):  # noqa: F811
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = "privacy@acme.example", ME, "Hi"
+    message["Date"] = at(START)
     message.set_content(body, subtype="html")
     world.imap.add(checked_by_gmail(message.as_bytes(), "acme.example"))
     read(world)

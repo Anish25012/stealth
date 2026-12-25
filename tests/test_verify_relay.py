@@ -461,7 +461,7 @@ def test_a_vouched_sender_alone_opens_nothing(visit):
 def test_a_tracking_link_from_an_unknown_sender_is_not_looked_up(visit):
     headers = EmailMessage()  # it answers our letter, and nobody vouches for who wrote it
     result, calls = visit(urls=[TRACK], headers=headers, resolve=pytest.fail)
-    assert not calls and "couldn't confirm the email really came from them" in result.why
+    assert not calls and "Stealth can only check who sent an email" in result.why
 
 
 @pytest.mark.parametrize(

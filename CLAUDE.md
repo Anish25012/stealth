@@ -159,25 +159,37 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   other address whose mailbox the person connected for that (`stealth/senders.py`).
 - Confirmation links (`inbox/verify.py`): any link, direct or through an email service, is opened
   only if all of this holds; anything else goes to Needs you, without a clickable link.
-  - The sender is vouched for: the mailbox's own provider says DKIM or DMARC passed for the
-    company's own domain, and no check failed. Only the top Authentication-Results header counts,
-    and only under that provider's name (`providers.authserv_ids`). Only Gmail's is known for
+  - The sender is vouched for (`inbox/sender.py`): the mailbox's own provider says DKIM or DMARC
+    passed for the company's own domain, no check failed, and there is one From header, with one
+    address, on that domain. Headers are read raw: encoded words, quotes or backslashes in what is
+    checked mean "not confirmed". It's addressed (To or Cc) to one of the person's own addresses.
+    Only the top Authentication-Results header counts, and only under that provider's name (`providers.authserv_ids`). Only Gmail's is known for
     certain, so with an iCloud, Yahoo or other mailbox no link is opened.
   - The email is tied to the request: it answers our letter (thread or reference), or the
     company's web form was sent, or may have been, in the last 14 days
     (`processor._form_sent_lately`). An answer to our letter alone proves nothing about who sent it.
   - Its own words are about a removal or data request, with nothing about an account, a
-    newsletter, a payment, or cancelling.
+    newsletter, a payment, sharing, or cancelling, not even below a drawn quote line. No page
+    on the company's site is opened whose host, path or query says it does something else, at
+    any redirect.
   - One candidate link, every hop HTTPS and public with the checked address pinned, at most five
     redirects (an email service may pass it along inside itself, never to another service), the
     final page on the company's own domain, one visit. On shared hosts and mail providers
     (`_SHARED`, `PUBLIC_MAIL`) only the exact name listed is the company's own.
   - The page is confirmed only if a sentence in sight says so, plainly, about the request, with no
-    "will", "if" or "once", and no form or confirm button is left on it.
+    "will", "if" or "once", and nothing on it, hidden parts included, refuses, asks for more
+    (ID, a code, another email) or leaves a form or button (a site search and a cookie notice
+    don't count). When in doubt it isn't confirmed.
   - A button is pressed only on a page with one form, nothing in it but tokens, and a sentence that
     says it confirms the removal. Once pressed, every later message says so.
-  - Each link is opened once per case: its SHA-256 is recorded first (`link_opening`), and the case
-    waits under Needs you until the visit works. Links and tokens are never logged or stored.
+  - Each page of theirs is opened once for the whole profile: its address's SHA-256 is recorded
+    just before the visit (`link_opening`), and the case waits under Needs you until it works.
+    Links and tokens are never logged. "I've confirmed it myself" puts the case back to waiting,
+    deadline unchanged.
+- Replies from an unconfirmed sender wait for the person (`sender.Origin.counts`): when a check
+  failed, or in a Gmail mailbox unless Gmail vouches for the sender, Stealth settles, answers and
+  chases nothing by itself, and says so beside the reply. An acknowledgement is still filed,
+  unless a check failed.
 - A link in an email about a web form can be clicked on the company page only if that email is
   vouched for and tied to the request; otherwise its address is shown as plain text.
 - Form-only companies: email first (`stealth/reach.py`: an address from the company's own

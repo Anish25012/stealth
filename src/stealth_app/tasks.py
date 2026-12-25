@@ -17,7 +17,7 @@ behind "Why am I seeing this?".
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
 
 from stealth import autopilot, relevance, senders
@@ -25,7 +25,7 @@ from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
 from stealth.forms import flow
-from stealth.inbox import classifier, responses, verify
+from stealth.inbox import classifier, responses, sender, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker, load_registry
 from stealth_app import views
@@ -122,12 +122,17 @@ def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
     latest = reading if reading and reading.kind == classifier.VERIFY_LINK else None
     if latest and latest.origin.trusted:
         text = f"{name} emailed you a link to confirm its web form. Read the email and decide."
+    elif latest and latest.origin.sender == sender.CONFIRMED:
+        text = f"{name} emailed you a link to confirm its web form. Read it before you use it."
     else:
         text = (
             f"An email that says it's from {name} asks you to confirm its web form with a link. "
             "Read it before you do anything."
         )
         why = [*why, "Stealth couldn't confirm who sent the email."]
+    if latest:
+        text = _warned(text, latest)
+        why = [*why, *_link_notes(profile, case, latest)]
     return Task(
         f"form-{case.id}",
         name,
@@ -141,13 +146,31 @@ def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
     )
 
 
+def _warned(text: str, reading: responses.Reading | None) -> str:
+    """What to do, with a warning when nothing vouches for the email it's about."""
+    warning = reading.origin.warning if reading else ""
+    return f"{text} {warning}" if warning else text
+
+
+def _link_notes(profile: Profile, case: Case, reading: responses.Reading) -> list[str]:
+    """Why Stealth left the email's link, and how to use it."""
+    note, link = views.link_to_use(case, reading)
+    lines = [f"{note} {link}".strip()] if note else []
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        if event["type"] == "verify_skipped":
+            return [f"Why Stealth left the link for you: {event['payload'].get('reason')}.", *lines]
+        if event["type"] == "reply_received":
+            break
+    return lines
+
+
 def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
     lines = [f"Status: {row.info.label}.", row.explanation]
     if reading is not None:
         lines.append(f"Stealth's reading of their last reply: {reading.label.lower()}.")
         if reading.quote:
             lines.append(f"The sentence that decided it: \u201c{reading.quote}\u201d")
-        if not reading.origin.proven:
+        if not reading.origin.proven and reading.origin.sender in ("", sender.UNCHECKED):
             lines.append(
                 "The email wasn't in the same conversation as your letter, so Stealth can't be "
                 "sure who sent it."
@@ -156,8 +179,18 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
 
 
 def _reply(profile: Profile, row: views.Row) -> Task:
+    reading = responses.latest_reading(profile, row.case)
+    task = _about(profile, row, reading)
+    if reading is None:
+        return task
+    notes = (
+        _link_notes(profile, row.case, reading) if reading.kind == classifier.VERIFY_LINK else []
+    )
+    return replace(task, text=_warned(task.text, reading), why=[*task.why, *notes])
+
+
+def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) -> Task:
     case, name = row.case, row.case.broker_name
-    reading = responses.latest_reading(profile, case)
     why = _why(row, reading)
     link = _link_left(profile, case, reading)
     if link:
@@ -192,7 +225,9 @@ def _reply(profile: Profile, row: views.Row) -> Task:
     if reading and reading.kind in READINGS and reading.kind != classifier.REFUSED:
         says, outcome = READINGS[reading.kind]
         allowed = {value for value, _label in views.outcomes_for(case)}
-        if outcome in allowed and (reading.confident or reading.kind == classifier.REMOVED):
+        sure = reading.confident or reading.kind == classifier.REMOVED
+        # One click is too easy an answer to an email that may not be from them.
+        if outcome in allowed and sure and reading.origin.sender != sender.FAILED:
             return Task(
                 f"confirm-{case.id}",
                 name,
@@ -242,15 +277,20 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             _case_url(case),
             why=why,
         )
+    if reading and reading.unreadable:
+        text = f"{name} replied, but Stealth couldn't read the email."
+    elif reading and reading.kind != classifier.UNKNOWN:
+        # Sure of the words, and of who wrote them.
+        sure = reading.confident and reading.origin.sender == sender.CONFIRMED
+        text = f"{name} replied. Stealth's reading: {reading.label.lower()}"
+        text += "." if sure else ", but it isn't sure."
+    else:
+        text = f"{name} replied and Stealth couldn't tell what it means."
     return Task(
         f"read-{case.id}",
         name,
         DECISION,
-        f"{name} replied. Stealth's reading: {reading.label.lower()}, but it isn't sure. "
-        "Read it and say what happened."
-        if reading and reading.kind != classifier.UNKNOWN
-        else f"{name} replied and Stealth couldn't tell what it means. "
-        "Read it and say what happened.",
+        f"{text} Read it and say what happened.",
         2,
         "Read the reply",
         _case_url(case),
@@ -352,7 +392,9 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
     if status in views.READS_REPLIES:
         return _reply(profile, row)
     if status is Status.ID_REQUESTED:
-        return _identity(row, responses.latest_reading(profile, case))
+        reading = responses.latest_reading(profile, case)
+        task = _identity(row, reading)
+        return replace(task, text=_warned(task.text, reading))
     if status is Status.BOUNCED:
         return Task(
             f"bounced-{case.id}",

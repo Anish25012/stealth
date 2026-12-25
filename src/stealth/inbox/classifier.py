@@ -13,6 +13,7 @@ can't make it look as if they agreed to it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from email.message import Message
 from html.parser import HTMLParser
@@ -1089,7 +1090,7 @@ def without_tags(html: str) -> str:
 
 def plain_text(body: str, *, strict: bool = False) -> str:
     """The words of an email. `strict`: raise if they can't be read properly."""
-    if re.search(r"<(html|body|p|div|br|table)\b", body, re.IGNORECASE):
+    if re.search(r"<((html|body|p|div|br|table)\b|a\s+href)", body, re.IGNORECASE):
         parser = _Text()
         try:
             parser.feed(body)
@@ -1103,19 +1104,27 @@ def plain_text(body: str, *, strict: bool = False) -> str:
 
 def own_words(body: str, *, strict: bool = False) -> str:
     """The reply without the quoted letter underneath it."""
+    return split_quote(body, strict=strict)[0]
+
+
+def split_quote(body: str, *, strict: bool = False) -> tuple[str, str]:
+    """The reply's own words, and everything from the line where quoted text starts."""
     kept = []
     lines = plain_text(body, strict=strict).splitlines()
+    below = len(lines)
     for i, line in enumerate(lines):
         if line.lstrip().lower().startswith("from:"):
             fields = {s.partition(":")[0].strip().lower() for s in lines[i + 1 : i + 4] if ":" in s}
             if fields & {"sent", "date"} and fields & {"to", "subject"}:
+                below = i
                 break
         if any(start.search(line) for start in QUOTE_STARTS):
+            below = i
             break
         if line.lstrip().startswith(">"):
             continue
         kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(kept), "\n".join(lines[below:])
 
 
 def _normalise(text: str) -> str:
@@ -1242,13 +1251,21 @@ def _matches(rule: Rule, sentence: str) -> bool:
     )
 
 
-def classify(subject: str, body: str, headers: Message | None = None) -> Classification:
-    """Raises `UnreadableError` for an email whose words can't be made out."""
+def links_in(words: str) -> list[str]:
+    """The web addresses written out in a text, without the full stop of a sentence they end."""
+    return [url.rstrip(".,;:!?*'") for url in URL_RE.findall(words)]
+
+
+def classify(
+    subject: str, body: str, headers: Message | None = None, links: Iterable[str] = ()
+) -> Classification:
+    """Raises `UnreadableError` for an email whose words can't be made out. `links`: those of an
+    email with no address written out in its text, for when it asks for a click on one."""
     words = _close_gaps(own_words(body[:MAX_HTML], strict=True))
     cut = len(body) > MAX_HTML or len(words) > MAX_WORDS
     words = words[:MAX_WORDS]
     text = _normalise(words)
-    urls = tuple(dict.fromkeys(URL_RE.findall(words)))
+    urls = tuple(dict.fromkeys(links_in(words)))
     auto = AUTO_SUBJECT.search(subject or "") is not None
     if headers is not None:
         submitted = str(headers.get("Auto-Submitted", "")).lower()
@@ -1329,6 +1346,8 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         confident = False
     if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
         confident = False  # off a mailing list, and nothing else: that isn't erasure
+    if kind == VERIFY_LINK:
+        urls = tuple(dict.fromkeys(links)) or urls
     if kind == VERIFY_LINK and not urls:
         confident = False  # "click the link below", and no link: a person looks
     if kind in (ACKNOWLEDGED, AUTO_REPLY) and not cut and _more_than_received(words):

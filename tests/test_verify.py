@@ -88,9 +88,11 @@ def test_every_email_needs_the_provider_to_vouch_for_the_sender():
         follow(sent_by("privacy@acme.example")),
         follow(gmail_says("pass", "evil.example")),
         follow(gmail_says("none")),
-        follow(gmail_says("pass"), authserv=()),  # a mailbox whose provider's name isn't known
     ]
     assert {r.why for r in refused} == {"Stealth couldn't confirm the email really came from them"}
+    # Nobody can check that mailbox's senders, which isn't the email's fault.
+    elsewhere = follow(gmail_says("pass"), authserv=())
+    assert not elsewhere.done and "only check who sent an email in a Gmail mailbox" in elsewhere.why
 
 
 def test_the_sender_alone_is_not_enough():
