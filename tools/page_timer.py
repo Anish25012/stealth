@@ -262,15 +262,15 @@ class Counting:
         read_key, open_profile = store.secrets.get, store.open
 
         @contextmanager
-        def opened(profile_id: str | None = None) -> Iterator[Any]:
+        def opened(*args: Any, **kwargs: Any) -> Iterator[Any]:
             if not self._counts():
-                with open_profile(profile_id) as profile:
+                with open_profile(*args, **kwargs) as profile:
                     yield profile
                 return
             self.opening += 1
             self.tally.openings += 1
             began = time.perf_counter()
-            opening = open_profile(profile_id)
+            opening = open_profile(*args, **kwargs)
             try:
                 profile = opening.__enter__()
             finally:

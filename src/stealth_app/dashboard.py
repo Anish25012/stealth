@@ -29,14 +29,23 @@ from stealth import __version__, addresses, alerts, autopilot, backup, cycle
 from stealth.cases import engine
 from stealth.cases.state import Case, Status, find_case
 from stealth.core.errors import ProfileError, StealthError
-from stealth.core.logging_scrub import add_known_values
 from stealth.forms import flow
 from stealth.inbox import responses
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, appearance, autostart, insights, monthly, tasks, updates, views
+from stealth_app import (
+    app_update,
+    appearance,
+    autostart,
+    insights,
+    monthly,
+    snapshot,
+    tasks,
+    updates,
+    views,
+)
 from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
 
 CSRF_FIELD = "csrf"
@@ -128,6 +137,7 @@ def render(
     """Render a page. Given the open profile, the sidebar shows how many things need the person."""
     state: State = request.app.state.dashboard
     if profile is not None:
+        profile = snapshot.of(profile)  # the page's own, so nothing it read is read again
         context["nav_counts"] = {
             "/needs": tasks.count(tasks.for_profile(profile, brokers=state.workspace.brokers())),
             "/protect": len(alerts.open_alerts(profile)),
@@ -239,15 +249,26 @@ def first(form: dict[str, list[str]], name: str, default: str = "") -> str:
 
 @contextmanager
 def opened(state: State) -> Iterator[Profile | None]:
-    """The active profile of the current workspace, or None if there isn't one yet."""
+    """The active profile of the current workspace, or None if there isn't one yet. For looking
+    at: what it reads is read once and shared by the whole page (see `snapshot`)."""
+    with opened_afresh(state) as profile:
+        yield snapshot.Snapshot(profile, profile.person_at_opening) if profile else None
+
+
+@contextmanager
+def opened_afresh(state: State) -> Iterator[Profile | None]:
+    """The same, reading from the database every time: for work that takes a while or changes
+    things, and must see what another program has changed meanwhile."""
     store = state.workspace.store
-    if not store.list_ids():
+    index = store.read_index()
+    if not index["profiles"]:
         yield None
         return
-    with store.open() as profile:
-        person = profile.person()
-        # Anything about this person that reaches a log or a copied error report gets redacted.
-        add_known_values([*person.names, *person.addresses, person.display_name])
+    # Opening it tells the log scrubber about the person: anything about them that reaches a
+    # log or a copied error report gets redacted.
+    with store.open(index=index) as profile:
+        if profile.person_at_opening is None:
+            profile.person()  # says that there are no details yet
         yield profile
 
 
@@ -260,7 +281,7 @@ def changing(state: State) -> Iterator[Profile]:
             hint="Wait for it to finish, then try again.",
         )
     try:
-        with opened(state) as profile:
+        with opened_afresh(state) as profile:
             if profile is None:
                 raise ProfileError("There's no profile yet.")
             yield profile
@@ -280,7 +301,7 @@ def raise_due_alerts(state: State, profile: Profile) -> None:
 
 def start_job(state: State, title: str, work: Callable[[Profile, Job], None], next_url: str) -> Job:
     def run(job: Job) -> None:
-        with opened(state) as profile:
+        with opened_afresh(state) as profile:
             if profile is None:
                 raise ProfileError("There's no profile yet.")
             work(profile, job)
@@ -517,7 +538,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 for c in engine.drafts_waiting(profile)
                 if not autopilot.handles_draft(settings, c)
             ]
-            letters = [(case, engine.draft_letter(profile, case)) for case in drafts]
+            letters = list(zip(drafts, engine.draft_letters(profile, drafts), strict=True))
             return render(
                 request,
                 "approve.html",

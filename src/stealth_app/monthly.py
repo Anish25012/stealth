@@ -16,11 +16,11 @@ from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 from stealth import score
-from stealth.cases.engine import jurisdiction_of
-from stealth.cases.state import Status, all_cases
+from stealth.cases.state import Status
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.profiles.store import Profile
+from stealth_app import snapshot
 from stealth_app.views import STATUS, StatusInfo, status_info
 
 MONTH_NAMES = [
@@ -173,7 +173,11 @@ def _when(text: str) -> datetime:
 
 
 def _histories(profile: Profile) -> dict[int, _History]:
-    current = {c.id: c.status for c in all_cases(profile.conn)}
+    return snapshot.of(profile).once(_read_histories)
+
+
+def _read_histories(profile: snapshot.Snapshot) -> dict[int, _History]:
+    current = {c.id: c.status for c in profile.cases}
     found: dict[int, _History] = {}
     rows = profile.conn.execute(
         "SELECT case_id, type, at, payload FROM event "
@@ -205,16 +209,37 @@ def _status_at(history: _History, moment: datetime) -> Status | None:
     return status
 
 
-def _listings(profile: Profile, moment: datetime) -> tuple[int, bool]:
-    """Listings still up at `moment`, and whether any site had been checked by then."""
-    latest: dict[str, str] = {}
+def _checks(profile: snapshot.Snapshot) -> list[tuple[str, str, datetime]]:
+    """(company or site, what the page showed, when) for each capture the person judged."""
     rows = profile.conn.execute(
         "SELECT site, broker_id, outcome, decided_at FROM scan_result "
         "WHERE outcome != 'pending' AND decided_at IS NOT NULL ORDER BY decided_at, id"
     )
-    for row in rows:
-        if _when(row["decided_at"]) < moment:
-            latest[row["broker_id"] or row["site"]] = row["outcome"]
+    return [(r["broker_id"] or r["site"], r["outcome"], _when(r["decided_at"])) for r in rows]
+
+
+def _letters_and_replies(
+    profile: snapshot.Snapshot,
+) -> list[tuple[int | None, str, str, datetime]]:
+    rows = profile.conn.execute(
+        "SELECT case_id, direction, kind, occurred_at FROM message ORDER BY id"
+    )
+    return [(r["case_id"], r["direction"], r["kind"], _when(r["occurred_at"])) for r in rows]
+
+
+def _relistings(profile: snapshot.Snapshot) -> list[tuple[int, datetime]]:
+    rows = profile.conn.execute(
+        "SELECT case_id, at FROM event WHERE type = 'listing_found' ORDER BY id"
+    )
+    return [(row["case_id"], _when(row["at"])) for row in rows]
+
+
+def _listings(profile: Profile, moment: datetime) -> tuple[int, bool]:
+    """Listings still up at `moment`, and whether any site had been checked by then."""
+    latest: dict[str, str] = {}
+    for key, outcome, at in snapshot.of(profile).once(_checks):
+        if at < moment:
+            latest[key] = outcome
     return sum(1 for o in latest.values() if o == "listed"), bool(latest)
 
 
@@ -232,11 +257,15 @@ def _score_at(
 
 
 def _tz(profile: Profile) -> str:
-    return jurisdiction_of(profile).tz
+    return snapshot.of(profile).jurisdiction.tz
 
 
 def available(profile: Profile) -> list[Month]:
     """Every month from Stealth's first record to this one, newest first."""
+    return snapshot.of(profile).once(_available)
+
+
+def _available(profile: snapshot.Snapshot) -> list[Month]:
     row = profile.conn.execute("SELECT MIN(at) AS first FROM event").fetchone()
     tz = _tz(profile)
     this = Month.containing(clock.local_date(tz))
@@ -257,8 +286,9 @@ def last_finished(profile: Profile) -> Month | None:
 
 
 def build(profile: Profile, month: Month) -> Monthly:
+    profile = snapshot.of(profile)
     tz = _tz(profile)
-    today = clock.local_date(tz)
+    today = profile.today
     this = Month.containing(today)
     if month > this or month not in available(profile):
         raise ProfileError(
@@ -269,7 +299,7 @@ def build(profile: Profile, month: Month) -> Monthly:
     so_far = month == this
     until = clock.now() if so_far else end
     histories = _histories(profile)
-    cases = {c.id: c for c in all_cases(profile.conn)}
+    cases = {c.id: c for c in profile.cases}
     settings = profile.settings()
 
     def during(moment: datetime) -> bool:
@@ -291,43 +321,34 @@ def build(profile: Profile, month: Month) -> Monthly:
                 confirmed += after in CONFIRMED
 
     letters = complaints = replies = 0
-    for row in profile.conn.execute(
-        "SELECT case_id, direction, kind, occurred_at FROM message ORDER BY id"
-    ):
-        at = _when(row["occurred_at"])
-        if row["case_id"] not in news or not during(at):
+    for about, direction, kind, at in profile.once(_letters_and_replies):
+        if about is None or about not in news or not during(at):
             continue
-        if row["direction"] == "in":
-            if row["kind"] == "bounce":
+        if direction == "in":
+            if kind == "bounce":
                 continue  # the status change already says the letter didn't arrive
             replies += 1
-            news[row["case_id"]].append((at, 1, "They replied"))
-        elif row["kind"] in LETTERS:
-            letters += row["kind"] == "request"
-            complaints += row["kind"] == "complaint"
-            news[row["case_id"]].append((at, 0, LETTERS[row["kind"]]))
+            news[about].append((at, 1, "They replied"))
+        elif kind in LETTERS:
+            letters += kind == "request"
+            complaints += kind == "complaint"
+            news[about].append((at, 0, LETTERS[kind]))
 
-    for row in profile.conn.execute(
-        "SELECT case_id, at FROM event WHERE type = 'listing_found' ORDER BY id"
-    ):
-        if row["case_id"] in news and during(_when(row["at"])):
-            news[row["case_id"]].append((_when(row["at"]), 1, "You found them listing you"))
+    for case_id, at in profile.once(_relistings):
+        if case_id in news and during(at):
+            news[case_id].append((at, 1, "You found them listing you"))
 
     listings_found = listings_gone = 0
     seen: dict[str, str] = {}
-    for row in profile.conn.execute(
-        "SELECT site, broker_id, outcome, decided_at FROM scan_result "
-        "WHERE outcome != 'pending' AND decided_at IS NOT NULL ORDER BY decided_at, id"
-    ):
-        key, at = row["broker_id"] or row["site"], _when(row["decided_at"])
+    for key, outcome, at in profile.once(_checks):
         if at >= until:
             break
         if at >= start:
-            if row["outcome"] == "listed":
+            if outcome == "listed":
                 listings_found += 1
             elif seen.get(key) == "listed":
                 listings_gone += 1
-        seen[key] = row["outcome"]
+        seen[key] = outcome
 
     lines, needs = [], []
     done = active = 0

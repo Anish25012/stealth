@@ -221,7 +221,9 @@ def install(app: FastAPI, state: State) -> None:
                 "scan.html",
                 profile=profile,
                 title="Exposure",
-                sites=[(site, scans.status_of(profile, site.broker_id)) for site in sites],
+                sites=list(
+                    zip(sites, scans.statuses(profile, [s.broker_id for s in sites]), strict=True)
+                ),
                 pending=[r for r in all_results if r.outcome == scans.PENDING],
                 decided=[r for r in all_results if r.outcome != scans.PENDING][:20],
                 score=views.exposure(profile),

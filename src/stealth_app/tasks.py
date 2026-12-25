@@ -28,7 +28,8 @@ from stealth.forms import flow
 from stealth.inbox import classifier, responses, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker, load_registry
-from stealth_app import views
+from stealth.scan import results
+from stealth_app import snapshot, views
 
 QUICK, DECISION, OPTIONAL = "quick", "decision", "optional"
 GROUPS: dict[str, tuple[str, str]] = {
@@ -121,7 +122,8 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
 
 def _reply(profile: Profile, row: views.Row) -> Task:
     case, name = row.case, row.case.broker_name
-    reading = responses.latest_reading(profile, case)
+    replies = snapshot.of(profile).replies
+    reading = replies.reading(case)
     why = _why(row, reading)
     link = _link_left(profile, case, reading)
     if link:
@@ -193,7 +195,7 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             _case_url(case),
             why=why,
         )
-    if reading is None and views.latest_reply(profile, case) is None:
+    if not replies.any_from(case):
         # Nothing arrived: it is here for another reason (a missed deadline with no address
         # to chase, say), so don't send the person looking for a reply.
         return Task(
@@ -314,7 +316,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
     if status in views.READS_REPLIES:
         return _reply(profile, row)
     if status is Status.ID_REQUESTED:
-        return _identity(row, responses.latest_reading(profile, case))
+        return _identity(row, snapshot.of(profile).replies.reading(case))
     if status is Status.BOUNCED:
         return Task(
             f"bounced-{case.id}",
@@ -369,6 +371,7 @@ def build(
     brokers: flow.Brokers | None = None,
 ) -> list[Task]:
     """Everything waiting on the person, quickest first."""
+    profile = snapshot.of(profile)
     groups = views.grouped(views.rows(profile)) if groups is None else groups
     found: list[Task] = []
     drafts = len(groups["approve"])
@@ -405,7 +408,7 @@ def build(
         else set()
     )
     handled = set()
-    for item in senders.wanted(profile):
+    for item in senders.wanted(profile, profile.cases, profile.replies):
         case = item.case
         if item.missing:
             action = (
@@ -448,11 +451,20 @@ def for_profile(
 
     Pass the workspace's broker list: reading and checking it afresh takes about a second.
     """
+    return snapshot.of(profile).once(_for_profile, groups, brokers)
+
+
+def _for_profile(
+    profile: snapshot.Snapshot,
+    groups: dict[str, list[views.Row]] | None,
+    brokers: dict[str, Broker] | None,
+) -> list[Task]:
     brokers = custom.with_custom(profile, brokers if brokers is not None else load_registry())
+    decided = results.decided_by_company(profile)
 
     def unlikely(case: Case) -> str | None:
         broker = brokers.get(case.broker_id)
-        return (relevance.reason(profile, case, broker) or None) if broker else None
+        return (relevance.reason(profile, case, broker, decided) or None) if broker else None
 
     return build(profile, groups, unlikely=unlikely, brokers=brokers)
 
