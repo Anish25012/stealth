@@ -264,10 +264,11 @@ def vouched_for(
 
 
 def sent_to(message: Message, own: Iterable[str]) -> bool:
-    """Whether To or Cc names one of the person's `own` addresses. A company's genuine, signed
-    email to somebody else can be sent on to them: its signature still holds."""
-    values = [*raw_headers(message, "To"), *raw_headers(message, "Cc")]
-    if sum(map(len, values)) > MAX_HEADER:
+    """Whether the one To header names one of the person's `own` addresses. A company's genuine,
+    signed email to somebody else can be sent on to them: its signature still holds, even with a
+    Cc or a second To added on the way, as a signature seldom covers a header that wasn't there."""
+    values = raw_headers(message, "To")
+    if len(values) != 1 or len(values[0]) > MAX_HEADER:
         return False
     named = {address.lower() for _name, address in getaddresses(values) if address}
     return not named.isdisjoint(a.strip().lower() for a in own if a.strip())

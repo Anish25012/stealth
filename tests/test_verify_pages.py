@@ -518,3 +518,68 @@ def test_judging_the_longest_page_and_address_is_quick(visit):  # noqa: F811
     v._wrong_address("https://a.test/?" + "aB3" * 30_000, {"a.test"})
     v._wrong_address("https://a.test/" + "%25" * 30_000, {"a.test"})
     assert time.process_time() - began < 2
+
+
+# What the email must be about ---------------------------------------------------------------------
+
+ABOUT_SOMETHING_ELSE = {
+    "a newsletter": "Please click the link to confirm your email address so we can send you our "
+    "weekly updates.\n\nYou can opt out at any time.",
+    "preferences": "Click the link below to confirm your email preferences.\n\nYou can opt out at "
+    "any time.",
+    "a profile": "Click the link below to verify your email and claim your profile. Deleted "
+    "records are not shown.",
+    "access": "You wrote about deletion. Please click the link below to verify your subject "
+    "access request.",
+    "a copy": "Please click the link below to verify your request about deletion. Once verified "
+    "we will send a copy of your personal data.",
+    "moving it": "Click below to confirm your data portability request, or your deletion request.",
+    "a new address": "You asked us to correct the email address on your record. Please click the "
+    "link to confirm your removal request.",
+    "new details": "Click the link to confirm your request. We will then update your contact "
+    "details and stop the deletion.",
+    "alerts": "Click the link below to confirm your request for deletion alerts.",
+    "the click is for something else": "We have your removal request. Please click the link below "
+    "to verify your email address.",
+}
+
+
+@pytest.mark.parametrize("name", ABOUT_SOMETHING_ELSE)
+def test_an_email_asking_for_something_else_is_left(name):
+    assert v.wrong_email(ABOUT_SOMETHING_ELSE[name])
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "To confirm your removal request, please click the link below.",
+        "We received a request to delete your data.\n\nPlease click the button to confirm your "
+        "request.",
+        "Click here to verify your opt-out.\n\nUnsubscribe | Manage preferences",
+        "Please confirm that you want us to erase your data.",
+        "Please follow this link to complete the deletion of your data.\n\nIf the button doesn't "
+        "work, paste the address into your browser.",
+    ],
+)
+def test_an_email_about_the_request_is_followed(words):
+    assert v.wrong_email(words, own=[ME], domains={"acme.example"}) is None
+
+
+@pytest.mark.parametrize(
+    ("address", "fine"),
+    [
+        (ME, True),
+        (ME.upper(), True),
+        ("privacy@acme.example", True),
+        ("dpo@mail.acme.example", True),
+        ("john@evil.example", False),
+        ("privacy@acme.example.evil.example", False),
+        ("john%40evil.example", False),
+    ],
+)
+def test_an_email_naming_somebody_elses_address_is_left(address, fine):
+    words = f"Please click the link below to confirm the removal request for {address}."
+    left = v.wrong_email(words, own=[ME], domains={"acme.example"})
+    assert (left is None) == fine
+    below = v.wrong_email(ASKS, below=f"> {address}", own=[ME], domains={"acme.example"})
+    assert (below is None) == fine

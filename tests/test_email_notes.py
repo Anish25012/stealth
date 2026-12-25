@@ -32,6 +32,10 @@ from tests.test_verify_relay import (  # noqa: F401
     world,
 )
 
+# Links in emails tied to the person by a web form alone are held back: see `form_links_on`. With
+# them on, each "not opened" below is for its own reason. tests/test_held_back.py has them off.
+pytestmark = pytest.mark.usefixtures("form_links_on")
+
 FAILED = "This email failed its sender checks. It may not be from them."
 UNSURE = "Stealth couldn't confirm who sent this."
 

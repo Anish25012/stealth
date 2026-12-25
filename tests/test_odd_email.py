@@ -198,8 +198,6 @@ def test_an_ordinary_big_email_is_read():
         b"Content-Disposition: attachment; filename*=utf-8''" + name + b"\r\n"
         b"Content-Transfer-Encoding: base64\r\n\r\n"
         + (b"A" * 76 + b"\r\n") * 150_000
-        + b"--b--"
-        + (b"A" * 76 + b"\r\n") * 150_000
         + b"--b--\r\n"
     )
     message = parsing.parse(raw)

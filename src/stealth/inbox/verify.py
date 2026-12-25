@@ -70,6 +70,10 @@ NOT_CONFIRM_URL = re.compile(r"unsubscribe|privacy-policy|privacy_policy|/terms|
 # Either way the reply goes to the person to read.
 RELAYS_ALLOWED = False
 PRESS_ALLOWED = False
+# Held back in the same way: a link in an email that doesn't answer our letter, and is tied to the
+# person only by a web form sent to that company lately. Anyone can fill in the same form, or type
+# the person's address into another one, and the company then sends a genuine email about that.
+FORM_TIE_ALLOWED = False
 
 # Service-operated tracking zones only. Branded tracking hosts and services without
 # a known dedicated click zone need an explicit per-company entry.
@@ -225,12 +229,27 @@ _AGREES = (
 _WELCOMES = (
     r"(?<!always )(?<!you are )(?<!you're )(?<!most )\bwelcome\b|\bstart receiving\b|\bjoin our\b"
 )
+_ASKS_TO_SEE = (
+    r"\b(?:subject )?access requests?\b|\bright of access\b|\bportab(?:le|ility)\b|"
+    r"\b(?:cop(?:y|ies)|export|download)(?: \w+){0,2} (?:your|the|my|all|any)(?: \w+){0,2} "
+    r"(?:data|information|details|records?|files?)\b"
+)
+_CORRECTS = (
+    r"\b(?:correct|rectif|updat|amend|edit)\w*(?! you\b)(?: \w+){0,3} "
+    r"(?:data|information|details|records?|address|e-?mail|profile|listing)\b|\brectification\b"
+)
+_CLAIMS = r"\bclaim\w*(?: \w+){0,3} (?:profile|listing|page|record|business)\b"
+_CHOOSES = r"\bpreferences?\b|\balerts?\b"
 Topics = tuple[tuple[re.Pattern[str], str], ...]
 _WRONG_EMAIL: Topics = (
     (re.compile(_CANCELS), "cancelling the request or keeping your data"),
     (re.compile(_ACCOUNTS), "an account"),
     (re.compile(f"{_SIGNS_UP}|{_WELCOMES}"), "signing up for something"),
     (re.compile(_AGREES), "agreeing to something else"),
+    (re.compile(_ASKS_TO_SEE), "seeing or moving your data"),
+    (re.compile(_CORRECTS), "changing your details"),
+    (re.compile(_CLAIMS), "claiming a profile"),
+    (re.compile(_CHOOSES), "preferences or alerts"),
 )
 # Whole sentences that name one of those things only to say it isn't so, or what happens if the
 # request is NOT confirmed. The whole sentence, so nothing else can be said in it.
@@ -242,8 +261,21 @@ _HARMLESS_IN_EMAIL = re.compile(
     r"(?: to (?:make|confirm|submit) (?:this|your) request)?|"
     r"this is (?:a service e-?mail, )?not a (?:newsletter|marketing e-?mail)|"
     r"if you (?:do not|don't) confirm(?: (?:it|this|your request))?(?: (?:with)?in \w+ "
-    r"(?:hours|days))?,? (?:then )?(?:your|this) request will (?:be cancelled|expire)"
+    r"(?:hours|days))?,? (?:then )?(?:your|this) request will (?:be cancelled|expire)|"
+    r"(?:unsubscribe )?(?:[|,-] |or )?(?:manage|update|change) (?:your )?(?:e-?mail )?preferences"
 )
+# The sentence that asks for the click, and what it must be about.
+_ASKS_FOR_IT = re.compile(
+    r"\b(?:click\w*|follow\w*|press\w*|tap\w*|visit\w*|open\w*|us(?:e|ing)|go to|select\w*)\b"
+    r".*\b(?:links?|buttons?|below|here|address|url|page)\b"
+)
+_CONFIRMS = re.compile(r"\b(?:confirm|verif|validat|complet|finali[sz]|approv|authori[sz])\w*")
+_THE_REQUEST = re.compile(
+    r"\b(?:removals?|remov(?:e|ed|ing)|erasures?|eras(?:e|ed|ing)|deletions?|delet(?:e|ed|ing)|"
+    r"opt(?:ed|ing)?[- ]?outs?|suppress(?:ion|ed)?|right to be forgotten)\b|"
+    r"\b(?:your|this) (?:\w+ ){0,3}requests?\b"
+)
+_ANY_ADDRESS = re.compile(r"[\w.+-]{1,64}@[\w-]{1,63}(?:\.[\w-]{1,63}){1,8}")
 _WRONG_PAGE: Topics = (
     *_WRONG_EMAIL[:2],
     (re.compile(_MARKETS), "marketing"),
@@ -422,11 +454,18 @@ def _done(words: str, everything: str | None = None, plain: str | None = None) -
     return False
 
 
-def wrong_email(words: str, below: str = "", letters: str = "") -> str | None:
+def wrong_email(
+    words: str,
+    below: str = "",
+    letters: str = "",
+    own: Iterable[str] = (),
+    domains: Iterable[str] = (),
+) -> str | None:
     """Why an email isn't one to follow a link from, going by its own words, or None.
 
     `below`: what comes after the line where quoted text starts. Anyone can draw one of those, so
-    it's read too, apart from what is our own `letters` quoted back."""
+    it's read too, apart from what is our own `letters` quoted back. `own`: the person's email
+    addresses. One that names somebody else's, not the company's either, is about them."""
     if _MIXED.search(_plain(f"{words}\n{below}").lower()):
         return "the email mixes letters from different alphabets, so Stealth didn't open its link"
     # An email's lines break anywhere, so its sentences run on until a blank one.
@@ -437,9 +476,20 @@ def wrong_email(words: str, below: str = "", letters: str = "") -> str | None:
     ) or _wrong_below(below, letters)
     if topic:
         return f"the email mentions {topic}, so Stealth didn't open its link"
+    known = {a.strip().lower() for a in own}
+    text = f"{words}\n{below}".replace(letters or "\0", "")
+    if known and any(
+        found.lower() not in known and not on(found.lower().rpartition("@")[2], domains)
+        for found in _ANY_ADDRESS.findall(_decoded(text) or text)
+    ):
+        return "the email names somebody else's address, so Stealth didn't open its link"
     # "If you don't confirm, we will delete your details" isn't about a request.
-    asked = [s for s in sentences if not re.search(r"\b(?:if|unless|otherwise)\b", s)]
-    if not any(_ABOUT.search(s) for s in asked):
+    said = [s for s in sentences if not re.search(r"\b(?:if|unless|otherwise)\b", s)]
+    clicks = [s for s in said if _ASKS_FOR_IT.search(s)]
+    asked = [s for s in clicks if _CONFIRMS.search(s)] or clicks
+    asked = asked or [s for s in said if _CONFIRMS.search(s)]
+    about = any(_ABOUT.search(s) for s in said)
+    if not about or not asked or not all(_THE_REQUEST.search(s) for s in asked):
         return (
             "the email doesn't say it's about removing your data, so Stealth didn't open its link"
         )
@@ -586,6 +636,7 @@ def link_to_copy(urls: Iterable[str], domains: set[str], *, vouched: bool) -> st
 
 _UNKNOWN_SENDER = "Stealth couldn't confirm the email really came from them"
 _NOT_TO_YOU = "this email wasn't addressed to you"
+_WHICH_REQUEST = "Stealth can't tell which request this link belongs to, so it's left for you"
 _CANT_CHECK = (
     "Stealth can only check who sent an email in a Gmail mailbox, so this link is left for you"
 )
@@ -611,13 +662,15 @@ def follow(
     opened: Iterable[str] = (),
     opening: Callable[[str], None] | None = None,
     own: Iterable[str] = (),
+    by_form: bool = False,
 ) -> Result:
     """Visit the confirmation link if the rules allow, and say whether it's done.
 
     `headers`: the email's. Its sender must be vouched for (`vouched_for`, with the `authserv`
     names of the mailbox it was read from). None means there is no email to check, and the caller
     answers for the sender: the inbox always passes the email.
-    `proven`: the email is tied to the request (see `processor`).
+    `proven`: the email is tied to the request (see `processor`). `by_form`: only by a web form
+    sent lately, not by answering our letter.
     `confident`: the classifier confidently identified a verification email. Only then
     may a single opaque external link stand in for a recognisable confirmation link.
     `words`: the email's own words, subject included; `below`: what it quotes, or seems to;
@@ -671,9 +724,11 @@ def follow(
     # now, confirmed.
     if fingerprint(link) in set(opened):
         return Result(False, link, _REPEAT, repeat=fingerprint(link))
+    if by_form and not FORM_TIE_ALLOWED:
+        return Result(False, link, _WHICH_REQUEST, held=True)
     if words is not None:
         shown = " ".join(text for href, text in anchors if href == link)
-        wrong = wrong_email(f"{words}\n\n{shown}", below, letters)
+        wrong = wrong_email(f"{words}\n\n{shown}", below, letters, own, domains)
         if wrong:
             return Result(False, link, wrong)
     if _wrong_address(link, domains):

@@ -725,6 +725,7 @@ def _follow(
         found.message,
         get,
         proven=origin.tied,
+        by_form=not origin.proven,
         confident=True,
         authserv=authserv,
         words=found.words,
@@ -884,7 +885,12 @@ def _try_again(
         if case.status is not Status.REPLIED or case.id not in matcher.domains:
             continue
         origin = Origin(found.proven, _tied(profile, case, found.proven), found.known)
-        _follow(profile, case, found, origin, matcher, get, report, authserv, addresses)
+        try:
+            _follow(profile, case, found, origin, matcher, get, report, authserv, addresses)
+        except NOT_THE_EMAILS_FAULT:
+            raise
+        except Exception as exc:  # it stays with the person, and the other companies' go on
+            log.warning("A stored email's link couldn't be dealt with: %s", type(exc).__name__)
 
 
 def _last_event(profile: Profile, case: Case, *kinds: str) -> int:

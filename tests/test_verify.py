@@ -31,6 +31,10 @@ from tests.helpers import (
 )
 from tests.test_lifecycle import START, World, at, go_to
 
+# Links in emails tied to the person by a web form alone are held back: see `form_links_on`. With
+# them on, each "not opened" below is for its own reason. tests/test_held_back.py has them off.
+pytestmark = pytest.mark.usefixtures("form_links_on")
+
 DOMAINS = {"acme.example"}
 GOOD = "https://acme.example/remove/verify?token=8f2c91"
 CONFIRMED = "<html><body><h1>Thank you</h1><p>Your removal request is confirmed.</p></body></html>"
@@ -112,9 +116,13 @@ def test_an_email_to_somebody_else_is_not_followed():
         assert follow(gmail_says("pass", to=to)).why == "this email wasn't addressed to you"
     for to in (ME, f"Me <{ME.title()}>", f"a@b.example, {ME}", "other@example.org"):
         assert follow(gmail_says("pass", to=to)).done
-    copied = gmail_says("pass", to="team@acme.example")
+    # Added on the way to the person, where the signature says nothing about it.
+    copied = gmail_says("pass", to="mallory@evil.example")
     copied["Cc"] = ME
-    assert follow(copied).done
+    assert follow(copied).why == "this email wasn't addressed to you"
+    raw = gmail_says("pass", to="mallory@evil.example").as_bytes()
+    twice = email.message_from_bytes(f"To: {ME}\r\n".encode() + raw, policy=email.policy.default)
+    assert follow(twice).why == "this email wasn't addressed to you"
 
 
 def sent_by(sender, results=None):
