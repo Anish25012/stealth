@@ -452,6 +452,7 @@ def test_exact_only(domain):
 
 def test_a_vouched_sender_alone_opens_nothing(visit):
     headers = EmailMessage()
+    headers["From"] = "privacy@company.test"
     headers["Authentication-Results"] = "mx.google.com; dkim=pass header.d=company.test"
     for urls in ([OWN], [TRACK]):
         assert not visit(urls=urls, headers=headers, proven=False)[1]

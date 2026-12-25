@@ -2,9 +2,11 @@
 
 A link is opened only if all of these hold:
 
-- the sender is vouched for: the person's own mail provider says, in the Authentication-Results
-  header it stamps itself, that DKIM or DMARC passed for the company's own domain, and no check
-  failed. Quoting our reference or answering our letter proves nothing about who wrote it;
+- the sender is vouched for (`sender.vouched_for`): the person's own mail provider says, in the
+  Authentication-Results header it stamps itself, that DKIM or DMARC passed for the company's own
+  domain, the From address is on that domain too, and no check failed. Quoting our reference or
+  answering our letter proves nothing about who wrote it;
+- it was addressed to the person. A genuine, signed email to somebody else can be sent on;
 - the email is tied to the request: it answers our letter (threaded, or quotes the case
   reference), or the company's web form was sent, or may have been, in the last 14 days;
 - its own words are about a removal, erasure, opt-out or data request, and nothing in it is about
@@ -42,6 +44,7 @@ from urllib.parse import unquote, urlencode, urljoin, urlsplit
 
 from stealth.core import tls
 from stealth.inbox.classifier import PUBLIC_MAIL
+from stealth.inbox.sender import checks_failed, on, sent_to, under, vouched_for
 
 _REDIRECTS = {301, 302, 303, 307, 308}
 TIMEOUT = 20
@@ -88,41 +91,6 @@ RELAYS: frozenset[str] = frozenset(
         "r20.rs6.net",  # Brevo, Postmark, Mailjet, Constant Contact
     }
 )
-_SHARED = frozenset(
-    [
-        "github.io",
-        "web.app",
-        "pages.dev",
-        "netlify.app",
-        "vercel.app",
-        "herokuapp.com",
-        "azurewebsites.net",
-        "cloudfront.net",
-        "amazonaws.com",
-        "blogspot.com",
-        "wixsite.com",
-        "hubspotpagebuilder.com",
-        "hs-sites.com",
-        "firebaseapp.com",
-        "appspot.com",
-        "wordpress.com",
-        "gitlab.io",
-        "workers.dev",
-        "onrender.com",
-        "surge.sh",
-        "sites.google.com",
-        "weebly.com",
-        "squarespace.com",
-        "notion.site",
-        "readthedocs.io",
-        "zendesk.com",
-        "myshopify.com",
-        "webflow.io",
-        "windows.net",  # Azure's web and file hosting
-        "onetrust.com",  # each customer's privacy forms
-    ]
-)
-
 ROBOT_CHECK = re.compile(
     r"captcha|turnstile|challenge-platform|challenges\.cloudflare\.com|just a moment|cf-chl|"
     r"arkoselabs|geetest|datadome|perimeterx|press and hold|awswaf|aws-waf-token|"
@@ -368,9 +336,6 @@ def _robot(text: str, words: str) -> bool:
     )
 
 
-FAILED_CHECK = re.compile(r"\b(spf|dkim|dmarc)\s*=\s*(fail|softfail|permerror)\b", re.I)
-
-
 @dataclass(frozen=True)
 class Page:
     url: str  # where it ended up
@@ -401,22 +366,6 @@ def fingerprint(url: str) -> str:
     return hashlib.sha256(unescape(url).split("#", 1)[0].encode()).hexdigest()
 
 
-def _under(host: str, domains: Iterable[str]) -> bool:
-    return any(host == d or host.endswith("." + d) for d in domains)
-
-
-def _on(host: str, domains: Iterable[str]) -> bool:
-    """Whether `host` is one of the company's `domains`, or a name under one. Where anyone can
-    have a name of their own (web hosts, mail providers), only the exact name listed counts,
-    even for the company that runs the service."""
-    host, domains = host.lower(), {d.lower() for d in domains}
-    if host in domains:
-        return True
-    if "xn--" in host or _under(host, _SHARED) or PUBLIC_MAIL.fullmatch(host):
-        return False
-    return any(host.endswith("." + d) for d in domains)
-
-
 def safe_url(url: str, domains: set[str], *, reserved: bool = False) -> bool:
     """Whether `url` is a plain HTTPS address on one of `domains`.
 
@@ -424,7 +373,7 @@ def safe_url(url: str, domains: set[str], *, reserved: bool = False) -> bool:
     callers that only compare names and reach the network some other way.
     """
     try:
-        return _on(_host(url, reserved=reserved), domains)
+        return on(_host(url, reserved=reserved), domains)
     except (ValueError, _Stop):
         return False
 
@@ -435,99 +384,8 @@ def confirmation_links(urls: Iterable[str]) -> list[str]:
     return list(dict.fromkeys(links))
 
 
-def _results(value: str) -> str:
-    server, _, results = value.partition(";")
-    return results if re.fullmatch(r"[\w.-]+(?:\s+\d+)?", server.strip(), re.ASCII) else ""
-
-
-def checks_failed(headers: Message | None) -> bool:
-    return headers is not None and any(
-        FAILED_CHECK.search(_results(str(value)))
-        for value in headers.get_all("Authentication-Results", [])
-    )
-
-
-_PROPERTIES = {"dkim": {"header.d", "header.i"}, "dmarc": {"header.from"}}
-
-
-def _bare(results: str) -> str | None:
-    """The results with comments dropped, and quoted text (part of a signature, say) swapped for
-    a mark that no domain can match. None if a quote or bracket is left open."""
-    kept: list[str] = []
-    depth, quoted, skip = 0, False, False
-    for char in results:
-        if skip:
-            skip = False
-        elif char == "\\" and (depth or quoted):
-            skip = True
-        elif quoted:
-            quoted = char != '"'
-        elif char == "(":
-            depth += 1
-            kept.append(" ")
-        elif char == ")":
-            depth -= 1
-            if depth < 0:
-                return None
-        elif depth:
-            continue
-        elif char == '"':
-            quoted = True
-            kept.append("*")
-        else:
-            kept.append(char)
-    return None if depth or quoted or skip else "".join(kept)
-
-
-def vouched_for(
-    headers: Message | None, domains: Iterable[str], authserv: Iterable[str] = ()
-) -> bool:
-    """Whether the person's mail provider says DKIM or DMARC passed for the company's domain.
-
-    `authserv`: the names the provider signs its own checks with (`providers.authserv_ids`).
-    Only the top header counts, and only under one of those names: where a provider adds none of
-    its own, the top one is whatever the sender wrote. With no names, nothing is vouched for.
-    Anything unusual in it means no.
-    """
-    if headers is None:
-        return False
-    # Anyone can have an address at a mail provider, so its domain vouches for nobody.
-    domains = {d for d in domains if not PUBLIC_MAIL.fullmatch(d.lower())}
-    value = str(headers.get("Authentication-Results", "")).lower()
-    server = re.fullmatch(r"([\w.-]+)(?:\s+\d+)?", value.partition(";")[0].strip(), re.ASCII)
-    if server is None or server.group(1) not in {a.lower() for a in authserv}:
-        return False
-    results = _bare(value.partition(";")[2])
-    if results is None:
-        return False
-    matched = False
-    methods = []
-    for clause in results.strip().removesuffix(";").split(";"):
-        fields = re.sub(r"\s*=\s*", "=", clause).split()
-        if not fields or not re.fullmatch(r"[a-z][\w-]*=[a-z]+", fields[0]):
-            return False
-        method, verdict = fields[0].split("=")
-        methods.append(method)
-        seen = set()
-        for field in fields[1:]:
-            if not re.fullmatch(r"(?:reason|[\w-]+\.[\w-]+)=[^\s()\";]+", field):
-                return False
-            key, value = field.split("=", 1)
-            if key in seen:
-                return False
-            seen.add(key)
-            if verdict == "pass" and key in _PROPERTIES.get(method, set()):
-                if value.count("@") > int(key == "header.i"):
-                    return False
-                domain = value.rsplit("@", 1)[-1]
-                if not re.fullmatch(r"[\w-]+(?:\.[\w-]+)*", domain, re.ASCII):
-                    return False
-                matched |= _on(domain, domains)
-    # A provider gives one SPF and one DMARC verdict. A second is something slipped in.
-    return matched and methods.count("spf") <= 1 and methods.count("dmarc") <= 1
-
-
 _UNKNOWN_SENDER = "Stealth couldn't confirm the email really came from them"
+_NOT_TO_YOU = "this email wasn't addressed to you"
 
 
 def follow(
@@ -546,6 +404,7 @@ def follow(
     anchors: Iterable[tuple[str, str]] = (),
     opened: Iterable[str] = (),
     opening: Callable[[str], None] | None = None,
+    own: Iterable[str] = (),
 ) -> Result:
     """Visit the confirmation link if the rules allow, and say whether it's done.
 
@@ -556,6 +415,7 @@ def follow(
     `confident`: the classifier confidently identified a verification email. Only then
     may a single opaque external link stand in for a recognisable confirmation link.
     `words`: the email's own words, subject included; `anchors`: its links, with the text shown.
+    `own`: the person's addresses. An email that isn't to one of them is somebody else's.
     `opened`: the `fingerprint` of each link opened before; `opening` is told each new one just
     before it is visited, so it can be put on record first.
     """
@@ -590,6 +450,8 @@ def follow(
                 held=True,
             )
         return Result(False, None, _UNKNOWN_SENDER)
+    if headers is not None and not sent_to(headers, own):
+        return Result(False, None, _NOT_TO_YOU)
     if len(links) > 1:
         return Result(False, None, "there was more than one link, so Stealth didn't guess")
     if not links:
@@ -721,10 +583,10 @@ def _candidates(urls: Iterable[str], domains: set[str], confident: bool) -> list
         url = unescape(raw)
         host = _hostname(url)
         decoded = unquote(url)
-        if NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or _under(host, _SOCIAL):
+        if NOT_CONFIRM_URL.search(decoded) or _SKIP.search(decoded) or under(host, _SOCIAL):
             continue
         if confirmation_links([raw]) or (
-            confident and urlsplit(url).scheme == "https" and not _on(host, domains)
+            confident and urlsplit(url).scheme == "https" and not on(host, domains)
         ):
             links.append(url)
     return list(dict.fromkeys(links))
@@ -1280,7 +1142,7 @@ def _visit(
             deadline = min(end, time.monotonic() + TIMEOUT)
             host = _host(url)
             url = url.split("#", 1)[0]
-            own = _on(host, domains)
+            own = on(host, domains)
             # A service may pass the link along inside itself. It can't pass it to another one,
             # and the company's site can't pass it back.
             within = service is not None and _relay(host, [service]) is not None

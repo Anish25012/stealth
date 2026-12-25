@@ -1,5 +1,6 @@
 """Autopilot opening "click to confirm your request" links: only when every safety rule holds."""
 
+import base64
 import email
 import email.policy
 import email.utils
@@ -48,8 +49,12 @@ def page(text=CONFIRMED, status=200, url=GOOD):
     return lambda _url, _domains: verify.Page(url, status, text)
 
 
-def gmail_says(result, domain="acme.example"):
+ME = "me@example.org"
+
+
+def gmail_says(result, domain="acme.example", to=ME):
     headers = EmailMessage()
+    headers["From"], headers["To"] = f"Privacy <privacy@{domain}>", to
     headers["Authentication-Results"] = (
         f"mx.google.com; dkim={result} header.i=@{domain} header.s=s1; "
         f"spf={result} smtp.mailfrom=privacy@{domain}; dmarc={result} header.from={domain}"
@@ -74,12 +79,13 @@ def test_every_email_needs_the_provider_to_vouch_for_the_sender():
     """Also one that answers our letter: anyone who has seen a letter can do that."""
 
     def follow(headers, served=never, **kw):
-        kw = {"proven": True, "authserv": GMAIL, **kw}
+        kw = {"proven": True, "authserv": GMAIL, "own": [ME], **kw}
         return verify.follow([GOOD], DOMAINS, headers, served, **kw)
 
     assert follow(gmail_says("pass"), page()).done
     refused = [
         follow(EmailMessage()),
+        follow(sent_by("privacy@acme.example")),
         follow(gmail_says("pass", "evil.example")),
         follow(gmail_says("none")),
         follow(gmail_says("pass"), authserv=()),  # a mailbox whose provider's name isn't known
@@ -92,9 +98,34 @@ def test_the_sender_alone_is_not_enough():
     assert not result.done and "couldn't match this email to our letter" in result.why
 
 
+def test_an_email_to_somebody_else_is_not_followed():
+    """A company's genuine, signed email about somebody else's request can be sent on, with a
+    reference to our letter added: the signature doesn't cover that."""
+
+    def follow(headers):
+        kw = {"proven": True, "authserv": GMAIL, "own": ["Other@Example.org", ME.upper()]}
+        return verify.follow([GOOD], DOMAINS, headers, page(), **kw)
+
+    for to in ("mallory@evil.example", f'"{ME}" <mallory@evil.example>', "", f"x{ME}"):
+        assert follow(gmail_says("pass", to=to)).why == "this email wasn't addressed to you"
+    for to in (ME, f"Me <{ME.title()}>", f"a@b.example, {ME}", "other@example.org"):
+        assert follow(gmail_says("pass", to=to)).done
+    copied = gmail_says("pass", to="team@acme.example")
+    copied["Cc"] = ME
+    assert follow(copied).done
+
+
+def sent_by(sender, results=None):
+    """An email as it arrives, with nothing decoded."""
+    top = f"Authentication-Results: {results}\r\n" if results else ""
+    raw = f"{top}From: {sender}\r\nTo: {ME}\r\n\r\nHello"
+    return email.message_from_bytes(raw.encode(), policy=email.policy.default)
+
+
 def test_spf_alone_vouches_for_nobody():
     # It says who runs the server that sent it, not who wrote it.
     headers = EmailMessage()
+    headers["From"] = "privacy@acme.example"
     headers["Authentication-Results"] = "mx.google.com; spf=pass smtp.mailfrom=x@acme.example"
     assert not verify.vouched_for(headers, DOMAINS, GMAIL)
 
@@ -102,6 +133,7 @@ def test_spf_alone_vouches_for_nobody():
 def test_only_the_top_authentication_header_counts():
     # Anyone sending the email can add headers below the ones their provider adds.
     headers = EmailMessage()
+    headers["From"] = "privacy@acme.example"
     headers["Authentication-Results"] = "mx.google.com; dkim=none; spf=neutral; dmarc=none"
     headers["Authentication-Results"] = "mx.google.com; dmarc=pass header.from=acme.example"
     assert not verify.vouched_for(headers, DOMAINS, GMAIL)
@@ -129,12 +161,73 @@ def test_gmails_own_header_is_read_as_gmail_writes_it():
         'mx.google.com; dmarc=pass header.from="acme.example',
         "mx.google.com; dmarc=pass (header.from=acme.example",
         'mx.google.com; dmarc=pass header.from="x"@acme.example',
+        "mx.google.com; dmarc=pass (a\\) header.from=acme.example",
+        "mx.google.com; dmarc=pass header.from=acme.example)",
+        "mx.google.com; dkim=pass header.i=@acme.example.evil.example",
+        "mx.google.com; dkim=pass header.i=acme.example@evil.example",
+        "mx.google.com; dkim=pass header.i=@\u0430cme.example",
+        # A quoted name in the sender's address, repeated as it is in Gmail's comment.
+        'mx.google.com; spf=pass (domain of "a); dkim=pass header.i=@acme.example; x=none ("'
+        "@evil.example designates 192.0.2.7) smtp.mailfrom=evil.example; dmarc=pass "
+        "header.from=evil.example",
     ],
 )
 def test_a_forged_or_broken_header_vouches_for_nobody(forged):
-    headers = EmailMessage()
-    headers["Authentication-Results"] = forged
-    assert not verify.vouched_for(headers, DOMAINS, GMAIL)
+    assert not verify.vouched_for(sent_by("privacy@acme.example", forged), DOMAINS, GMAIL)
+
+
+def encoded(text):
+    return f"=?u8?b?{base64.b64encode(text.encode()).decode()}?="
+
+
+@pytest.mark.parametrize(
+    "results",
+    [
+        # The envelope sender, which Gmail repeats in its comment.
+        f"spf=pass (google.com: domain of {encoded(');dkim=pass header.i=@acme.example (')}"
+        "@evil.example designates 192.0.2.7 as permitted sender) smtp.mailfrom=evil.example",
+        # The name on the sender's own signature.
+        f"dkim=pass header.i={encoded('x;dkim=pass header.i=@acme.example reason=y')}@evil.example",
+    ],
+)
+def test_nothing_hidden_in_an_encoded_word_is_believed(results):
+    """Python's parser decodes these, and what comes out closes the comment and adds a pass."""
+    top = f"mx.google.com; {results}; dmarc=pass header.from=evil.example"
+    message = sent_by("privacy@acme.example", top)
+    assert "dkim=pass header.i=@acme.example" in str(message["Authentication-Results"])
+    assert not verify.vouched_for(message, DOMAINS, GMAIL)
+
+
+@pytest.mark.parametrize("value", ['header.b="b/VhAh3a"', 'smtp.mailfrom="a=b@acme.example"'])
+def test_a_quote_anywhere_in_the_header_means_no(value):
+    """Gmail quotes some honest values as well. Those emails go to the person."""
+    top = f"mx.google.com; dkim=pass header.i=@acme.example {value}"
+    assert not verify.vouched_for(sent_by("privacy@acme.example", top), DOMAINS, GMAIL)
+
+
+@pytest.mark.parametrize(
+    ("sender", "vouched"),
+    [
+        ("privacy@acme.example", True),
+        ("Acme Privacy <Privacy@Mail.Acme.example>", True),
+        ('"Acme, Ltd" <privacy@acme.example>', True),
+        ("Acme (UK) <privacy@acme.example>", True),
+        ("=?utf-8?q?Acm=C3=A9?= <privacy@acme.example>", True),
+        ("mallory@evil.example", False),
+        ('"privacy@acme.example" <mallory@evil.example>', False),
+        ("mallory@evil.example, privacy@acme.example", False),
+        ("Mallory <mallory@evil.example>, <privacy@acme.example>", False),
+        ("mallory@evil.example\r\nFrom: privacy@acme.example", False),
+        ("privacy@acme.example\r\nFrom: mallory@evil.example", False),
+        ("=?utf-8?q?privacy=40acme=2Eexample?=", False),
+        ("privacy@acme.example.evil.example", False),
+        ("", False),
+    ],
+)
+def test_the_from_address_must_be_the_companys_too(sender, vouched):
+    """A company that sends mail for its customers signs theirs as well as its own."""
+    top = "mx.google.com; dkim=pass header.i=@acme.example; dmarc=pass header.from=evil.example"
+    assert verify.vouched_for(sent_by(sender, top), DOMAINS, GMAIL) is vouched
 
 
 def test_an_address_at_a_mail_provider_vouches_for_nobody():

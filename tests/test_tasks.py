@@ -187,7 +187,8 @@ def _arrives(profile, demo, case, body, *, vouched, subject="Your request"):  # 
     """An email from the company's own address, read as if from a Gmail mailbox."""
     domain = case.broker_domain
     raw = (
-        f"From: privacy@{domain}\r\nTo: me@example.org\r\nSubject: {subject}\r\n"
+        f"From: privacy@{domain}\r\nTo: {profile.mail_account().address}\r\n"
+        f"Subject: {subject}\r\n"
         f"Message-ID: <{subject}-{vouched}@{domain}>\r\n\r\n{body}"
     ).encode()
     report = InboxReport()

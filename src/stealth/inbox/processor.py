@@ -24,7 +24,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from email.message import EmailMessage
+from email.message import EmailMessage, Message
 
 from stealth import autopilot, followups
 from stealth.cases.engine import OUTCOMES, apply_outcome, jurisdiction_of, mark_sent, save_message
@@ -42,6 +42,7 @@ from stealth.core import clock
 from stealth.core.watch import Watch
 from stealth.db import events
 from stealth.inbox import classifier, verify
+from stealth.inbox import sender as senders
 from stealth.inbox.classifier import Classification
 from stealth.mail import providers
 from stealth.mail.base import Mailbox
@@ -140,10 +141,11 @@ class Matcher:
                 names.update(broker.all_domains)
             self.domains[case.id] = names
 
-    def match(self, message: EmailMessage, sender: str, text: str) -> tuple[Case | None, bool]:
+    def match(self, message: Message, sender: str, text: str) -> tuple[Case | None, bool]:
         """The case, and whether the email provably answers our letter (not just its sender)."""
-        threaded = f"{message.get('In-Reply-To', '')} {message.get('References', '')}".split()
-        for message_id in threaded:
+        threaded = senders.raw_headers(message, "In-Reply-To")
+        threaded += senders.raw_headers(message, "References")
+        for message_id in " ".join(threaded).split():
             if message_id in self.sent_ids:
                 return self.by_id[self.sent_ids[message_id]], True
         ref = REF_RE.search(f"{message.get('Subject', '')}\n{text}")
@@ -239,10 +241,10 @@ def handle(
     main = profile.mail_account()
     authserv = providers.authserv_ids(main if main and main.address.lower() == own else None)
     message = email.message_from_bytes(raw, policy=email.policy.default)
-    message_id = str(message.get("Message-ID") or hashlib.sha256(raw).hexdigest())
+    message_id = senders.raw_header(message, "Message-ID") or hashlib.sha256(raw).hexdigest()
     if _seen(profile, message_id):
         return
-    sender = email.utils.parseaddr(str(message.get("From", "")))[1].lower()
+    sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
     text = _body_text(message)
 
     if _is_bounce(message, sender):
@@ -266,11 +268,9 @@ def handle(
     reading = classifier.classify(str(message.get("Subject", "")), text, message)
     domains = matcher.domains[case.id]
     tied = proven or _form_sent_lately(profile, case)
-    trusted = (
-        tied
-        and not verify.checks_failed(message)
-        and verify.vouched_for(message, domains, authserv)
-    )
+    addresses = _own_addresses(profile, own)
+    known = senders.check(message, domains, authserv)
+    trusted = tied and known == senders.CONFIRMED and senders.sent_to(message, addresses)
     path = _record(
         profile, case, raw, message_id, sender, message, "reply", reading, proven, trusted
     )
@@ -283,11 +283,16 @@ def handle(
         confident=reading.confident,
     )
     if follow_links and _verified(
-        profile, case, reading, tied, message, domains, get, report, authserv
+        profile, case, reading, tied, message, domains, get, report, authserv, addresses
     ):
         return
     case = get_case(profile.conn, case.id)
     _act_on(profile, case, reading, proven, report, message_id, path, message)
+
+
+def _own_addresses(profile: Profile, mailbox: str) -> set[str]:
+    """Every address in the person's details, and the mailbox the message was read from."""
+    return {a.lower() for a in (*profile.person().emails, mailbox) if a}
 
 
 def _form_sent_lately(profile: Profile, case: Case) -> bool:
@@ -355,6 +360,7 @@ def _verified(
     get: verify.Get | None,
     report: InboxReport,
     authserv: Iterable[str] = (),
+    own: Iterable[str] = (),
 ) -> bool:
     """Follow a confirmation link if it's safe. True when that settled the email.
 
@@ -392,6 +398,7 @@ def _verified(
         anchors=anchors,
         opened=opened,
         opening=opening,
+        own=own,
     )
     if result.done or result.repeat in confirmed:
         if result.done:
