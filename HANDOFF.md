@@ -217,6 +217,25 @@ paragraph; push the branch, draft PR, GitHub's builds and the 0.5.0 -> 0.5.1 upd
 check (`packaging/upgrade_check/compare.py` should still pass: on its non-Gmail mailbox
 the relay link is still "held" with "another website" in the reason), read its artifact.
 
+**Web-form safety fixes built (`forms-051`, 5a72a41..38bbae9, 25 December; NOT merged,
+NOT in 0.5.1, not reviewed).** `forms/gate.py` (a CONNECT-only proxy: the form window's
+only way out; shut from the first typed character until Send, then one connection for
+the one POST, compared field by field with what was approved), `window.py` stages,
+stricter `plan.py`/`page.py` (removal wording in the form itself, nothing pre-chosen,
+no hidden boxes filled), `receipt.py` verdicts, "may have gone" with "It went"/"It
+didn't go", automatic forms obey Autopilot, the start date and the daily limit.
+`flow.AVAILABLE` and `AUTO_ALLOWED` stay False. On made-up copies of the nearest real
+pages it fills a plain first name/last name/email/Delete form and refuses tick-box
+Delete/Access choices, a page with a second (search) form, and `novalidate` forms: so
+"show me first" would handle few real sites; the survey hasn't been re-run. Before it can
+ship: merge `release-0.5.1` into it by hand (conflicts in `forms/flow.py` and
+`stealth_app/forms.py`: keep the release's `watch` and `saving()`; let the `Stopped`
+exception through the per-company `except Exception` in `flow.run`; the gate uses
+`verify._bounded`, `_resolve`, `_public`), a fresh attacker review, hand-checked form
+addresses in the broker list, the survey again. Its untracked `probes/` holds the first
+reviewers' probes; some still fail as written for reasons its report lists (they use
+auto without Autopilot, or map names inside the browser).
+
 **Link fixes, rounds two and three (merged: see above).** Commits
 10535ae..53740dd: new `inbox/sender.py` (raw headers, a tokenizer for Gmail's
 Authentication-Results that accepts quotes only as the whole value of five named
