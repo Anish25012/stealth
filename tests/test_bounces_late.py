@@ -206,6 +206,38 @@ def test_one_still_counts_when_a_letter_is_missing_from_disk(world):  # noqa: F8
     assert world.case().status is Status.BOUNCED
 
 
+@pytest.mark.parametrize("who", ["postmaster", "mailer-daemon"])
+def test_a_reply_from_the_address_that_sends_bounces_is_a_reply(world, who):  # noqa: F811
+    """Some small companies' only address. Nothing in it is about an email that didn't arrive."""
+    letter = world.sent_to(COMPANY).data
+    raw = reply_to(letter, f"{who}@acme.example", "We will continue to try to help.", day=at(START))
+    world.imap.add(checked_by_gmail(raw, "acme.example"))
+    assert process_inbox(world.profile, world.mailbox, world.brokers).replies == ["acme Ltd"]
+
+
+@pytest.mark.parametrize(
+    "words",
+    [
+        "Your message could not be delivered: this mailbox no longer exists.",
+        "Your message hasn\u2019t been delivered yet. We will keep trying.",
+        "Delivery to privacy@acme.example has failed.",
+        "Your email to privacy@acme.example was undeliverable.",
+        "Your message is delayed.",
+        "451 4.4.1 The server did not answer. It will be retried.",
+    ],
+)
+@pytest.mark.parametrize("who", ["no-reply@gateway.example", "mailer-daemon@gateway.example"])
+def test_a_plain_notice_undoes_no_bounce_and_answers_nothing(world, words, who):  # noqa: F811
+    """The bounce, then a notice about the same letter from the same system, in plain words."""
+    letter = letter_to(world)
+    add(world, classic(COMPANY, letter))
+    notice = reply_to(letter.replace("\n", "\r\n").encode(), who, words, day=at(START))
+    world.imap.add(checked_by_gmail(notice, "gateway.example"))
+    report = world.cycle()
+    assert report.inbox.replies == ([] if "daemon" in who else ["acme Ltd"])
+    assert report.addresses.readdressed == ["acme Ltd"] and world.case().contact == NEW
+
+
 # One that nothing ties to our letter -------------------------------------------------------------
 
 

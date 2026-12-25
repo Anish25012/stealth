@@ -82,6 +82,19 @@ PERMANENT_STATUS = re.compile(
 )
 # One that isn't a report for machines says it in the other server's words: "550 5.1.1 ...".
 PERMANENT_WORDS = re.compile(r"\b5\d\d[ -]#?5\.\d{1,3}\.\d{1,3}\b|This is a permanent error", re.I)
+# What a mail system says of an email it hasn't delivered, or not yet, in plain words. From an
+# address that only sends such notices it is one; from any other, it answers nothing.
+NOT_DELIVERED = re.compile(
+    r"\b4\d\d[ -]#?4\.\d{1,3}\.\d{1,3}\b"
+    r"|\b(?:not|n[\'\u2019]t|never|cannot)(?: yet)?(?: be| been)? delivered\b"
+    r"|\bun(?:deliver(?:ed|able)|able to deliver)\b|\bnon-?delivery\b"
+    r"|\bdelivery (?:to \S{1,320} )?(?:has |have |is |was |been )*(?:fail|delay|incomplete|status)"
+    r"|\b(?:message|e-?mail|mail) (?:has been |is |was )?(?:delayed|returned|bounced)\b"
+    r"|\b(?:will|still) (?:be |being )?(?:retr(?:y|ie)|tr(?:y|ied|ying) again)"
+    r"|\b(?:keep|continue) (?:to )?(?:re)?try(?:ing)?\b(?! to (?!(?:re)?(?:deliver|send)))"
+    r"|\breturned to sender\b|\b(?:user|recipient|address|mailbox) (?:unknown|not found)\b",
+    re.IGNORECASE,
+)
 # In a report for machines, each address it is about, and what became of the email there.
 RECIPIENTS = re.compile(
     r"^(Final-Recipient|Original-Recipient|Action):[ \t]{0,10}(?:\n[ \t]{1,10})?"
@@ -275,7 +288,15 @@ def _is_bounce(message: EmailMessage, sender: str) -> bool:
     return (
         message.get_content_type() == "multipart/report"
         and message.get_param("report-type") == "delivery-status"
-    ) or bool(BOUNCE_SENDERS.match(sender))
+    ):
+        return True
+    return bool(BOUNCE_SENDERS.match(sender)) and (
+        _permanent(message, text) or _not_delivered(message, text)
+    )
+
+
+def _not_delivered(message: EmailMessage, text: str) -> bool:
+    return bool(NOT_DELIVERED.search(f"{senders.subject(message)}\n{text}"))
 
 
 def _permanent(message: EmailMessage, text: str) -> bool:
@@ -563,6 +584,7 @@ def handle(
     """Read one email and act on it. Each message is handled once, however often it's seen.
 
     `replayed`: an old email, read again to rebuild a lost profile. Its links may have been
+    undelivered: bool = False  # it says an email wasn't delivered, whoever sent it
     opened back then, so none of them is ever opened.
     `mailbox_id`: the mail provider's own name for it, if it has one.
 
@@ -694,7 +716,7 @@ def _read(
     """What an email is and says. Raises if any part of it can't be made out."""
     message = found.message
     text = _body_text(message)
-    if _is_bounce(message, found.sender):
+    if _is_bounce(message, found.sender, text):
         found = replace(found, bounced=True)
         if not _permanent(message, text):
             return found
@@ -743,6 +765,7 @@ def _bounced(
     if not found.proven or (not written_to and not _names(text.lower(), contact)):
         # It may be real, or anyone's: on file for the person to see, and nothing else changes.
         if case.last_request_on is not None:
+        undelivered=_not_delivered(message, text),
             with one_step(profile.conn):
                 _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
                 failed = FINAL_RECIPIENT.search(text)
@@ -904,6 +927,7 @@ def _answered_already(profile: Profile, case: Case, bounced: bool) -> bool:
     )
 
 
+        or found.undelivered
 def answer_bounce(profile: Profile, broker: str, *, bounced: bool) -> Case:
     """The person's answer about an email that says their letter didn't arrive. "Yes" does what
     a bounce that Stealth can match does. "No" leaves the case as it was."""
