@@ -18,9 +18,13 @@ window         What a person feels. The app's real window (pywebview, so WebView
                the pointer going down to the first frame painted with the new page's heading.
 window-check   The same while daily checks run.
 
-In the window, "shown" is that first frame, and "solid" is when the new page has finished fading
-in over the old one. (The sidebar's highlight glides a little longer.) Both come from the page's
-own clock, so this tool's speed doesn't matter. The mouse button is let go at once: a person holds
+In the window, "shown" is that first frame, and "solid" is the first with the heading at full
+strength: when the new page has finished fading in over the old one, or the dimmed old page has
+given way to it. (The sidebar's highlight may slide a little longer.) A page may come as a new
+document or be put in place of the old one: both are timed the same way, so a build from before
+that change and one from after can be compared. "same_document" in the results says which it was,
+and "marked" is when the sidebar's link first showed as chosen, for clicks there. All come from
+the page's own clock, so this tool's speed doesn't matter. The mouse button is let go at once: a person holds
 it for about 80 ms more, which `--hold 80` adds. Leave the window uncovered while it runs: a
 covered window stops painting.
 
@@ -461,39 +465,67 @@ WATCH = """
   const KEY = 'page-timer';
   const wall = (t) => performance.timeOrigin + t;
   const heading = () => document.querySelector('main h1');
-  let before = null, asked = false, watching = null;
+  let before = null, asked = false, watching = null, marked = null;
+
+  // How see-through the heading is, with everything it is inside.
+  function strength() {
+    let all = 1;
+    for (let e = heading(); e; e = e.parentElement) all *= Number(getComputedStyle(e).opacity);
+    return all;
+  }
+
+  function frame() {
+    return new Promise((done) => requestAnimationFrame(() => {
+      const after = new MessageChannel();
+      after.port1.onmessage = done;
+      after.port2.postMessage(0);
+    }));
+  }
 
   function finish(start) {
     asked = true;
     if (watching) watching.disconnect();
-    requestAnimationFrame(() => {
-      const after = new MessageChannel();
-      after.port1.onmessage = async () => {
-        const shown = wall(performance.now()) - start.at;
-        const moving = document.getAnimations()
-          .filter((a) => (a.effect?.pseudoElement || '').startsWith('::view-transition-new(root)'));
-        await Promise.allSettled(moving.map((a) => a.finished));
-        const solid = moving.length ? wall(performance.now()) - start.at : shown;
-        sessionStorage.removeItem(KEY);
-        window.__pageTimer = {id: start.id, shown, solid, animations: moving.length,
-          sameDocument: before !== null, path: location.pathname,
-          heading: heading().textContent.trim(), visible: document.visibilityState};
-      };
-      after.port2.postMessage(0);
+    frame().then(async () => {
+      const shown = wall(performance.now()) - start.at;
+      let solid = shown;
+      const moving = document.getAnimations()
+        .filter((a) => (a.effect?.pseudoElement || '').startsWith('::view-transition-new(root)'));
+      await Promise.allSettled(moving.map((a) => a.finished));
+      if (moving.length) solid = wall(performance.now()) - start.at;
+      while (strength() < 1) {
+        await frame();
+        solid = wall(performance.now()) - start.at;
+      }
+      sessionStorage.removeItem(KEY);
+      window.__pageTimer = {id: start.id, shown, solid, marked: marked ?? shown,
+        animations: moving.length, sameDocument: before !== null, path: location.pathname,
+        heading: heading().textContent.trim(), visible: document.visibilityState};
     });
+  }
+
+  // The sidebar's own answer to the click: the link shown as chosen, before the page or with it.
+  function mark(start) {
+    if (marked !== null) return;
+    const chosen = document.querySelector('.sidebar .nav a[aria-current="page"]');
+    if (!start || !start.at || chosen?.getAttribute('href') !== start.to) return;
+    marked = -1;
+    frame().then(() => { marked = wall(performance.now()) - start.at; });
   }
 
   function look() {
     const start = JSON.parse(sessionStorage.getItem(KEY) || 'null');
     const h1 = heading();
+    mark(start);
     if (asked || !start || !start.at || !h1 || location.pathname !== start.to) return;
     if (before && before.h1 === h1 && before.text === h1.textContent) return;
     finish(start);
   }
 
   function watch() {
+    if (watching) watching.disconnect();
     watching = new MutationObserver(look);
-    watching.observe(document, {childList: true, subtree: true, characterData: true});
+    watching.observe(document, {childList: true, subtree: true, characterData: true,
+      attributes: true, attributeFilter: ['aria-current']});
     look();
   }
 
@@ -504,6 +536,7 @@ WATCH = """
     sessionStorage.setItem(KEY, JSON.stringify(start));
     before = {h1: heading(), text: heading()?.textContent};
     asked = false;
+    marked = null;
     watch();
   }
 
@@ -689,6 +722,7 @@ def _clicks(
                 step: {
                     "shown_ms": summary([s["shown"] for s in seen]),
                     "solid_ms": summary([s["solid"] for s in seen]),
+                    "marked_ms": summary([s["marked"] for s in seen]),
                     "heading": seen[-1]["heading"],
                     "same_document": seen[-1]["sameDocument"],
                     "runs_ms": [round(s["shown"], 1) for s in seen],
@@ -752,10 +786,11 @@ def show(results: dict[str, Any]) -> None:
                       f"{p['queries']:9}{p['query_ms']:9.0f}{p['opening_ms']:9.0f}"
                       f"{p['html_bytes'] / 1024:7.0f}KB")  # fmt: skip
         else:
-            print(f"  {'':26}{'shown':>8}{'worst':>8}{'solid':>8}{'worst':>8}")
+            print(f"  {'':26}{'shown':>8}{'worst':>8}{'solid':>8}{'worst':>8}{'marked':>8}")
             for name, c in found["clicks"].items():
                 print(f"  {name:26}{c['shown_ms']['median']:8.0f}{c['shown_ms']['worst']:8.0f}"
-                      f"{c['solid_ms']['median']:8.0f}{c['solid_ms']['worst']:8.0f}")  # fmt: skip
+                      f"{c['solid_ms']['median']:8.0f}{c['solid_ms']['worst']:8.0f}"
+                      f"{c['marked_ms']['median']:8.0f}")  # fmt: skip
         if "checks_run" in found:
             print(f"  {found['checks_run']} daily checks ran, {found['letters_sent']} letters sent")
     before, after = results["machine_speed_ms"]
