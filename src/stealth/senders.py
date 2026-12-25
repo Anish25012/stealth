@@ -10,6 +10,7 @@ from functools import partial
 
 from stealth import autopilot
 from stealth.cases import deliveries, engine
+from stealth.cases import waiting as in_question
 from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.core import clock
@@ -240,7 +241,7 @@ def send_queued(
         try:
             with one_step(conn):
                 case = get_case(conn, case_id)
-                if not ready(case, address):
+                if not ready(case, address) or in_question.unsure_bounce(conn, case) is not None:
                     continue
                 by_autopilot = autopilot.asked_for(profile, case_id, address)
                 account = next(

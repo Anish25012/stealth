@@ -18,6 +18,7 @@ from email.message import EmailMessage
 from functools import partial
 
 from stealth.cases import deliveries, engine
+from stealth.cases import waiting as in_question
 from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
@@ -506,6 +507,8 @@ def send_queued(
             get_ready(transport)
             with one_step(conn):
                 case, addresses = _ready(profile, item.case.id)
+                if in_question.unsure_bounce(conn, case) is not None:
+                    continue  # nothing goes to them until the person has answered
                 if not addresses or not room():
                     continue
                 message = message_for(profile, case, addresses)
