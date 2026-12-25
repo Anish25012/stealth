@@ -42,7 +42,7 @@ from stealth.core import clock
 from stealth.core.errors import StealthError
 from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
-from stealth.inbox import classifier, responses
+from stealth.inbox import classifier, parsing, responses
 from stealth.inbox.responses import Reading
 from stealth.mail.base import Transport
 from stealth.profiles.store import Profile
@@ -173,9 +173,6 @@ def file_repeat(profile: Profile, case: Case, reading: classifier.Classification
 
 def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
     """Whether two stored replies say the same in their own words. Any doubt is a no."""
-    import email
-    import email.policy
-
     from stealth.inbox.processor import _body_text  # it imports this module
 
     said = []
@@ -187,7 +184,7 @@ def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
         except OSError:
             return False
         try:
-            message = email.message_from_bytes(raw, policy=email.policy.default)
+            message = parsing.parse(raw)
             words = classifier.own_words(_body_text(message)[: classifier.MAX_HTML], strict=True)
         except Exception:  # an email nobody can read says nothing for certain
             return False

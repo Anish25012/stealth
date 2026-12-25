@@ -17,18 +17,20 @@ site, one visit, no CAPTCHA. A form case's legal clock starts once that's done.
 from __future__ import annotations
 
 import email
-import email.policy
 import email.utils
 import hashlib
 import json
 import logging
 import re
+import time
 from collections.abc import Iterable
 from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
 from html import escape, unescape
+
+import sqlcipher3
 
 from stealth import autopilot, followups
 from stealth.cases.engine import (
@@ -51,10 +53,10 @@ from stealth.cases.state import (
     transition,
 )
 from stealth.core import clock
-from stealth.core.watch import Watch
+from stealth.core.watch import Stopped, Watch
 from stealth.db import events
-from stealth.db.connection import one_step
-from stealth.inbox import classifier, responses, verify
+from stealth.db.connection import is_locked, one_step
+from stealth.inbox import classifier, parsing, responses, verify
 from stealth.inbox import sender as senders
 from stealth.inbox.classifier import Classification
 from stealth.inbox.responses import Reading
@@ -111,27 +113,22 @@ class InboxReport:
     unmatched: int = 0
     resolved: list[tuple[str, str]] = field(default_factory=list)  # (company, what it meant)
     acknowledged: list[str] = field(default_factory=list)  # filed: nothing to do
+    unreadable: int = 0  # emails nobody could read, and that nothing ties to a company
+    unfinished: int = 0  # emails something else went wrong with: the next check tries again
     repeated: list[str] = field(default_factory=list)  # filed: a link Stealth had confirmed
     verified: list[str] = field(default_factory=list)  # confirmation links Autopilot opened
 
 
 def _body_text(message: EmailMessage) -> str:
     """All readable text, including the machine-readable part of a bounce."""
-    chunks: list[str] = []
+    parts = parsing.texts(message)
     # Read together with an HTML part, the plain one would be taken for HTML too: "&copy=1" in
     # an address would turn into a symbol, and an address in <angle brackets> into a tag.
-    with_html = any(part.get_content_type() == "text/html" for part in message.walk())
-    for part in message.walk():
-        kind = part.get_content_type()
-        if kind == "message/delivery-status":
-            # The parser splits this into header blocks, so join them back into text.
-            chunks.extend(str(block) for block in part.get_payload())
-        elif kind.startswith("text/"):
-            payload = part.get_payload(decode=True)
-            if isinstance(payload, bytes):
-                text = payload.decode(errors="replace")
-                chunks.append(escape(text) if with_html and kind != "text/html" else text)
-    return "\n".join(chunks)
+    with_html = any(kind == "text/html" for kind, _text in parts)
+    return "\n".join(
+        escape(text) if with_html and kind.startswith("text/") and kind != "text/html" else text
+        for kind, text in parts
+    )
 
 
 def _domain(address: str) -> str:
@@ -182,6 +179,15 @@ class Matcher:
         sender_domain = _domain(sender)
         hits = [c for c in self.cases if _domain_matches(sender_domain, self.domains[c.id])]
         return (hits[0] if len(hits) == 1 else None), False
+
+    def match_unread(self, raw: bytes, sender: str) -> Case | None:
+        """The case an email nobody can read may be about: by a reference near its start, or by
+        the company it says it's from. Only so that the person can look at it."""
+        for ref in REF_RE.findall(raw[:100_000].decode("latin-1")):
+            if ref in self.by_ref:
+                return self.by_ref[ref]
+        hits = [c for c in self.cases if _domain_matches(_domain(sender), self.domains[c.id])]
+        return hits[0] if len(hits) == 1 else None
 
     def match_bounce(self, message: Message, text: str) -> tuple[Case | None, bool]:
         """The case a bounce is about, and whether it provably is: it carries our letter's
@@ -267,12 +273,105 @@ def process_inbox(
     for item in mailbox.fetch_since(_earliest_date(profile, today)):
         if not watch.step():
             return report  # not marked as seen, so the next check reads the rest
-        handle(profile, matcher, item.raw, report, follow_links=follow_links, get=get, own=own)
+        try:
+            handle(
+                profile,
+                matcher,
+                item.raw,
+                report,
+                follow_links=follow_links,
+                get=get,
+                own=own,
+                mailbox_id=item.mailbox_id,
+            )
+        except Stopped:
+            raise
+        except Exception as exc:  # whatever it is, the rest of the mail is still read
+            if is_locked(exc):
+                raise
+            log.warning("An email couldn't be dealt with: %s", type(exc).__name__)
+            report.unfinished += 1
     account = profile.mail_account()
     if follow_links and account and own in (None, account.address):
         authserv = providers.authserv_ids(account)
         _try_again(profile, matcher, report, get, account.address, authserv, watch)
     return report
+
+
+# The check being stopped, or the profile's own files being out of reach: the email itself may be
+# fine, so it isn't given up on.
+NOT_THE_EMAILS_FAULT = (Stopped, sqlcipher3.OperationalError, OSError)
+KEPT_FINGERPRINTS = 5_000
+SLOW_SECONDS = 0.2  # of the computer's own work, on an email that turns out to be nobody's
+
+
+def _given_up_on(profile: Profile, digest: str, mailbox_id: str) -> bool:
+    row = profile.conn.execute(
+        "SELECT 1 FROM unreadable_mail WHERE sha256 = ? OR (mailbox_id = ? AND mailbox_id != '')",
+        (digest, mailbox_id),
+    ).fetchone()
+    return row is not None
+
+
+def _give_up_on(profile: Profile, digest: str, mailbox_id: str) -> None:
+    """Remember an email that can't be read, or that took long to read and is about no company
+    written to, so no later check tries again. Past the newest
+    `KEPT_FINGERPRINTS`, the oldest are forgotten: if one is still in the mailbox, the next check
+    tries it once more, gives up as quickly as the first time, and remembers it again."""
+    profile.conn.execute(
+        "INSERT OR IGNORE INTO unreadable_mail (sha256, mailbox_id, seen_at) VALUES (?, ?, ?)",
+        (digest, mailbox_id, clock.now().isoformat()),
+    )
+    profile.conn.execute(
+        "DELETE FROM unreadable_mail WHERE id <= (SELECT max(id) FROM unreadable_mail) - ?",
+        (KEPT_FINGERPRINTS,),
+    )
+
+
+def _cant_read(
+    profile: Profile,
+    matcher: Matcher,
+    raw: bytes,
+    digest: str,
+    own: str,
+    mailbox_id: str,
+    report: InboxReport,
+) -> None:
+    """An email nobody could read. If it says it's from a company, or carries a reference, the
+    person gets it. Nothing here parses it: only its first lines are looked at, as bytes."""
+    sender = parsing.top_sender(raw)
+    case = None if sender == own else matcher.match_unread(raw, sender)
+    with one_step(profile.conn):
+        _give_up_on(profile, digest, mailbox_id)
+        message_id = parsing.top_header(raw, "Message-ID")
+        if case is None or _seen(profile, digest) or (message_id and _seen(profile, message_id)):
+            report.unreadable += case is None and sender != own
+            return
+        case = get_case(profile.conn, case.id)
+        save_message(
+            profile,
+            case,
+            direction="in",
+            kind="reply",
+            raw=raw,
+            rfc_message_id=digest,
+            sender=sender,
+            subject="",
+            classification=json.dumps(
+                _stored(classifier.UNREAD, Origin(sender=senders.UNCONFIRMED))
+            ),
+        )
+        events.append(
+            profile.conn,
+            "reply_received",
+            case_id=case.id,
+            sender=sender,
+            reading=classifier.UNREAD.kind,
+            confident=False,
+        )
+        if case.status in AWAITING_REPLY:
+            transition(profile.conn, case, Status.REPLIED, reason="reply received")
+    report.replies.append(case.broker_name)
 
 
 @dataclass(frozen=True)
@@ -303,21 +402,56 @@ def handle(
     get: verify.Get | None = None,
     own: str | None = None,
     replayed: bool = False,
+    mailbox_id: str = "",
 ) -> None:
     """Read one email and act on it. Each message is handled once, however often it's seen.
 
     `replayed`: an old email, read again to rebuild a lost profile. Its links may have been
-    opened back then, so none of them is ever opened."""
+    opened back then, so none of them is ever opened.
+    `mailbox_id`: the mail provider's own name for it, if it has one.
+
+    Anyone can send an email, so nothing one does to Python stops the others being read: one
+    that can't be read is remembered by its fingerprint and passed by from then on."""
     if own is None:
         account = profile.mail_account()
         own = account.address if account else ""
     own = own.lower()
+    digest = hashlib.sha256(raw).hexdigest()
+    if _given_up_on(profile, digest, mailbox_id):
+        return
+    if _seen(profile, parsing.top_header(raw, "Message-ID") or digest):
+        return  # known before anything reads it
+    unmatched, began = report.unmatched, time.thread_time()
+    try:
+        _handle(profile, matcher, raw, digest, report, follow_links, get, own, replayed)
+    except NOT_THE_EMAILS_FAULT:
+        raise
+    except Exception as exc:  # RecursionError is one of these as well
+        log.warning("An email couldn't be read: %s", type(exc).__name__)
+        _cant_read(profile, matcher, raw, digest, own, mailbox_id, report)
+        return
+    if report.unmatched > unmatched and time.thread_time() - began > SLOW_SECONDS:
+        with one_step(profile.conn):
+            _give_up_on(profile, digest, mailbox_id)
+
+
+def _handle(
+    profile: Profile,
+    matcher: Matcher,
+    raw: bytes,
+    digest: str,
+    report: InboxReport,
+    follow_links: bool,
+    get: verify.Get | None,
+    own: str,
+    replayed: bool,
+) -> None:
     # Which provider's checks to believe goes with the mailbox the message was read from. An
     # extra mailbox is only ever iCloud or Yahoo, and neither can be relied on for this.
     main = profile.mail_account()
     authserv = providers.authserv_ids(main if main and main.address.lower() == own else None)
-    message = email.message_from_bytes(raw, policy=email.policy.default)
-    message_id = senders.raw_header(message, "Message-ID") or hashlib.sha256(raw).hexdigest()
+    message = parsing.parse(raw)
+    message_id = senders.raw_header(message, "Message-ID") or digest
     if _seen(profile, message_id):
         return
     sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
@@ -325,9 +459,11 @@ def handle(
     found = Found(message, message_id, sender)
     try:
         found = _read(matcher, found, addresses, authserv)
-    except Exception as exc:  # one email nobody can read mustn't keep the rest from being read
-        log.warning("An email couldn't be read: %s", type(exc).__name__)
+    except Exception as exc:  # its headers may still say whose it is
         case, proven = matcher.match(message, sender, raw.decode("latin-1"))
+        if case is None:
+            raise
+        log.warning("An email couldn't be read: %s", type(exc).__name__)
         found = replace(found, case=case, proven=proven, known=senders.UNCONFIRMED)
         if senders.checks_failed(message):
             found = replace(found, known=senders.FAILED)
@@ -480,12 +616,10 @@ def _html_links(message: EmailMessage) -> list[str]:
     """The links behind the words of an HTML email that comes with no plain text, or with plain
     text that has no address in it. Where there is one, that is the one to go by."""
     links: list[str] = []
-    for part in message.walk():
-        payload = part.get_payload(decode=True)
-        if part.get_content_maintype() != "text" or not isinstance(payload, bytes):
+    for kind, text in parsing.texts(message):
+        if not kind.startswith("text/"):
             continue
-        text = payload.decode(errors="replace")[: classifier.MAX_HTML]
-        if part.get_content_subtype() == "html":
+        if kind == "text/html":
             shown = classifier.links_in(classifier.own_words(text))
             links += [*shown, *(url for url, _words in verify.anchors(text, quoted=False))]
         elif classifier.links_in(classifier.own_words(text)):
@@ -513,14 +647,12 @@ def _own_parts(message: EmailMessage) -> tuple[str, str, list[tuple[str, str]]]:
     """The company's own words, subject included, from every readable part of the email; what it
     quotes, or seems to; and the links in it, each with the text it shows."""
     words, below, anchors = [senders.subject(message)], [], []
-    for part in message.walk():
-        payload = part.get_payload(decode=True)
-        if part.get_content_maintype() == "text" and isinstance(payload, bytes):
-            text = payload.decode(errors="replace")[: classifier.MAX_HTML]
+    for kind, text in parsing.texts(message):
+        if kind.startswith("text/"):
             own, quoted = classifier.split_quote(text)
             words.append(own)
             below.append(quoted)
-            if part.get_content_subtype() == "html":
+            if kind == "text/html":
                 anchors += verify.anchors(text)
     return "\n\n".join(words), "\n\n".join(below), anchors
 
@@ -739,7 +871,7 @@ def _try_again(
             raw = (profile.folder / path).read_bytes()
             if hashlib.sha256(raw).hexdigest() != sha256:
                 continue
-            message = email.message_from_bytes(raw, policy=email.policy.default)
+            message = parsing.parse(raw)
             sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
             found = Found(message, reading.rfc_message_id or "", sender)
             found = _read(matcher, found, addresses, authserv)
@@ -832,11 +964,11 @@ def _sent_on(profile: Profile, case: Case, message: EmailMessage) -> date:
     today = clock.local_date(tz)
     try:
         stamp = email.utils.parsedate_to_datetime(senders.raw_header(message, "Date"))
-    except (TypeError, ValueError, OverflowError):
+        if stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=UTC)  # as a rebuild reads it
+        day = clock.to_local_date(stamp, tz)  # "31 Dec 9999 -2300" is past the last day there is
+    except Exception:  # no date, or none anybody can make out
         return today
-    if stamp.tzinfo is None:
-        stamp = stamp.replace(tzinfo=UTC)  # as a rebuild reads it
-    day = clock.to_local_date(stamp, tz)
     earliest = case.last_request_on or today
     return day if earliest <= day <= today else today
 

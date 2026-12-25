@@ -81,9 +81,9 @@
     <div class="button-row"><button class="button secondary" type="submit" aria-label="Save daily check settings"{% if demo %} disabled aria-describedby="auto-demo"{% endif %}>Save</button>{{ saved_note("auto") }}</div>
     {% if demo %}<p class="muted small" id="auto-demo">The demo doesn't run a daily check, so there's nothing to save here.</p>{% endif %}
   </form>
-  <div class="notice{{ ' good' if last_run.when and 'Couldn' not in last_run.result else (' problem' if last_run.when else '') }}">
+  <div class="notice{{ ' good' if last_run.when and 'ouldn' not in last_run.result else (' problem' if last_run.result else '') }}">
     {{ icon("refresh-cw") }}
-    <p>{% if last_run.when %}<strong>Last check: {{ last_run.when }}.</strong> {{ last_run.result }}{% else %}Stealth hasn't checked by itself yet.{% endif %}</p>
+    <p>{% if last_run.when %}<strong>Last check: {{ last_run.when }}.</strong> {{ last_run.result }}{% else %}{{ last_run.result or "Stealth hasn't checked by itself yet." }}{% endif %}</p>
   </div>
 </section>
 

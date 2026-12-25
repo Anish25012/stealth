@@ -264,6 +264,8 @@ def _extra_mail(
         report.inbox.replies.extend(inbox.replies)
         report.inbox.bounces.extend(inbox.bounces)
         report.inbox.unmatched += inbox.unmatched
+        report.inbox.unreadable += inbox.unreadable
+        report.inbox.unfinished += inbox.unfinished
         report.inbox.resolved.extend(inbox.resolved)
         report.inbox.acknowledged.extend(inbox.acknowledged)
         report.inbox.verified.extend(inbox.verified)

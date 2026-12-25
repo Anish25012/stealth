@@ -7,8 +7,6 @@ HTML, and evidence paths are checked to stay inside the profile's folder.
 
 from __future__ import annotations
 
-import email
-import email.policy
 import hashlib
 import io
 import json
@@ -17,7 +15,8 @@ import zipfile
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from email.message import EmailMessage
+from email.message import EmailMessage, Message
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -30,7 +29,7 @@ from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
 from stealth.db import events
-from stealth.inbox import classifier, sender, verify
+from stealth.inbox import classifier, parsing, sender, verify
 from stealth.inbox.responses import Reading, latest_reading, reading_of, what_they_asked
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
@@ -290,7 +289,7 @@ class LastRun:
 def last_run(settings: Any) -> LastRun:
     """When Stealth last checked by itself, in words, in this computer's time zone."""
     if not settings.last_auto_run:
-        return LastRun("", "")
+        return LastRun("", settings.last_auto_result)  # none has got to its end
     when = datetime.fromisoformat(settings.last_auto_run).astimezone()
     today = clock.now().astimezone().date()
     if when.date() == today:
@@ -670,6 +669,32 @@ def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
     return "To use the link in this email, copy this address into your web browser:", link
 
 
+def _words(message: EmailMessage) -> str:
+    """The words of an email, to show. Raises if they can't be made out."""
+    part = message.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    try:
+        content = part.get_content()
+    except (LookupError, ValueError):  # letters in a set nobody has heard of
+        payload = part.get_payload(decode=True)
+        content = payload.decode(errors="replace") if isinstance(payload, bytes) else ""
+    if len(content) > classifier.MAX_HTML:
+        content = content[: classifier.MAX_HTML] + "\n(Only the start is shown.)"
+    return html_to_text(content) if part.get_content_type() == "text/html" else content
+
+
+def _date_shown(message: Message, raw: bytes) -> str:
+    value = sender.raw_header(message, "Date") or parsing.top_header(raw, "Date")
+    try:
+        parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return value  # shown as it is
+    except Exception:  # one the page would fail on
+        return ""
+    return value
+
+
 def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
     row = profile.conn.execute(
         "SELECT * FROM message WHERE id = ? AND case_id = ?", (message_id, case.id)
@@ -677,21 +702,20 @@ def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
     if row is None:
         raise ProfileError("That message isn't part of this case.")
     raw = _evidence_path(profile, row["path"]).read_bytes()
-    parsed: EmailMessage = email.message_from_bytes(raw, policy=email.policy.default)
-    body = ""
-    with suppress(LookupError, ValueError, AttributeError, TypeError):  # an odd email
-        body_part = parsed.get_body(preferencelist=("plain", "html"))
-        if body_part is not None:
-            content = body_part.get_content()
-            html = body_part.get_content_type() == "text/html"
-            body = html_to_text(content) if html else content
+    body = "(Stealth couldn't read this email. Open it in your own mailbox to read it.)"
+    # Nothing an email holds may stop the page being drawn, so its headers are read as they
+    # arrived, and any failure is only that part's.
+    message = Message()
+    with suppress(Exception):
+        message = parsing.parse(raw)
+        body = _words(message)
     reading = reading_of(row) if row["direction"] == "in" and row["classification"] else None
     link_note, link = link_to_use(case, reading)
     return ReadableMessage(
-        subject=str(parsed.get("Subject", "")),
-        sender=str(parsed.get("From", "")),
-        to=str(parsed.get("To", "")),
-        date=str(parsed.get("Date", "")),
+        subject=sender.shown(message, "Subject") or parsing.top_header(raw, "Subject"),
+        sender=sender.shown(message, "From") or parsing.top_header(raw, "From"),
+        to=sender.shown(message, "To") or parsing.top_header(raw, "To"),
+        date=_date_shown(message, raw),
         body=body.strip() or "(This message has no readable text.)",
         sha256=row["sha256"],
         verified=hashlib.sha256(raw).hexdigest() == row["sha256"],

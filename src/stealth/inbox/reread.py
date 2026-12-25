@@ -27,8 +27,6 @@ Nothing is sent, and nothing else changes. Without `live`, it only reports what 
 
 from __future__ import annotations
 
-import email
-import email.policy
 import json
 import logging
 from dataclasses import dataclass, field, replace
@@ -39,7 +37,7 @@ from stealth import autopilot
 from stealth.cases.engine import OUTCOMES, apply_outcome
 from stealth.cases.state import Case, Status, all_cases, transition
 from stealth.db import events
-from stealth.inbox import classifier
+from stealth.inbox import classifier, parsing
 from stealth.inbox.processor import (
     ACTS_ON,
     Matcher,
@@ -51,7 +49,7 @@ from stealth.inbox.processor import (
     _stored,
     outcome_of,
 )
-from stealth.inbox.sender import Origin, check, sent_to, subject
+from stealth.inbox.sender import UNCONFIRMED, Origin, check, sent_to, subject
 from stealth.mail.providers import authserv_ids
 from stealth.profiles.store import Profile
 from stealth.registry.loader import load_registry
@@ -183,8 +181,9 @@ def _finish_bringing_back(
 
 
 def _read(raw: bytes) -> tuple[EmailMessage, classifier.Classification]:
-    message = email.message_from_bytes(raw, policy=email.policy.default)
+    message = EmailMessage()
     try:
+        message = parsing.parse(raw)
         return message, classifier.classify(
             subject(message), _body_text(message), message, _html_links(message)
         )
@@ -208,7 +207,10 @@ class _Senders:
         if self.matcher is None:
             self.matcher = Matcher(self.profile, load_registry())
         account = self.profile.mail_account()
-        message = email.message_from_bytes(raw, policy=email.policy.default)
+        try:
+            message = parsing.parse(raw)
+        except Exception:  # nobody can read it, so nothing vouches for it either
+            return replace(origin, sender=UNCONFIRMED, addressed=False)
         domains = self.matcher.domains[case.id]
         return replace(
             origin,

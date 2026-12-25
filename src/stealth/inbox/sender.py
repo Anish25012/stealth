@@ -102,7 +102,12 @@ def _readable(value: str) -> str:
 
 def subject(message: Message) -> str:
     """The subject as a person reads it. Never raises: an odd one is shown as it arrived."""
-    value = raw_header(message, "Subject")[:MAX_HEADER]
+    return shown(message, "Subject")
+
+
+def shown(message: Message, name: str) -> str:
+    """The first header called `name`, only to show. Never raises, as `subject`."""
+    value = raw_header(message, name)[:MAX_HEADER]
     with suppress(HeaderParseError, LookupError, ValueError):
         value = _readable(str(make_header(decode_header(value))))
     return " ".join(value.split())
