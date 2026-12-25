@@ -48,7 +48,12 @@ def heard_by(beat: Callable[[], None]) -> Iterator[None]:
 
 
 class Watch:
-    """Does nothing but wait between emails. The app's own (`stealth_app.turn`) does more."""
+    """Does nothing but wait between emails. The app's own (`stealth_app.turn`) does more.
+
+    One of these lasts a whole check, whatever kinds of email it sends, so the wait between two
+    emails is the same between the last of one kind and the first of the next."""
+
+    _just_sent = False  # an email went, or was tried, and nothing has waited since
 
     def __init__(self, sleep: Callable[[float], None] | None = None) -> None:
         self._sleep = sleep
@@ -75,6 +80,19 @@ class Watch:
         """Asked before every email, form and link: whether this work may still do it."""
         self.check()
         return True
+
+    def sent(self) -> None:
+        """An email is going now, whether or not it arrives: the next one has to wait."""
+        self._just_sent = True
+
+    def next_email(self, wait: float, *, room: bool = True) -> bool:
+        """The safe point before an email, `wait` seconds after the last one, then whether to
+        carry on. `room` False: today's limit is reached, so nothing is going, and there is
+        nothing to wait for."""
+        waits = self._just_sent and room
+        if waits:
+            self._just_sent = False
+        return self.step(wait if waits else None)
 
     def step(self, seconds: float | None = None) -> bool:
         """A safe point, then whether to carry on. False means stop here and send nothing."""

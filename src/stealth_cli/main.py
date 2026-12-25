@@ -13,9 +13,10 @@ from contextlib import contextmanager
 from datetime import date
 from typing import Annotated, Any, ParamSpec, TypeVar
 
+import sqlcipher3
 import typer
 
-from stealth import __version__, autopilot, backup, checklist, cycle, emails
+from stealth import __version__, autopilot, backup, checklist, cycle, emails, unsure
 from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases
@@ -548,7 +549,13 @@ def autopilot_command(
         if turn is not None:
             if turn not in ("on", "off"):
                 raise StealthError("Say `stealth autopilot on` or `stealth autopilot off`.")
-            profile.save_settings(autopilot=turn == "on", autopilot_explained=True)
+            if turn == "off":
+                profile.hold_autopilot_off()  # at once, whatever the app is writing right now
+            try:
+                profile.save_settings(autopilot=turn == "on", autopilot_explained=True)
+            except sqlcipher3.OperationalError:
+                if turn == "on":
+                    raise
         if start is not None:
             profile.save_settings(autopilot_from=None if start == "now" else _iso_date(start))
         settings = profile.settings()
@@ -565,6 +572,38 @@ def autopilot_command(
         for item in done:
             when = item.at.astimezone().strftime("%Y-%m-%d %H:%M")
             typer.echo(f"  {when}  {item.case.broker_name}: {item.label.lower()} ({item.detail})")
+
+
+@app.command("unsure")
+@guarded
+def unsure_command(
+    broker: Annotated[str | None, typer.Argument(help="Broker id. Leave out to list.")] = None,
+    went: Annotated[
+        bool | None,
+        typer.Option("--went/--again", help="It went, or send it again."),
+    ] = None,
+    profile_id: ProfileOption = None,
+) -> None:
+    """Emails that may or may not have gone, because sending stopped partway."""
+    with _profile(profile_id) as profile:
+        found = unsure.find(profile)
+        if broker is not None:
+            found = [u for u in found if u.case.broker_id == broker]
+            if not found:
+                raise StealthError(f"No email to '{broker}' is in doubt.")
+        if broker is not None and went is not None:
+            if went:
+                unsure.it_went(profile, found[0])
+                typer.echo(f"Recorded: it went to {found[0].case.broker_name}.")
+            else:
+                unsure.send_again(profile, found[0])
+                typer.echo(f"{found[0].case.broker_name} can be sent it again.")
+            return
+    if not found:
+        typer.echo("No email is in doubt.")
+    for item in found:
+        typer.echo(f"{item.case.broker_name}: {item.what} may or may not have gone.")
+        typer.echo(f"  stealth unsure {item.case.broker_id} --went   (or --again)")
 
 
 @app.command("cycle")

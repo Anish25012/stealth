@@ -7,9 +7,11 @@ opaque ids, so nothing personal is readable without a key.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
+import os
 import sys
 import uuid
 from collections.abc import Iterator
@@ -25,7 +27,7 @@ from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
 from stealth.core.secrets import SecretStore
 from stealth.db import events
-from stealth.db.connection import Connection, migrate, open_db
+from stealth.db.connection import Connection, migrate, one_step, open_db
 from stealth.profiles import keys
 from stealth.profiles.models import DEFAULT_SETTINGS, MailAccount, Person, Settings
 
@@ -156,7 +158,52 @@ class Profile:
             r["key"]: json.loads(r["value"])
             for r in self.conn.execute("SELECT key, value FROM setting")
         }
+        if self.autopilot_held_off():
+            stored["autopilot"] = False  # switched off, whatever has been saved so far
         return Settings(**{**DEFAULT_SETTINGS, **stored})
+
+    # Switching Autopilot off has to work at once and for good, even while something else is
+    # writing to the database and even if Stealth is closed the next moment. So "off" is first a
+    # small file beside the database, which everything that reads the settings goes by, and the
+    # file goes once the setting itself is saved, or Autopilot is switched on again.
+
+    @property
+    def _off_file(self) -> Path:
+        return self.folder / AUTOPILOT_OFF_FILE
+
+    def autopilot_held_off(self) -> bool:
+        """Whether Autopilot was switched off and the setting itself isn't saved yet."""
+        return self._off_file.exists()
+
+    def hold_autopilot_off(self) -> None:
+        """Autopilot is off from now on: on the disk when this returns, without the database."""
+        partial = self.folder / f"{AUTOPILOT_OFF_FILE}.{uuid.uuid4().hex}.part"
+        try:
+            with open(partial, "w", encoding="utf-8") as file:
+                file.write(f"{uuid.uuid4().hex}\n")  # so that one press isn't taken for another
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(partial, self._off_file)
+        finally:
+            partial.unlink(missing_ok=True)
+
+    def settle_autopilot_off(self) -> None:
+        """Save the setting for `hold_autopilot_off`, unless it is on again by now. Whoever
+        writes it has the database to itself, so this can't undo a newer "on"."""
+        with one_step(self.conn):
+            pressed = self._pressed_off()
+            if pressed is None:
+                return
+            self._store_settings({"autopilot": False})
+        with contextlib.suppress(OSError):  # held by something: it only says "off" again
+            if self._pressed_off() == pressed:
+                self._off_file.unlink(missing_ok=True)
+
+    def _pressed_off(self) -> str | None:
+        try:
+            return self._off_file.read_text("utf-8")
+        except FileNotFoundError:
+            return None
 
     def save_settings(self, **changes: Any) -> None:
         count = changes.get("forms_approved", 0)
@@ -172,6 +219,16 @@ class Profile:
         for key in changes:
             if key not in DEFAULT_SETTINGS:
                 raise ProfileError(f"Unknown setting: {key}")
+        if changes.get("autopilot") is True:
+            with one_step(self.conn):
+                self._store_settings(changes)
+                self._off_file.unlink(missing_ok=True)  # if it can't go, nothing is saved
+            return
+        self._store_settings(changes)
+        if "autopilot" in changes:
+            self.settle_autopilot_off()
+
+    def _store_settings(self, changes: dict[str, Any]) -> None:
         # One statement, so they are all saved or none is, whatever else is being written.
         rows = [part for key, value in changes.items() for part in (key, json.dumps(value))]
         if rows:
@@ -256,6 +313,7 @@ class Profile:
         self._list_mailbox_secrets([kept for kept in self.mailbox_secrets() if kept != name])
 
 
+AUTOPILOT_OFF_FILE = "autopilot-off"
 DELETING = ".deleting-"  # before a profile's id: its folder on the way out, never opened
 HALF_DELETED = "Stealth stopped while it was deleting this person."
 

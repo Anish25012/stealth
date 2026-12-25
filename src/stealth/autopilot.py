@@ -36,6 +36,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
+from stealth.cases import deliveries
 from stealth.cases.state import Case, Status, all_cases, find_case, get_case, transition
 from stealth.db import events
 from stealth.profiles.models import Settings
@@ -96,23 +97,14 @@ def queued_it(profile: Profile, case: Case) -> bool:
     return bool(moves) and moves[-1]["actor"] == ACTOR
 
 
-def stand_down(profile: Profile) -> list[str]:
-    """Autopilot is off: everything it had lined up and not sent waits for the person instead.
-
-    A letter it queued goes back to "Waiting for your OK", keeping any new address it was given.
-    A request it was about to send from another of the person's addresses is taken back, so they
-    are asked. Anything the person approved stays as it is. Safe to call again. Returns the
-    companies it held."""
+def lined_up(profile: Profile) -> tuple[list[Case], list[tuple[int, str]]]:
+    """What Autopilot has queued and not sent: letters, and requests from the person's other
+    addresses (case and address)."""
     conn = profile.conn
-    held = []
-    for case in all_cases(conn):
-        if queued_it(profile, case):
-            transition(conn, case, Status.DRAFT, reason="Autopilot was switched off")
-            held.append(case.broker_name)
-    rows = conn.execute(
-        "SELECT case_id, address FROM sender_request WHERE state = 'queued'"
-    ).fetchall()
-    for row in rows:
+    going = {d.case_id for d in deliveries.under_way(conn)}
+    letters = [c for c in all_cases(conn) if c.id not in going and queued_it(profile, c)]
+    requests = []
+    for row in conn.execute("SELECT case_id, address FROM sender_request WHERE state = 'queued'"):
         asked = [
             e
             for e in events.for_case(conn, row["case_id"])
@@ -120,11 +112,30 @@ def stand_down(profile: Profile) -> list[str]:
             and row["address"] in e["payload"].get("addresses", [])
         ]
         if asked and asked[-1]["actor"] == ACTOR:
-            conn.execute(
-                "DELETE FROM sender_request WHERE case_id = ? AND address = ? AND state = 'queued'",
-                (row["case_id"], row["address"]),
-            )
-            held.append(get_case(conn, row["case_id"]).broker_name)
+            requests.append((row["case_id"], row["address"]))
+    return letters, requests
+
+
+def stand_down(profile: Profile) -> list[str]:
+    """Autopilot is off: everything it had lined up and not sent waits for the person instead.
+
+    A letter it queued goes back to "Waiting for your OK", keeping any new address it was given.
+    A request it was about to send from another of the person's addresses is taken back, so they
+    are asked. Anything the person approved stays as it is, and so does a letter that is on its
+    way or may have gone: only its answer, or the person, can say. Safe to call again. Returns
+    the companies it held."""
+    conn = profile.conn
+    held = []
+    letters, requests = lined_up(profile)
+    for case in letters:
+        transition(conn, case, Status.DRAFT, reason="Autopilot was switched off")
+        held.append(case.broker_name)
+    for case_id, address in requests:
+        conn.execute(
+            "DELETE FROM sender_request WHERE case_id = ? AND address = ? AND state = 'queued'",
+            (case_id, address),
+        )
+        held.append(get_case(conn, case_id).broker_name)
     return held
 
 

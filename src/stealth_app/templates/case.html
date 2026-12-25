@@ -7,6 +7,8 @@
 {% if offer %}<p><a href="/settings#forms-h">You've approved {{ settings.forms_approved }} forms. Stealth can send them by itself from now on, if you'd like.</a></p>{% endif %}
 {% endif %}
 {% set actions %}
+  {% if unsure %}{% include "_may_have_gone.html" %}{% endif %}
+
   {% if case.status.value == "draft" and info.group == "approve" %}
   <section class="card attention" aria-labelledby="draft-h">
     <h2 id="draft-h">This letter is waiting for your OK</h2>
@@ -73,7 +75,7 @@
   </section>
   {% endif %}
 
-  {% if draft %}
+  {% if draft and not unsure and not sending %}
   <section class="card" aria-labelledby="respond-h">
     <h2 id="respond-h">{% if asked == "id" %}Answer their request for ID{% else %}Send them the details they asked for{% endif %}</h2>
     <p>Stealth has written this for you. It goes to {{ draft["To"] }}, in reply to their email, and
@@ -199,7 +201,7 @@
 {% endset %}
 
 {% set skip %}
-  {% if can_skip %}
+  {% if can_skip and not sending %}
   <section class="card quiet" aria-labelledby="skip-h">
     <h2 id="skip-h">Don't contact this company</h2>
     <p class="muted small">Stealth won't write to them. A skipped company can't be brought back from the app yet.</p>

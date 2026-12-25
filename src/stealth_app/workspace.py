@@ -27,7 +27,7 @@ from stealth.core import clock
 from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.paths import app_home, remove_folder
 from stealth.core.secrets import KeyringStore, MemoryStore
-from stealth.core.watch import still_working
+from stealth.core.watch import Stopped, still_working
 from stealth.custom import policy_fetch
 from stealth.custom.blocklist import Blocklist, FeedBlocklist, FixedBlocklist
 from stealth.custom.policy_fetch import Page
@@ -79,17 +79,17 @@ class Review:
 
 
 class OffSwitch:
-    """Who has just switched Autopilot off, kept in memory as well as in their settings.
+    """Who has just switched Autopilot off, while the setting itself waits to be saved.
 
-    A check asks before every email (`AppWatch.autopilot_off`), so it stops from the moment the
-    button is pressed, even if the setting can't be saved until something else has finished
-    writing. Then `save_later` keeps trying, unless it is switched back on."""
+    What makes "off" last is the file `Profile.hold_autopilot_off` writes before the page says
+    anything. This is the same thing in memory, so a check hears of it even if that file couldn't
+    be written, and the thread that saves the setting once the database is free. Nothing here
+    ever waits for that thread: a page that switches Autopilot back on isn't held up by it."""
 
     RETRY = 0.5  # seconds between tries
 
     def __init__(self) -> None:
         self._off: set[str] = set()
-        self._guard = threading.Lock()  # so a late "off" can't undo a newer "on"
 
     def __contains__(self, profile_id: str) -> bool:
         return profile_id in self._off
@@ -103,29 +103,31 @@ class OffSwitch:
 
     @contextmanager
     def switching_on(self, profile_id: str) -> Iterator[None]:
-        with self._guard:
+        """It counts as on from here, unless saving that doesn't work."""
+        was_off = profile_id in self._off
+        self._off.discard(profile_id)
+        try:
             yield
-            self._off.discard(profile_id)
+        except BaseException:
+            if was_off:
+                self._off.add(profile_id)
+            raise
 
     def save_later(self, save: Callable[[], None], profile_id: str) -> threading.Thread:
-        """Keep trying `save` until it works, unless Autopilot is switched on again."""
+        """Keep trying `save` until it works, unless Autopilot is switched on again. `save`
+        must itself leave alone anything newer (`Profile.settle_autopilot_off` does)."""
 
         def run() -> None:
-            while True:
-                with self._guard:
-                    if profile_id not in self._off:
-                        return
-                    try:
-                        save()
-                    except sqlcipher3.OperationalError:
-                        pass  # still being written to
-                    except Exception:  # it stays off in memory, and the next check saves it
-                        log.exception("couldn't save that Autopilot is off")
-                        return
-                    else:
-                        self._off.discard(profile_id)
-                        return
-                time.sleep(self.RETRY)
+            while profile_id in self._off:
+                try:
+                    save()
+                except sqlcipher3.OperationalError:
+                    time.sleep(self.RETRY)  # still being written to
+                except Exception:  # it stays off all the same, and the next check saves it
+                    log.exception("couldn't save that Autopilot is off")
+                    return
+                else:
+                    self._off.discard(profile_id)
 
         thread = threading.Thread(target=run, name="stealth-autopilot-off", daemon=True)
         thread.start()
@@ -344,6 +346,7 @@ class Job:
     error: str | None = None
     hint: str | None = None
     next_url: str = "/"
+    late: bool = False  # let go of, and not heard from since: it may still finish
     hold: Hold | None = field(default=None, repr=False)  # its turn, while it runs
 
 
@@ -403,14 +406,20 @@ class Jobs:
                 job.hold.free_if_stuck()
                 if job.hold.stuck:  # its thread may never come back to say so
                     self._took_too_long(job)
+                    job.late = True
                     continue
             return job
         return None
 
     @staticmethod
     def _took_too_long(job: Job) -> None:
+        """Nobody waits for it any more. While it is `late`, its page doesn't say it failed: an
+        email that was on its way may still go, and then `_run` says so."""
         job.state, job.error = "failed", "This took too long, so Stealth let go of it."
-        job.hint = "Nothing else is held up. You can try again."
+        job.hint = (
+            "Nothing else is held up. If an email was on its way, Stealth never sends it twice: "
+            "look under Needs you before you try again."
+        )
 
     def start(
         self,
@@ -447,7 +456,9 @@ class Jobs:
         try:
             with job.hold:
                 work(job)
-            job.state = "done"
+            job.state, job.error, job.hint = "done", None, None  # late, perhaps, but it worked
+        except Stopped:
+            self._took_too_long(job)
         except StealthError as exc:
             job.state, job.error, job.hint = "failed", exc.message, exc.hint
             if isinstance(exc, DatabaseKeyError):
@@ -457,8 +468,8 @@ class Jobs:
             job.state = "failed"
             job.error = "Something went wrong inside Stealth."
             job.hint = "Details were saved to Stealth's log. The Help page shows how to send them."
-        if job.hold.stuck:
-            self._took_too_long(job)
+        finally:
+            job.late = False
 
     def wait(self, job_id: str, timeout: float = 30.0) -> Job:
         """Block until a job finishes. For tests."""

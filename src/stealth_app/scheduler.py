@@ -28,6 +28,7 @@ from stealth.core.watch import READING, Stopped
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth_app import monthly, tasks, updates, views
+from stealth_app.turn import STUCK_AFTER, Hold
 from stealth_app.workspace import BACKUP_PATIENCE, Workspace, watch_for
 
 log = logging.getLogger("stealth.scheduler")
@@ -35,6 +36,7 @@ log = logging.getLogger("stealth.scheduler")
 TICK_SECONDS = 300  # how often to look; a check is due at most once a day
 STARTUP_GRACE = timedelta(seconds=90)  # let the network come up after the computer starts
 RETRY_AFTER = timedelta(minutes=30)  # after "couldn't connect", before trying again
+LOOK_AFTER_SECONDS = 60  # how often to see whether the thread doing all this has got stuck
 
 Notify = Callable[[str, str], None]  # (title, message)
 
@@ -97,15 +99,50 @@ class Scheduler:
         self._retry_at: dict[str, datetime] = {}
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._hold: Hold | None = None  # the turn that thread has, or last had
+        self._retired: set[threading.Thread] = set()  # stuck, and replaced
 
     # Running in the background -------------------------------------------------------------
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._loop, name="stealth-scheduler", daemon=True)
         self._thread.start()
+        threading.Thread(target=self._look_after, name="stealth-look-after", daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
+
+    def _look_after(self) -> None:
+        while not self._stop.wait(LOOK_AFTER_SECONDS):
+            self.replace_if_stuck()
+
+    def replace_if_stuck(self) -> bool:
+        """If the thread doing the checks never comes back from one, another takes over, so the
+        next day's check still happens. The stuck one can't send anything more: its turn has
+        gone, which it finds out before its next email, and then it ends."""
+        hold, thread = self._hold, self._thread
+        if hold is None or thread is None:
+            return False
+        hold.free_if_stuck()
+        if not hold.stuck or not thread.is_alive():
+            return False
+        log.warning("the daily check got stuck: another thread takes over")
+        self._retired.add(thread)
+        self._hold = None
+        if hold.whose is not None:
+            self._retry_at[hold.whose] = self.now() + RETRY_AFTER
+        self._thread = threading.Thread(target=self._loop, name="stealth-scheduler", daemon=True)
+        self._thread.start()
+        return True
+
+    def _is_retired(self) -> bool:
+        return threading.current_thread() in self._retired
+
+    def _take(self, *, patience: float | None = STUCK_AFTER, alone: bool = False) -> Hold | None:
+        hold = self.workspace.lock.take(patience=patience, alone=alone)
+        if threading.current_thread() is self._thread:
+            self._hold = hold
+        return hold
 
     @property
     def update_check_pending(self) -> bool:
@@ -115,7 +152,7 @@ class Scheduler:
     def _loop(self) -> None:
         self._updates(self.now())
         self._stop.wait(STARTUP_GRACE.total_seconds())
-        while not self._stop.is_set():
+        while not self._stop.is_set() and not self._is_retired():
             try:
                 self.tick()
             except Exception:  # one bad tick must not end daily checks for good
@@ -138,6 +175,8 @@ class Scheduler:
             if outcome.ran and outcome.notify:
                 self.notify(f"Stealth: {outcome.name}", outcome.result)
             outcomes.append(outcome)
+            if self._is_retired():
+                break  # another thread does the rest
             self._announce_report(profile_id)
             self._check_breaches(profile_id, now)
             self._back_up(profile_id, now)
@@ -148,7 +187,7 @@ class Scheduler:
         """The weekly encrypted backup to Google Drive. A failure says so once, then retries."""
         if self.backups is None:
             return
-        hold = self.workspace.lock.take(patience=BACKUP_PATIENCE)
+        hold = self._take(patience=BACKUP_PATIENCE)
         if hold is None:
             return  # busy: the next tick will do it
         try:
@@ -177,7 +216,7 @@ class Scheduler:
         """Check Have I Been Pwned when it's due. New breaches become alerts for the tray."""
         if self.breach_provider is None or now < self._breach_retry_at.get(profile_id, now):
             return
-        hold = self.workspace.lock.take()
+        hold = self._take()
         if hold is None:
             return  # busy: the next tick will do it
         try:
@@ -213,7 +252,7 @@ class Scheduler:
 
     def _announce_alerts(self, profile_id: str) -> None:
         """Raise reminders that are due, and show each new alert in the tray once."""
-        hold = self.workspace.lock.take()
+        hold = self._take()
         if hold is None:
             return  # busy: the next tick will do it
         try:
@@ -258,7 +297,7 @@ class Scheduler:
 
     def _announce_report(self, profile_id: str) -> None:
         """Once a month, say that last month's report is ready. Only once, even across restarts."""
-        hold = self.workspace.lock.take()
+        hold = self._take()
         if hold is None:
             return  # busy: the next tick will do it
         try:
@@ -278,7 +317,7 @@ class Scheduler:
 
     def _check(self, profile_id: str, now: datetime, *, force: bool) -> Outcome:
         # Not in a gap in something else: that would be two lots of letters at once.
-        hold = self.workspace.lock.take(alone=True)
+        hold = self._take(alone=True)
         if hold is None:
             return Outcome(profile_id, "", False, "Busy with something else; trying again soon.")
         with hold, self.workspace.store.open(profile_id) as profile:
@@ -319,6 +358,9 @@ class Scheduler:
                 log.info("scheduled check couldn't connect: %s", exc.message)
                 return Outcome(profile_id, name, False, exc.message)
             except MailAuthError as exc:
+                if hold.stuck:  # as below: it was let go of before this came back
+                    self._retry_at[profile_id] = now + RETRY_AFTER
+                    return Outcome(profile_id, name, False, exc.message)
                 # Retrying won't help until the person fixes the password: say so once a day.
                 result = f"Couldn't sign in to your email. {exc.hint or exc.message}"
                 profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)

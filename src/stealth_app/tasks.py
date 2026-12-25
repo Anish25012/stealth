@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import quote, urlsplit
 
-from stealth import autopilot, relevance, senders
+from stealth import autopilot, relevance, senders, unsure
 from stealth.cases.state import Case, Status
 from stealth.custom import store as custom
 from stealth.db import events
@@ -443,6 +443,22 @@ def build(
         else set()
     )
     handled = set()
+    for email in unsure.find(profile):
+        handled.add(email.case.id)
+        name = email.case.broker_name
+        found.append(
+            Task(
+                f"unsure-{email.case.id}",
+                name,
+                DECISION,
+                f"Sending stopped partway for {name}, so the email may or may not have gone. "
+                "Say what happened.",
+                1,
+                "Open",
+                _case_url(email.case),
+                why=[f"It was {email.what}. Stealth won't send it again by itself."],
+            )
+        )
     for item in senders.wanted(profile):
         case = item.case
         if item.missing:

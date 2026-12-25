@@ -51,76 +51,171 @@ const showWork = (doing) => {
 })();
 
 const turnTaken = new WeakSet(); // forms whose turn has come: the next submit goes through
-const turnWaits = new WeakMap(); // forms waiting, and how to stop
+let turnWait = null; // the one form waiting on this page, its button, and how to call it off
+const CALLED_OFF = "Nothing was changed.";
+let cameBack = -Infinity; // when the person came back to this window, if they had left it
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) cameBack = performance.now();
+});
 const pauseFor = (ms) => new Promise((done) => setTimeout(done, ms));
+// What can't be undone (a letter sent, a person deleted) goes only while the person can see it
+// waiting. The same list as FINAL in dashboard.py, and a test keeps them the same.
+const FINAL = [
+  "/approve",
+  "/cycle",
+  "/people/delete",
+  "/setup/restore",
+  "/updates/install",
+  "/details/remove",
+  "/details/follow-up",
+  "/details/follow-up/again",
+  "/companies/add",
+  "/companies/add/[^/]+",
+  "/companies/add/[^/]+/forget",
+  "/cases/[^/]+/complain",
+  "/cases/[^/]+/respond",
+  "/cases/[^/]+/skip",
+  "/cases/[^/]+/outcome",
+  "/cases/[^/]+/form-done",
+  "/cases/[^/]+/unsure",
+  "/forms/[^/]+/send",
+  "/forms/[^/]+/sent",
+  "/old-accounts/[^/]+/delete",
+  "/recovery/[^/]+/delete",
+  "/recovery/[^/]+/log/[^/]+/delete",
+  "/protect/cifas/forget",
+  "/protect/breaches/key/forget",
+];
+const finalPaths = new RegExp(`^(?:${FINAL.join("|")})$`);
+const isFinal = (form) => finalPaths.test((form.getAttribute("action") || "").split("?")[0]);
+const wordsOf = (button) => button?.textContent.trim().replace(/\s+/g, " ") || "";
 function ourTurn(form, button) {
-  if ("anytime" in form.dataset && !("waits" in (button?.dataset || {}))) return true;
   if (form.dataset.sent) return true; // a second press, dropped below
   if (turnTaken.delete(form)) return true;
-  if (!turnWaits.has(form)) waitForTurn(form, button);
+  if (form.dataset.anytime === "always") return true; // switching Autopilot off, whatever waits
+  if (turnWait && turnWait.form !== form) {
+    // One wait on a page: the first to go would leave the page, and lose the other.
+    toast("One thing at a time: Stealth is still saving your last change.", "waiting");
+    return false;
+  }
+  if (turnWait && turnWait.button === button) return false; // the same press again
+  turnWait?.stop(); // another button on the same form: that is what the person wants now
+  if ("anytime" in form.dataset && !("waits" in (button?.dataset || {}))) return true;
+  waitForTurn(form, button);
   return false;
 }
 async function waitForTurn(form, button) {
   const alone = "alone" in form.dataset && !("gap" in (button?.dataset || {}));
-  const page = "busy" in form.dataset; // the page that is only for waiting
-  const wait = { over: false };
-  turnWaits.set(form, wait);
-  const stop = () => {
+  const final = isFinal(form);
+  const page = "busy" in form.dataset && !final; // the page that is only for waiting
+  // The sheet this was pressed in: closing it, by any route, calls the wait off.
+  const sheet = form.closest("dialog") || button?.closest("dialog");
+  const wait = { form, button, over: false };
+  turnWait = wait;
+  // `said` is false when there's nothing to say: its turn has come, or another button took over.
+  const stop = (said = false) => {
+    if (wait.over) return;
     wait.over = true;
-    wait.note?.remove();
-    turnWaits.delete(form);
-    removeEventListener("pagehide", stop);
+    if (turnWait === wait) turnWait = null;
+    removeEventListener("pagehide", leave);
+    sheet?.removeEventListener("close", calledOff);
+    if (said && wait.note) sayCalledOff(wait.note);
+    else if (said) toast(CALLED_OFF, "waiting"); // called off before there was time for a note
+    else wait.note?.remove();
   };
-  addEventListener("pagehide", stop);
+  const calledOff = () => stop(true);
+  const leave = () => {
+    if (wait.note || page) remember("stealth-called-off", "1"); // the next page says so
+    stop();
+  };
+  wait.stop = stop;
+  addEventListener("pagehide", leave);
+  sheet?.addEventListener("close", calledOff);
   let now = await askStatus(alone ? "?alone=1" : "");
-  while (now?.busy && !wait.over) {
+  // Back at the window: long enough to see that it is waiting, and to press Cancel.
+  const outOfSight = () => final && (document.hidden || performance.now() - cameBack < 3000);
+  while (!wait.over && (now?.busy || (wait.note && (outOfSight() || (final && !now))))) {
     if (page) {
       const line = document.querySelector("[data-busy-now]");
-      if (line.textContent !== now.say) line.textContent = now.say;
+      if (now && line.textContent !== now.say) line.textContent = now.say;
     } else {
-      wait.note ??= waitingNote(button, stop);
-      const saves = /^\s*(save|add|change|remove)\b/i.test(button?.textContent || "");
+      wait.note ??= waitingNote(button, calledOff);
+      const saves = /^(save|add|change)\b/i.test(wordsOf(button));
+      const what = wordsOf(button) ? `\u201c${wordsOf(button)}\u201d` : "This";
       const text =
-        `${now.say} ${saves ? "Your change will be saved" : "This will go ahead"} as soon as ` +
+        `${now?.say || "Stealth is finishing something else."} ` +
+        `${saves && !final ? "Your change will be saved" : `${what} will go ahead`} as soon as ` +
         `${alone ? "that's done" : "there's a gap"}. Keep this page open.`;
-      if (!wait.note.isConnected) placeNote(form, button, wait.note); // a page that updates itself drops it
+      // (A page that updates itself drops the note.)
+      if (!wait.note.isConnected) placeNote(form, button, wait.note);
       const line = wait.note.querySelector("p");
       if (line.textContent !== text) line.textContent = text;
     }
     await pauseFor(1000);
-    if (!form.isConnected) stop();
+    if (!form.isConnected) calledOff();
     if (!wait.over) now = await askStatus(alone ? "?alone=1" : "?want=1");
   }
   if (wait.over) return;
+  if (!form.isConnected || (sheet && !sheet.open)) return calledOff();
   stop();
   turnTaken.add(form);
   form.requestSubmit(button?.isConnected && button.form === form ? button : null);
   turnTaken.delete(form); // still there if the browser found a field to put right
 }
-function waitingNote(button, stop) {
+function waitingNote(button, calledOff) {
   const note = document.createElement("div");
   note.className = "waiting-turn";
   note.innerHTML =
     `<span class="spinner" aria-hidden="true"></span><p role="status"></p>` +
     `<button class="button secondary small" type="button"></button>`;
   const cancel = note.querySelector("button");
-  cancel.textContent = /^\s*save\b/i.test(button?.textContent || "") ? "Don't save" : "Cancel";
+  cancel.textContent = /^save\b/i.test(wordsOf(button)) ? "Don't save" : "Cancel";
   cancel.addEventListener("click", () => {
-    stop();
+    calledOff();
     button?.focus();
   });
   return note;
 }
+function sayCalledOff(note) {
+  if (!note.isConnected || !note.getClientRects().length) {
+    note.remove(); // it was in a sheet that has closed
+    return toast(CALLED_OFF, "waiting");
+  }
+  // In the same line that said it was waiting: a screen reader is listening to it already.
+  note.className = "called-off";
+  note.querySelectorAll(".spinner, button").forEach((part) => part.remove());
+  note.querySelector("p").textContent = CALLED_OFF;
+  setTimeout(() => note.remove(), 6000);
+}
+function remember(key, value) {
+  try {
+    sessionStorage.setItem(key, value);
+  } catch {
+    // no storage: nothing is said, and still nothing was changed
+  }
+}
 function placeNote(form, button, note) {
   // Right under the button pressed, or under the form if its buttons have no row of their own.
+  document.querySelectorAll(".called-off").forEach((old) => old.remove());
   const row = button?.closest(".button-row");
   (row && row !== form && form.contains(row) ? row : form).after(note);
 }
 // The page for a form that was sent but had to wait: it goes again by itself when it can. Not
-// for ever, though, if it keeps coming back here: then it's up to "Try again".
+// for ever, though, if it keeps coming back here: then it's up to "Try again". And never by
+// itself for what can't be undone: the page says when it can go, and the person presses.
 (() => {
   const form = document.querySelector("form[data-busy]");
   if (!form) return;
+  if (isFinal(form)) {
+    const line = document.querySelector("[data-busy-now]");
+    const look = async () => {
+      const now = turnWait ? null : await askStatus("alone" in form.dataset ? "?alone=1" : "");
+      const text = now?.busy ? now.say : "Stealth is ready when you are.";
+      if (now && !turnWait && line.textContent !== text) line.textContent = text;
+      setTimeout(look, 2000);
+    };
+    return void setTimeout(look, 1000);
+  }
   const key = `stealth-again:${form.getAttribute("action")}`;
   let tries = 0;
   try {
@@ -139,8 +234,11 @@ function placeNote(form, button, note) {
 // the page that follows.
 document.addEventListener("submit", (event) => {
   const form = event.target;
-  if (form.method !== "post" || form.matches(".theme-switch, .theme-choice")) return;
-  if (!ourTurn(form, event.submitter)) return void event.preventDefault();
+  // A button that only closes its sheet has a method of its own, and never waits.
+  const button = event.submitter;
+  const method = button?.hasAttribute("formmethod") ? button.formMethod : form.method;
+  if (method !== "post" || form.matches(".theme-switch, .theme-choice")) return;
+  if (!ourTurn(form, button)) return void event.preventDefault();
   if (form.dataset.sent) return void event.preventDefault();
   queueMicrotask(() => {
     if (event.defaultPrevented) return;
@@ -261,6 +359,14 @@ function toast(text, tone = "good") {
 }
 (() => {
   let done = null;
+  try {
+    if (sessionStorage.getItem("stealth-called-off")) {
+      sessionStorage.removeItem("stealth-called-off");
+      toast("You left that page before it was done, so nothing was changed.", "waiting");
+    }
+  } catch {
+    // no storage
+  }
   if (document.querySelector("[data-busy-now]")) return; // it hasn't happened yet: keep it
   try {
     done = sessionStorage.getItem("stealth-done");

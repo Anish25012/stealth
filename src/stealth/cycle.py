@@ -6,12 +6,15 @@ yesterday.
 
 from __future__ import annotations
 
+import contextlib
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
 from email.message import EmailMessage
 from pathlib import Path
+
+import sqlcipher3
 
 from stealth import addresses, autopilot, emails, followups, reach, relevance, senders
 from stealth.cases import deadlines, engine
@@ -187,13 +190,11 @@ def _send_complaints(
     report.complaints_held = max(0, len(due) - remaining)
     failed = 0
     todays = due[:remaining]
-    attempted = False
     for number, listed in enumerate(todays):
         delay = settings.send_delay_seconds
         watch.progress(number, len(todays), delay + SEND_SECONDS)
-        if not watch.step(delay if attempted else None):
+        if not watch.next_email(delay):
             return
-        attempted = False
         # The person may have changed the setting, or dealt with the company, meanwhile.
         settings = profile.settings()
         if not automatic(settings):
@@ -209,7 +210,7 @@ def _send_complaints(
         if used >= settings.daily_send_limit:
             report.complaints_held += len(todays) - number
             return
-        attempted = True
+        watch.sent()
         grievance = engine.REFUSED if case.status is Status.REFUSED else NO_REPLY
         actor = autopilot.ACTOR if on_autopilot else "stealth"
         try:
@@ -312,9 +313,10 @@ def run_cycle(
     """
     report = CycleReport()
     watch = watch or Watch(sleep)
-    if watch.autopilot_off() and autopilot.is_on(profile.settings()):
-        profile.save_settings(autopilot=False)  # switched off, and the saving of it was held up
-    on_autopilot = autopilot.is_on(profile.settings())
+    if profile.autopilot_held_off():  # switched off, and the saving of it was held up
+        with contextlib.suppress(sqlcipher3.OperationalError):  # still held up: off all the same
+            profile.settle_autopilot_off()
+    on_autopilot = autopilot.is_on(profile.settings()) and not watch.autopilot_off()
     if not on_autopilot:
         autopilot.stand_down(profile)
     guard = Guard(watch, profile, on_autopilot=on_autopilot)

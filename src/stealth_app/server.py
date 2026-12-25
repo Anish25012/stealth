@@ -36,6 +36,7 @@ from starlette.responses import Response
 from stealth import __version__
 from stealth.core.errors import DatabaseKeyError, StealthError
 from stealth.core.logging_scrub import scrub
+from stealth.db.connection import is_locked
 from stealth_app import (
     dashboard,
     details,
@@ -48,7 +49,7 @@ from stealth_app import (
     setup_wizard,
     styleguide,
 )
-from stealth_app.turn import BusyError
+from stealth_app.turn import BusyError, Status
 from stealth_app.workspace import Workspace, unlock_hint
 
 log = logging.getLogger("stealth.app.server")
@@ -155,10 +156,13 @@ def busy_page(request: Request, exc: BusyError) -> Response:
         action=request.url.path + query,
         fields=[] if secret else fields,
         secret=secret,
+        final=dashboard.final_action(request.url.path, form) if posted else "",
     )
 
 
 def error_page(request: Request, exc: BaseException) -> Response:
+    if is_locked(exc):  # something else is writing: "not now", never "went wrong"
+        exc = BusyError(Status(busy=True))
     if isinstance(exc, BusyError):
         try:
             return busy_page(request, exc)
