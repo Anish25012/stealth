@@ -9,6 +9,7 @@ import logging
 import re
 import threading
 import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -30,7 +31,7 @@ from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.profiles.models import MailAccount, Person
 from stealth_app import app_update, autostart, updates
 from stealth_app.scheduler import STARTUP_GRACE, Scheduler
-from stealth_app.server import create_app
+from stealth_app.server import create_app, start_server
 from stealth_app.turn import STUCK_AFTER, WANT_LASTS, BusyError, Turn, in_words
 from stealth_app.workspace import RealWorkspace
 from tests.helpers import email_broker, form_broker, registry
@@ -944,3 +945,283 @@ def test_the_waiting_page_sends_the_form_again_by_itself(tab):
     tab.wait_for_url("**/details?note=added")
     # (A 409 answer is noted in the browser's console by the browser itself.)
     assert [p for p in tab.problems if "409" not in p] == []
+
+
+# 9. Changing one's mind about a form that is waiting --------------------------------------------
+
+CALLED_OFF = "Nothing was changed."
+
+
+@pytest.fixture
+def live(world, browser):
+    """The app in a browser, on a real profile: what was sent or deleted can be looked up."""
+    server = start_server(workspace=world.ws)
+    context = browser.new_context(viewport={"width": 1024, "height": 640})
+    tab = context.new_page()
+    tab.route("**/favicon.ico", lambda route: route.fulfill(status=204))
+    tab.goto(server.login_url())
+    tab.posts = []
+    tab.on("request", lambda r: tab.posts.append(r.url) if r.method == "POST" else None)
+    tab.base, tab.lock, tab.world = server.base_url, world.ws.lock, world
+    yield tab
+    context.close()
+    server.stop()
+
+
+def one_look(tab):
+    """Long enough for a form that is still waiting to notice that its turn has come."""
+    tab.wait_for_timeout(2500)
+
+
+def says(tab, text):
+    tab.locator("[role=status]", has_text=text).first.wait_for()
+
+
+def open_delete(tab):
+    tab.goto(tab.base + "/people")
+    tab.locator("[data-open^=delete-]").first.click()
+    sheet = tab.locator("dialog[open]")
+    sheet.locator("[name=confirm]").fill("DELETE")
+    return sheet
+
+
+def test_deleting_waits_in_its_sheet_and_then_goes(live):
+    with live.lock.take(READING):
+        sheet = open_delete(live)
+        sheet.get_by_role("button", name="Delete for good").click()
+        note = sheet.locator(".waiting-turn")  # inside the sheet, where the person is looking
+        note.wait_for()
+        assert "\u201cDelete for good\u201d will go ahead as soon as that's done" in (
+            note.inner_text()
+        )
+        assert live.evaluate(
+            "() => { const all = [...document.querySelectorAll('dialog[open] button')];"
+            " const cancel = document.querySelector('dialog[open] .waiting-turn button');"
+            " const row = [...document.querySelectorAll('dialog[open] .button-row button')];"
+            " return all.indexOf(cancel) === all.indexOf(row.at(-1)) + 1; }"
+        )  # Tab goes from the button pressed straight on to Cancel
+        assert live.posts == []
+    live.wait_for_function("() => !document.querySelector('dialog[open]')")
+    live.wait_for_timeout(500)
+    assert len(live.posts) == 1 and live.world.id not in live.world.store.list_ids()
+
+
+@pytest.mark.parametrize("way", ["Escape", "outside", "the sheet's Cancel", "the note's Cancel"])
+def test_closing_the_delete_sheet_calls_the_delete_off(live, way):
+    with live.lock.take(READING):
+        sheet = open_delete(live)
+        sheet.get_by_role("button", name="Delete for good").click()
+        sheet.locator(".waiting-turn").wait_for()
+        if way == "Escape":
+            live.keyboard.press("Escape")
+        elif way == "outside":
+            live.wait_for_function("() => !document.querySelector('dialog').getAnimations()[0]")
+            live.mouse.click(5, 5)
+        elif way == "the sheet's Cancel":
+            sheet.locator("button[formmethod=dialog]").click()
+        else:
+            sheet.locator(".waiting-turn button").click()
+        says(live, CALLED_OFF)
+        assert live.locator("dialog[open]").count() == (way == "the note's Cancel")
+        assert live.locator(".waiting-turn").count() == 0
+    one_look(live)
+    assert live.posts == [] and live.world.id in live.world.store.list_ids()
+
+
+def test_a_sheets_own_cancel_never_waits(live):
+    with live.lock.take(READING):
+        open_delete(live).locator("button[formmethod=dialog]").click()
+        live.wait_for_function("() => !document.querySelector('dialog[open]')")
+        assert live.locator(".waiting-turn").count() == 0
+
+
+def test_closing_the_remove_sheet_calls_the_removal_off(live):
+    live.world.post("/details/add", kind="phone", value="020 7946 0123")
+    live.goto(live.base + "/details")
+    with live.lock.take(READING):
+        live.locator("[data-open^=remove-phone]").first.click()
+        live.locator("dialog[open] button.destructive").click()
+        live.locator("dialog[open] .waiting-turn").wait_for()
+        live.locator("dialog[open] .button-row button[data-close]").click()
+        says(live, CALLED_OFF)
+    one_look(live)
+    assert live.posts == []
+
+
+def test_leaving_the_page_calls_the_wait_off_and_says_so(live):
+    with live.lock.take(READING):
+        open_delete(live).get_by_role("button", name="Delete for good").click()
+        live.locator(".waiting-turn").wait_for()
+        live.goto(live.base + "/help")
+        says(live, "nothing was changed")
+    live.go_back()
+    one_look(live)
+    assert live.posts == [] and live.world.id in live.world.store.list_ids()
+
+
+def test_nothing_final_happens_while_the_person_is_elsewhere(live):
+    """The window is behind another: it waits until they are back and have had time to see it."""
+    hidden = "Object.defineProperty(document, 'hidden', {value: %s, configurable: true});"
+    hidden += "document.dispatchEvent(new Event('visibilitychange'))"
+    with live.lock.take(READING):
+        open_delete(live).get_by_role("button", name="Delete for good").click()
+        live.locator(".waiting-turn").wait_for()
+        live.evaluate(hidden % "true")
+    one_look(live)
+    assert live.posts == []
+    live.evaluate(hidden % "false")
+    live.wait_for_timeout(1000)
+    assert live.posts == []
+    live.locator(".waiting-turn button").click()
+    one_look(live)
+    assert live.posts == [] and live.world.id in live.world.store.list_ids()
+
+
+@contextmanager
+def between_letters(turn):
+    """A check that is waiting between two letters: a skip can go, a letter can't."""
+    hold = turn.take(SENDING)
+    gap, over = threading.Event(), threading.Event()
+    thread = threading.Thread(target=lambda: hold.pause(0.1, lambda _s: (gap.set(), over.wait(90))))
+    thread.start()
+    assert gap.wait(10)
+    try:
+        yield
+    finally:
+        over.set()
+        thread.join(10)
+        hold.release()
+
+
+def test_skipping_instead_of_sending_stops_the_letters(live):
+    with between_letters(live.lock):
+        live.goto(live.base + "/approve")
+        live.locator("button[value=approve]").click()
+        live.locator(".waiting-turn").wait_for()
+        live.locator("[data-open=skip-sheet]").click()
+        with live.expect_navigation():
+            live.locator("button[value=skip]").click()
+    one_look(live)
+    assert len(live.posts) == 1 and live.world.sent_to() == []
+    assert set(live.world.statuses().values()) == {Status.SKIPPED}
+
+
+def test_another_button_takes_over_and_the_note_says_so(live):
+    with live.lock.take(SENDING):
+        live.goto(live.base + "/approve")
+        live.locator("button[value=approve]").click()
+        live.locator(".waiting-turn").wait_for()
+        live.locator("[data-open=skip-sheet]").click()
+        live.locator("button[value=skip]").click()
+        note = live.locator(".waiting-turn")
+        live.wait_for_function(
+            "() => /Skip them/.test(document.querySelector('.waiting-turn')?.textContent)"
+        )
+        assert note.count() == 1
+        live.locator("button[value=skip]").click()  # again: nothing new
+        assert note.count() == 1
+        live.keyboard.press("Escape")
+        says(live, CALLED_OFF)
+    one_look(live)
+    assert live.posts == [] and set(live.world.statuses().values()) == {Status.DRAFT}
+
+
+def test_not_telling_anyone_after_all_stops_the_follow_ups(live):
+    world = live.world
+    with world.store.open(world.id) as profile:
+        engine.approve(profile, list(COMPANIES))
+        engine.send_requests(
+            profile, world.ws.brokers(), Letters(), sleep=lambda _s: None, hold_for_approval=True
+        )
+    world.post("/details/add", kind="email", value="other@example.org")
+    live.goto(live.base + "/details/follow-up")
+    with between_letters(live.lock):
+        live.locator("button[value=send]").click()
+        live.locator(".waiting-turn").wait_for()
+        with live.expect_navigation():
+            live.locator("button[value=skip]").click()
+    one_look(live)
+    assert len(live.posts) == 1 and world.sent_to() == []
+
+
+def test_one_thing_waits_at_a_time(live):
+    """The first to go leaves the page: a second would be lost, though it said it would save."""
+    live.goto(live.base + "/details")
+
+    def fill(kind, value):
+        form = live.locator(f'form[action="/details/add"]:has(input[name=kind][value={kind}])')
+        details = form.locator("xpath=ancestor::details")
+        if details.count() and details.first.get_attribute("open") is None:
+            details.first.locator("summary").first.click()
+        form.locator("[name=value]").fill(value)
+        form.locator("button[type=submit]").click()
+
+    with live.lock.take(READING):
+        fill("phone", "020 7946 0123")
+        live.locator(".waiting-turn").wait_for()
+        fill("address", "1 Test Street, Leeds")
+        says(live, "One thing at a time: Stealth is still saving your last change.")
+        assert live.locator(".waiting-turn").count() == 1
+    live.wait_for_url("**/details?note=added")
+    with live.world.store.open(live.world.id) as profile:
+        person = profile.person()
+    assert (person.phones, person.addresses) == (["020 7946 0123"], [])
+
+
+def test_the_waiting_page_never_repeats_what_cant_be_undone(live):
+    """The turn was taken between asking and sending: the page says when it can go, no more."""
+    hold = live.lock.take(READING)
+    open_delete(live)
+    live.evaluate("document.querySelectorAll('form').forEach((f) => (f.dataset.anytime = ''))")
+    live.locator("dialog[open]").get_by_role("button", name="Delete for good").click()
+    line = live.locator("[data-busy-now]")
+    line.wait_for()
+    assert "Nothing has been sent, deleted or changed yet." in live.inner_text("main")
+    hold.release()
+    live.wait_for_function(
+        "() => /ready when you are/.test(document.querySelector('[data-busy-now]').textContent)"
+    )
+    one_look(live)
+    assert len(live.posts) == 1 and live.world.id in live.world.store.list_ids()
+    live.get_by_role("button", name="Delete for good").click()
+    live.wait_for_url(lambda url: "/people/delete" not in url)
+    assert live.world.id not in live.world.store.list_ids()
+
+
+def test_autopilot_goes_off_at_once_whatever_is_waiting(live):
+    live.world.save(autopilot=True, autopilot_explained=False)
+    live.goto(live.base + "/")
+    with live.lock.take(READING):
+        live.evaluate(
+            "() => { const form = document.createElement('form'); form.method = 'post';"
+            " form.action = '/details/add'; form.innerHTML = '<button>Save</button>';"
+            " document.querySelector('main').append(form); form.requestSubmit(); }"
+        )
+        live.locator(".waiting-turn").wait_for()
+        live.locator('form[action="/autopilot/choose"] button[value=no]').first.click()
+        live.wait_for_url(lambda url: "autopilot" in url or "saved" in url or url.endswith("/"))
+        assert not live.world.settings().autopilot
+
+
+def test_settings_that_need_no_turn_save_at_once(live):
+    """Updates and colours: the browser doesn't make them wait either."""
+    live.goto(live.base + "/settings")
+    with live.lock.take(SENDING):
+        live.locator(".theme-switch button[value=dark]").click()
+        live.wait_for_function("() => document.documentElement.dataset.theme === 'dark'")
+        assert live.locator(".waiting-turn").count() == 0
+        live.locator('form[action="/settings/updates"] button[type=submit]').click()
+        live.wait_for_url("**/settings?saved=updates**")
+
+
+def test_breach_settings_wait_and_then_save_themselves(live):
+    live.goto(live.base + "/protect")
+    form = live.locator('form[action="/protect/breaches/settings"]')
+    with live.lock.take(READING):
+        form.locator("[name=every]").select_option("91")
+        form.locator("button[type=submit]").click()
+        live.locator(".waiting-turn").wait_for()
+        assert live.posts == []
+    live.wait_for_function("() => !document.querySelector('.waiting-turn')")
+    one_look(live)
+    assert live.world.settings().breach_every_days == 91 and len(live.posts) == 1
