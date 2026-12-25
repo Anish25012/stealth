@@ -150,6 +150,7 @@ class Scheduler:
         return self._launch_checks_left > 0 and self.update_state().enabled
 
     def _loop(self) -> None:
+        self._save_off()
         self._updates(self.now())
         self._stop.wait(STARTUP_GRACE.total_seconds())
         while not self._stop.is_set() and not self._is_retired():
@@ -159,6 +160,17 @@ class Scheduler:
                 log.exception("scheduled check failed")
             self._stop.wait(TICK_SECONDS)
 
+    def _save_off(self) -> None:
+        """Autopilot switched off as Stealth was closing, or while the database was busy, is
+        only a file beside the database: save the setting itself as soon as can be."""
+        try:
+            for profile_id in self.workspace.store.list_ids():
+                with self.workspace.store.open(profile_id) as profile:
+                    if profile.autopilot_held_off():
+                        profile.settle_autopilot_off()
+        except Exception as exc:  # it is off all the same, and the next look tries again
+            log.info("couldn't save that Autopilot is off yet: %s", type(exc).__name__)
+
     # One look at every profile -------------------------------------------------------------
 
     def tick(self, *, force: bool = False) -> list[Outcome]:
@@ -166,12 +178,18 @@ class Scheduler:
         now = self.now()
         if not force and now - self.started < STARTUP_GRACE:
             return []
+        self._save_off()
         self._updates(now)
         outcomes = []
         for profile_id in self.workspace.store.list_ids():
             if not force and now < self._retry_at.get(profile_id, now):
                 continue
-            outcome = self._check(profile_id, now, force=force)
+            try:
+                outcome = self._check(profile_id, now, force=force)
+            except StealthError as exc:  # it won't open: the others still have their checks
+                log.warning("a profile couldn't be checked: %s", exc.message)
+                outcomes.append(Outcome(profile_id, "", False, exc.message))
+                continue
             if outcome.ran and outcome.notify:
                 self.notify(f"Stealth: {outcome.name}", outcome.result)
             outcomes.append(outcome)

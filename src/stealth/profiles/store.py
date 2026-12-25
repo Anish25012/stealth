@@ -23,7 +23,7 @@ from typing import Any
 import sqlcipher3
 
 from stealth.core import clock, paths
-from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
+from stealth.core.errors import DatabaseKeyError, NewerProfileError, ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
 from stealth.core.secrets import SecretStore
 from stealth.db import events
@@ -158,6 +158,8 @@ class Profile:
             r["key"]: json.loads(r["value"])
             for r in self.conn.execute("SELECT key, value FROM setting")
         }
+        if not stored.keys() <= DEFAULT_SETTINGS.keys():
+            raise NewerProfileError  # it relies on a setting this version doesn't know
         if self.autopilot_held_off():
             stored["autopilot"] = False  # switched off, whatever has been saved so far
         return Settings(**{**DEFAULT_SETTINGS, **stored})
@@ -180,7 +182,7 @@ class Profile:
         partial = self.folder / f"{AUTOPILOT_OFF_FILE}.{uuid.uuid4().hex}.part"
         try:
             with open(partial, "w", encoding="utf-8") as file:
-                file.write(f"{uuid.uuid4().hex}\n")  # so that one press isn't taken for another
+                file.write("off\n")
                 file.flush()
                 os.fsync(file.fileno())
             os.replace(partial, self._off_file)
@@ -188,22 +190,26 @@ class Profile:
             partial.unlink(missing_ok=True)
 
     def settle_autopilot_off(self) -> None:
-        """Save the setting for `hold_autopilot_off`, unless it is on again by now. Whoever
-        writes it has the database to itself, so this can't undo a newer "on"."""
-        with one_step(self.conn):
-            pressed = self._pressed_off()
-            if pressed is None:
-                return
-            self._store_settings({"autopilot": False})
-        with contextlib.suppress(OSError):  # held by something: it only says "off" again
-            if self._pressed_off() == pressed:
-                self._off_file.unlink(missing_ok=True)
+        """Save the setting for `hold_autopilot_off`, unless it is on again by now, and take the
+        file away. A file that can't go just yet does no harm: it only says "off" again."""
+        self._save_off()
+        with contextlib.suppress(OSError, sqlcipher3.Error):
+            self._take_off_file_away()
 
-    def _pressed_off(self) -> str | None:
-        try:
-            return self._off_file.read_text("utf-8")
-        except FileNotFoundError:
-            return None
+    # Whoever switches Autopilot on writes to the database too, so inside a step of its own
+    # each of these has that to itself. The setting is saved before the file goes: stopped
+    # anywhere in between, it is still off.
+
+    def _save_off(self) -> None:
+        with one_step(self.conn):
+            if self.autopilot_held_off():
+                self._store_settings({"autopilot": False})
+
+    def _take_off_file_away(self) -> None:
+        with one_step(self.conn):
+            row = self.conn.execute("SELECT value FROM setting WHERE key = 'autopilot'").fetchone()
+            if row is not None and json.loads(row["value"]) is False:
+                self._off_file.unlink(missing_ok=True)
 
     def save_settings(self, **changes: Any) -> None:
         count = changes.get("forms_approved", 0)
@@ -220,12 +226,12 @@ class Profile:
             if key not in DEFAULT_SETTINGS:
                 raise ProfileError(f"Unknown setting: {key}")
         if changes.get("autopilot") is True:
-            with one_step(self.conn):
-                self._store_settings(changes)
-                self._off_file.unlink(missing_ok=True)  # if it can't go, nothing is saved
-            return
+            # First as if it had been off all along, so that a file there afterwards is a newer
+            # "off", which counts. If the file can't go, nothing is switched on.
+            self._save_off()
+            self._take_off_file_away()
         self._store_settings(changes)
-        if "autopilot" in changes:
+        if changes.get("autopilot") is False:
             self.settle_autopilot_off()
 
     def _store_settings(self, changes: dict[str, Any]) -> None:

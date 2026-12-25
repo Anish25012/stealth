@@ -10,7 +10,7 @@ from typing import Any
 
 import sqlcipher3
 
-from stealth.core.errors import DatabaseKeyError
+from stealth.core.errors import DatabaseKeyError, NewerProfileError
 
 Connection = Any  # sqlcipher3 ships no type stubs; its API mirrors sqlite3.Connection
 KEY_BYTES = 32
@@ -41,8 +41,10 @@ def open_db(path: Path, key: bytes) -> Connection:
 
 def is_locked(exc: BaseException) -> bool:
     """Whether this failed only because something else is writing to the database right now."""
-    return isinstance(exc, sqlcipher3.OperationalError) and any(
-        word in str(exc).lower() for word in ("locked", "busy")
+    return any(
+        isinstance(each, sqlcipher3.OperationalError)
+        and any(word in str(each).lower() for word in ("locked", "busy"))
+        for each in (exc, exc.__cause__)
     )
 
 
@@ -90,9 +92,14 @@ def available_migrations() -> list[tuple[int, str, str]]:
 
 
 def migrate(conn: Connection) -> int:
-    """Bring the database up to the newest schema. Returns the resulting version."""
+    """Bring the database up to the newest schema. Returns the resulting version. One from a
+    newer Stealth is refused: this one would ignore what it doesn't know, such as the note of an
+    email that may have gone."""
     current: int = conn.execute("PRAGMA user_version").fetchone()[0]
-    for version, _name, sql in available_migrations():
+    migrations = available_migrations()
+    if current > max((version for version, _name, _sql in migrations), default=0):
+        raise NewerProfileError
+    for version, _name, sql in migrations:
         if version <= current:
             continue
         # executescript commits first, so BEGIN lives in the script to make each step atomic.
