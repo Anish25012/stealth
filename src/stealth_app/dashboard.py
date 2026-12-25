@@ -20,11 +20,11 @@ from datetime import date
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 from importlib import resources
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import parse_qs, quote, urlencode
 
 import sqlcipher3
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.responses import Response
@@ -287,7 +287,8 @@ def redirect(url: str) -> RedirectResponse:
 
 
 async def read_form(request: Request) -> dict[str, list[str]]:
-    """Parse a posted form and check its CSRF token. Every state-changing route calls this."""
+    """Parse a posted form and check its CSRF token. Every state-changing route calls this, or
+    asks for it with `Posted`."""
     state: State = request.app.state.dashboard
     form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
     sent = form.get(CSRF_FIELD, [""])[0]
@@ -298,6 +299,12 @@ async def read_form(request: Request) -> dict[str, list[str]]:
         )
     request.state.form = form  # so nothing typed is lost if it isn't this form's turn (busy.html)
     return form
+
+
+# The posted form, for a route that may take a while: a mail server, Google, a lot of files. Such a
+# route is a plain `def`, so it gets a thread to itself. An `async def` that waited would stop
+# every other page, and Autopilot's Off button with them.
+Posted = Annotated[dict[str, list[str]], Depends(read_form)]
 
 
 def first(form: dict[str, list[str]], name: str, default: str = "") -> str:
@@ -332,7 +339,7 @@ def changing(
 ) -> Iterator[Profile]:
     """A profile opened for a change that must not collide with a check, in its own turn.
 
-    `BusyError` if something else has the turn. It never waits: pages are served one at a time,
+    `BusyError` if something else has the turn. It never waits: most forms are served one at a time,
     so waiting here would stop them all. The page's script does the waiting."""
     with (
         state.workspace.lock.claim(patience=patience, alone=alone),
@@ -378,10 +385,11 @@ def the_profile(state: State, *, page: bool = True) -> Iterator[Profile]:
         yield profile
 
 
-def set_autopilot(state: State, on: bool, **others: Any) -> bool:
+def set_autopilot(state: State, on: bool, **others: Any) -> str:
     """Save Autopilot on or off. Off works at once, always: a check under way stops before its
     next letter, whether or not the setting can be saved this instant, and it stays off if
-    Stealth is closed the next moment. True if a check is stopping."""
+    Stealth is closed the next moment. Returns what there is to say about it, for `stopped_note`:
+    a check is stopping, or an email had already left."""
     ws = state.workspace
     profile_id = ws.store.active_id()
 
@@ -392,7 +400,7 @@ def set_autopilot(state: State, on: bool, **others: Any) -> bool:
     if on:
         with ws.switched_off.switching_on(profile_id):
             save()
-        return False
+        return ""
     checking = ws.lock.checking(profile_id)
     ws.switched_off.press(profile_id)
 
@@ -415,8 +423,28 @@ def set_autopilot(state: State, on: bool, **others: Any) -> bool:
             raise
     else:
         ws.switched_off.saved(profile_id)
+    # Looked at once it is off: an email notes that it's going first, and then looks at the
+    # switch, so one that isn't noted by now doesn't go.
+    with ws.store.open(profile_id) as profile:
+        going = unsure.on_its_way(profile) if was_on else []
     _stand_down(ws, profile_id)
-    return was_on and checking
+    if going:
+        return urlencode([("autopilot", "going"), *(("to", case.broker_id) for case in going)])
+    return "autopilot=stopped" if was_on and checking else ""
+
+
+def stopped_note(profile: Profile, request: Request) -> str:
+    """What to say after Autopilot was switched off part-way through something."""
+    said = request.query_params.get("autopilot", "")
+    if said == "stopped":
+        return STOPPED
+    chosen = request.query_params.getlist("to")
+    names = [c.broker_name for c in all_cases(profile.conn) if c.broker_id in chosen]
+    if said != "going" or not names:
+        return ""
+    if len(names) == 1:
+        return f"Autopilot is off. One email to {names[0]} was already on its way."
+    return f"Autopilot is off. Emails to {_names(names)} were already on their way."
 
 
 def _hold_off(state: State) -> tuple[bool, bool]:
@@ -594,7 +622,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 settings=profile.settings(),
                 autopilot_suggest=_suggested_start(profile, groups),
                 last_run=views.last_run(profile.settings()),
-                note=SAVED_MORE["stopped"] if request.query_params.get("autopilot") else "",
+                note=stopped_note(profile, request),
                 score=views.exposure(profile),
                 alerts=alerts.open_alerts(profile),
             )
@@ -669,7 +697,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 back=back_to(origin),
                 complaint=_complaint_draft(profile, case, today),
                 case=case,
-                info=views.status_info(case, today, settings),
+                info=views.IN_DOUBT
+                if views.in_doubt(stopped_partway)
+                else views.status_info(case, today, settings),
                 explanation=(
                     MAY_HAVE_GONE
                     if stopped_partway
@@ -694,7 +724,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 asked=asked,
                 draft=draft,
                 can_skip=views.can_skip(case),
-                can_complain=views.can_complain(case, today),
+                can_complain=going is None and views.can_complain(case, today),
                 late=views.overdue(case, today),
                 can_ico=case.status in (Status.ICO_READY, Status.ESCALATED),
                 form_url=case.custom_url
@@ -920,7 +950,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Settings",
                 saved=request.query_params.get("saved", ""),
-                saved_more=SAVED_MORE.get(request.query_params.get("then", ""), ""),
+                saved_more=stopped_note(profile, request)
+                or SAVED_MORE.get(request.query_params.get("then", ""), ""),
                 person=profile.person(),
                 account=profile.mail_account(),
                 settings=profile.settings(),
@@ -951,8 +982,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         return redirect("/settings?saved=updates#updates-h")
 
     @app.post("/updates/check")
-    async def check_now(request: Request) -> Response:
-        await read_form(request)
+    def check_now(form: Posted) -> Response:
         result = updates.check()
         if result.list_updated:
             state.real.forget_brokers()
@@ -1034,9 +1064,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if on:
                 raise
             dated = {}  # nothing on the page may get in the way of switching it off
-        stopping = set_autopilot(state, on, autopilot_explained=True, **dated)
-        if stopping:
-            return redirect("/settings?saved=autopilot&then=stopped#autopilot-h")
+        if stopping := set_autopilot(state, on, autopilot_explained=True, **dated):
+            return redirect(f"/settings?saved=autopilot&{stopping}#autopilot-h")
         return _saved("autopilot", "next" if on else "")
 
     @app.post("/autopilot/choose")
@@ -1048,7 +1077,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         if turn_on and "autopilot_from" in form:
             dated = {"autopilot_from": _start_date(first(form, "autopilot_from"))}
         stopping = set_autopilot(state, turn_on, autopilot_explained=True, **dated)
-        return redirect("/?autopilot=stopped" if stopping else "/")
+        return redirect(f"/?{stopping}" if stopping else "/")
 
     @app.get("/sent-automatically", response_class=HTMLResponse)
     def sent_automatically(request: Request) -> Response:
@@ -1072,8 +1101,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         return _saved("complaints", "now")
 
     @app.post("/settings/backup")
-    async def backup_setting(request: Request) -> Response:
-        form = await read_form(request)
+    def backup_setting(form: Posted) -> Response:
         if state.workspace.demo:
             raise StealthError("The demo has nothing to back up.", hint="Leave the demo first.")
         with saving(state) as profile:
@@ -1311,22 +1339,24 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             now = state.workspace.lock.status(alone=True)
             raise BusyError(now if now.doing else Doing(True, job.title), alone=True)
 
+    demo_changes = threading.Lock()
+
     @app.post("/demo/start")
-    async def demo_start(request: Request) -> Response:
-        await read_form(request)
-        if state.demo is None:
-            _wait_for_jobs()
-            if state.real.review:
-                state.real.review.item.window.close()
-                state.real.review = None
-            state.demo = DemoWorkspace()
+    def demo_start(form: Posted) -> Response:
+        with demo_changes:  # a second press waits for the first, and finds the demo there
+            if state.demo is None:
+                _wait_for_jobs()
+                if state.real.review:
+                    state.real.review.item.window.close()
+                    state.real.review = None
+                state.demo = DemoWorkspace()
         return redirect("/")
 
     @app.post("/demo/stop")
-    async def demo_stop(request: Request) -> Response:
-        await read_form(request)
-        _wait_for_jobs()
-        demo, state.demo = state.demo, None
+    def demo_stop(form: Posted) -> Response:
+        with demo_changes:
+            _wait_for_jobs()
+            demo, state.demo = state.demo, None
         if demo is not None:
             demo.close()
         return redirect("/")
@@ -1338,8 +1368,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 SAVED_MORE = {
     "next": "It applies from the next check.",
     "now": "It applies from now on.",
-    "stopped": "Autopilot is off. Stealth stopped before sending anything else.",
 }
+STOPPED = "Autopilot is off. Stealth stopped before sending anything else."
 
 
 MAY_HAVE_GONE = (
@@ -1447,6 +1477,11 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
         lines.append(
             f"Autopilot couldn't send a follow-up to: {_names(report.followups_failed)}. "
             "It will try again at the next check."
+        )
+    if report.may_have_gone:
+        lines.append(
+            f"Stealth can't tell whether its email went to: {_names(report.may_have_gone)}. "
+            "It will ask you about it."
         )
     if report.addresses.readdressed:
         lines.append(

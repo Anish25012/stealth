@@ -1,11 +1,13 @@
 """The "Your details" page: several emails, checking them, and telling companies about them."""
 
 import re
+from datetime import timedelta
 
 from stealth import emails
 from stealth.breaches import store as breaches
 from stealth.cases import engine
 from stealth.cases.state import all_cases
+from stealth.core import clock
 from tests.test_dashboard import (  # noqa: F401
     app,
     client,
@@ -304,6 +306,7 @@ def test_a_send_cut_short_is_never_repeated(client, demo, monkeypatch):  # noqa:
         except KeyboardInterrupt:
             profile.conn.rollback()
     monkeypatch.undo()
+    clock.set_time(clock.now() + timedelta(minutes=3))
     before = len(demo.smtp.delivered)
     with opened(demo) as profile:
         assert [i.case.id for i in emails.unsure(profile)] == [waiting[0].case.id]

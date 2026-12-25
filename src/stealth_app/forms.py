@@ -10,6 +10,7 @@ from stealth.db import events
 from stealth.forms import flow
 from stealth.profiles.store import Profile
 from stealth_app.dashboard import (
+    Posted,
     State,
     _case,
     changing,
@@ -148,8 +149,7 @@ def install(app: FastAPI, state: State) -> None:
     @app.post("/forms/{broker_id}/cancel")
     @app.post("/forms/{broker_id}/sent")
     @app.post("/forms/{broker_id}/send")
-    async def finish(request: Request, broker_id: str) -> Response:
-        form = await read_form(request)
+    def finish(request: Request, broker_id: str, form: Posted) -> Response:
         action = request.url.path.rsplit("/", 1)[1]
         with changing(state) as profile:
             ws = state.workspace

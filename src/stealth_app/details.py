@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 from dataclasses import dataclass
 from urllib.parse import urlencode
@@ -21,6 +20,7 @@ from stealth.profiles.models import Person
 from stealth.profiles.store import Profile
 from stealth_app import setup_wizard
 from stealth_app.dashboard import (
+    Posted,
     State,
     changing,
     first,
@@ -96,6 +96,11 @@ NOTES = {
         "have it in those letters.",
     ),
     "code-sent": ("good", "Stealth has sent a code to that address. Enter it below."),
+    "code-maybe": (
+        "problem",
+        "Stealth can't tell whether the code went. If it arrives, enter it below. If it doesn't, "
+        "send a new one.",
+    ),
     "verified": ("good", "Verified. That address is yours."),
     "wrong-code": (
         "problem",
@@ -257,8 +262,7 @@ def install(app: FastAPI, state: State) -> None:
         return _back()
 
     @app.post("/details/sender")
-    async def sender(request: Request) -> Response:
-        form = await read_form(request)
+    def sender(request: Request, form: Posted) -> Response:
         address = first(form, "address")
         with changing(state) as profile:
             if state.workspace.demo:
@@ -388,17 +392,11 @@ def install(app: FastAPI, state: State) -> None:
     # Checking an address is theirs ------------------------------------------------------------
 
     @app.post("/details/email/code")
-    async def send_code(request: Request) -> Response:
-        form = await read_form(request)
-        address = first(form, "address")
-
-        def send() -> None:
-            with changing(state) as profile:
-                transport, _mailbox = state.workspace.mail(profile)
-                emails.start_check(profile, address, transport)
-
-        await asyncio.to_thread(send)  # a slow mail server must not hold up every other page
-        return _back("code-sent")
+    def send_code(form: Posted) -> Response:
+        with changing(state) as profile:
+            transport, _mailbox = state.workspace.mail(profile)
+            sent = emails.start_check(profile, first(form, "address"), transport)
+        return _back("code-sent" if sent else "code-maybe")
 
     @app.post("/details/email/confirm")
     async def confirm_code(request: Request) -> Response:

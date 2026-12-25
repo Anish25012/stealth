@@ -41,6 +41,7 @@ from stealth.registry.loader import counts, select_brokers
 from stealth.setup import Consent, new_profile
 from stealth_app import autostart
 from stealth_app.dashboard import (
+    Posted,
     State,
     can_write,
     changing,
@@ -311,8 +312,8 @@ def install(app: FastAPI, state: State) -> None:
         )
 
     @app.post("/setup/email")
-    async def email(request: Request) -> Response:
-        form = _flat(await read_form(request))
+    def email(request: Request, posted: Posted) -> Response:
+        form = _flat(posted)
         current = draft()
         if current.person is None:
             return redirect("/setup/details")
@@ -466,8 +467,8 @@ def install(app: FastAPI, state: State) -> None:
         )
 
     @app.post("/settings/mailbox")
-    async def save_mailbox(request: Request) -> Response:
-        form = _flat(await read_form(request))
+    def save_mailbox(request: Request, posted: Posted) -> Response:
+        form = _flat(posted)
         previous = current_mailbox()
         errors: dict[str, str] = {}
         account, password = _account_from(form, own=previous.is_own_mailbox, errors=errors)
@@ -654,8 +655,8 @@ def install(app: FastAPI, state: State) -> None:
         return redirect("/setup/restore")
 
     @app.post("/setup/restore")
-    async def restore_open(request: Request) -> Response:
-        form = _flat(await read_form(request))
+    def restore_open(request: Request, posted: Posted) -> Response:
+        form = _flat(posted)
         current = draft()
         client = google_oauth.client()
         if not current.restore_token or client is None:
@@ -839,8 +840,7 @@ def install(app: FastAPI, state: State) -> None:
         return redirect("/")
 
     @app.post("/people/delete")
-    async def delete(request: Request) -> Response:
-        form = await read_form(request)
+    def delete(form: Posted) -> Response:
         if first(form, "confirm").strip().upper() != "DELETE":
             raise ProfileError(
                 "Nothing was deleted.", hint="To delete someone, type DELETE in the box first."

@@ -13,6 +13,7 @@ gets a friendly page with details, scrubbed of personal data, that the person ca
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import platform
 import re
@@ -95,7 +96,8 @@ class GuardMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
         except Exception as exc:
-            response = error_page(request, exc)
+            # In a thread: it looks at the profile, and one held elsewhere keeps it waiting.
+            response = await asyncio.to_thread(error_page, request, exc)
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
@@ -161,7 +163,8 @@ def busy_page(request: Request, exc: BusyError) -> Response:
 
 
 def error_page(request: Request, exc: BaseException) -> Response:
-    if is_locked(exc):  # something else is writing: "not now", never "went wrong"
+    # Something else is writing: "not now", never "went wrong". (A `StealthError` says its own.)
+    if is_locked(exc) and not isinstance(exc, StealthError):
         exc = BusyError(Status(busy=True))
     if isinstance(exc, BusyError):
         try:

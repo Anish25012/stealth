@@ -54,9 +54,19 @@ const turnTaken = new WeakSet(); // forms whose turn has come: the next submit g
 let turnWait = null; // the one form waiting on this page, its button, and how to call it off
 const CALLED_OFF = "Nothing was changed.";
 let cameBack = -Infinity; // when the person came back to this window, if they had left it
+let uncovered = -Infinity; // when the last sheet closed
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden) cameBack = performance.now();
 });
+// ("close" doesn't bubble, so it is caught on its way down.)
+document.addEventListener(
+  "close",
+  () => {
+    uncovered = performance.now();
+    turnWait?.place(); // back beside its button, in view again
+  },
+  true,
+);
 const pauseFor = (ms) => new Promise((done) => setTimeout(done, ms));
 // What can't be undone (a letter sent, a person deleted) goes only while the person can see it
 // waiting. The same list as FINAL in dashboard.py, and a test keeps them the same.
@@ -110,7 +120,18 @@ async function waitForTurn(form, button) {
   const page = "busy" in form.dataset && !final; // the page that is only for waiting
   // The sheet this was pressed in: closing it, by any route, calls the wait off.
   const sheet = form.closest("dialog") || button?.closest("dialog");
+  // Any other sheet covers the page, and asks something first. The note and its Cancel go into
+  // that sheet, and the form holds until the person has closed it and seen the page again.
+  const cover = () => [...document.querySelectorAll("dialog[open]")].findLast((d) => d !== sheet);
   const wait = { form, button, over: false };
+  wait.place = () => {
+    if (!wait.note || page) return;
+    const over = cover();
+    if (over ? over.contains(wait.note) : wait.at === form && wait.note.isConnected) return;
+    if (over) (over.querySelector(".sheet-body, form") || over).append(wait.note);
+    else placeNote(form, button, wait.note);
+    wait.at = over || form;
+  };
   turnWait = wait;
   // `said` is false when there's nothing to say: its turn has come, or another button took over.
   const stop = (said = false) => {
@@ -132,9 +153,12 @@ async function waitForTurn(form, button) {
   addEventListener("pagehide", leave);
   sheet?.addEventListener("close", calledOff);
   let now = await askStatus(alone ? "?alone=1" : "");
-  // Back at the window: long enough to see that it is waiting, and to press Cancel.
-  const outOfSight = () => final && (document.hidden || performance.now() - cameBack < 3000);
-  while (!wait.over && (now?.busy || (wait.note && (outOfSight() || (final && !now))))) {
+  // In view again: long enough to see that it is waiting, and to press Cancel.
+  const justNow = (when) => performance.now() - when < 3000;
+  const outOfSight = () =>
+    cover() || justNow(uncovered) || (final && (document.hidden || justNow(cameBack)));
+  const holds = () => now?.busy || cover() || (wait.note && (outOfSight() || (final && !now)));
+  while (!wait.over && holds()) {
     if (page) {
       const line = document.querySelector("[data-busy-now]");
       if (now && line.textContent !== now.say) line.textContent = now.say;
@@ -142,12 +166,14 @@ async function waitForTurn(form, button) {
       wait.note ??= waitingNote(button, calledOff);
       const saves = /^(save|add|change)\b/i.test(wordsOf(button));
       const what = wordsOf(button) ? `\u201c${wordsOf(button)}\u201d` : "This";
-      const text =
-        `${now?.say || "Stealth is finishing something else."} ` +
-        `${saves && !final ? "Your change will be saved" : `${what} will go ahead`} as soon as ` +
-        `${alone ? "that's done" : "there's a gap"}. Keep this page open.`;
-      // (A page that updates itself drops the note.)
-      if (!wait.note.isConnected) placeNote(form, button, wait.note);
+      const will = saves && !final ? "Your change will be saved" : `${what} will go ahead`;
+      let text;
+      if (!now) text = `Stealth isn't answering just now. ${will} once it does. Keep this page open.`;
+      else if (now.busy)
+        text = `${now.say} ${will} as soon as ${alone ? "that's done" : "there's a gap"}. Keep this page open.`;
+      else if (cover()) text = `${will} after you close this.`;
+      else text = /\bsend\b/i.test(what) ? "Sending in a moment\u2026" : `${will} in a moment.`;
+      wait.place(); // (A page that updates itself drops the note.)
       const line = wait.note.querySelector("p");
       if (line.textContent !== text) line.textContent = text;
     }
@@ -316,6 +342,7 @@ document.querySelectorAll("[data-open]").forEach((button) => {
     const dialog = document.getElementById(button.dataset.open);
     if (!dialog || !dialog.showModal || dialog.open) return;
     dialog.showModal();
+    turnWait?.place();
     dialog.dataset.opened = String(performance.now());
   });
 });
@@ -678,6 +705,7 @@ document.documentElement.classList.add("counted");
       if (event.target === sheet) sheet.close();
     });
     sheet.showModal();
+    turnWait?.place();
   };
   ask();
 })();

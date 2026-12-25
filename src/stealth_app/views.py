@@ -23,7 +23,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-from stealth import __version__, autopilot, score
+from stealth import __version__, autopilot, score, unsure
+from stealth.cases import deliveries
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import clock
 from stealth.core.errors import ProfileError
@@ -140,6 +141,16 @@ AUTOPILOT_REFUSED = "They refused. Autopilot sends them a formal complaint at th
 FORM_LATE = "Their time limit has passed, and they can only be chased through their website."
 
 
+# A letter or a complaint that may have gone (`stealth.unsure`): only the person can say.
+IN_DOUBT = StatusInfo("May have gone", "you", "action")
+IN_DOUBT_TEXT = "It may have gone. Stealth is asking you what happened."
+
+
+def in_doubt(email: unsure.Unsure | None) -> bool:
+    """Whether what the case's status says is coming may have happened already."""
+    return email is not None and email.kind in (unsure.REQUEST, deliveries.COMPLAINT)
+
+
 def overdue(case: Case, today: date) -> bool:
     return (
         case.status in (Status.SENT, Status.EXTENDED)
@@ -204,6 +215,7 @@ READS_REPLIES = (Status.REPLIED, Status.NEEDS_YOU)
 def rows(profile: Profile) -> list[Row]:
     today = today_for(profile)
     settings = profile.settings()
+    asked = {email.case.id for email in unsure.find(profile) if in_doubt(email)}
     result = []
     for case in all_cases(profile.conn):
         late = overdue(case, today)
@@ -213,6 +225,8 @@ def rows(profile: Profile) -> list[Row]:
             if reading and reading.kind != classifier.UNKNOWN:
                 explanation = f"Stealth's reading: {reading.label.lower()}. Check it and confirm."
         info = status_info(case, today, settings)
+        if case.id in asked:
+            info, explanation = IN_DOUBT, IN_DOUBT_TEXT
         result.append(Row(case, info, explanation, late))
     return result
 
@@ -509,7 +523,9 @@ EVENT_TEXT = {
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",
     "delivery_went": "You said an email that may not have gone did go",
+    "delivery_shown": "Stealth found that an email that may not have gone did go",
     "delivery_again": "An email that may not have gone is to be sent again",
+    "delivery_failed": "You said an email that may have gone didn't go",
     "ico_complaint_drafted": "ICO complaint drafted",
     "note": "Your note",
 }
