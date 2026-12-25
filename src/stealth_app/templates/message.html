@@ -7,18 +7,19 @@
     <span class="glyph l">{{ icon("mail-open", "l") }}</span>
     <div>
       <h1>{{ message.subject or "(no subject)" }}</h1>
-      <p>Dated {{ message.date|mail_date }}</p>
+      {% if message.date %}<p>Dated {{ message.date|mail_date }}</p>{% endif %}
     </div>
   </div>
 </div>
 <section class="card" aria-label="Email">
   <dl class="facts">
     <div><dt>From</dt><dd>{{ message.sender }}</dd></div>
-    <div><dt>To</dt><dd>{{ message.to }}</dd></div>
+    {% if message.to %}<div><dt>To</dt><dd>{{ message.to }}</dd></div>{% endif %}
   </dl>
   {% with reply = message %}{% include "_email_notes.html" %}{% endwith %}
   <pre class="mail">{{ message.body }}</pre>
-  {% if message.verified and message.warning %}
+  {% if message.missing %}
+  {% elif message.verified and message.warning %}
   <div class="notice">{{ icon("file-check") }}<p>This copy is the same as when Stealth saved it. That says nothing about who sent it.
   <span class="fingerprint">SHA-256 {{ message.sha256 }}</span></p></div>
   {% elif message.verified %}

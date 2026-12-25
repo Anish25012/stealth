@@ -10,6 +10,7 @@ from stealth.cases.state import Status, all_cases, find_case
 from stealth.db import events
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.mail.smtp_imap import ImapMailbox, junk_folder
+from stealth.profiles.models import MailAccount
 from stealth_app import views
 from tests.helpers import email_broker, registry
 from tests.test_lifecycle import START, World, go_to
@@ -203,22 +204,37 @@ class FakeServer:
         self.selected = name
         return "OK", [b"1"]
 
-    def search(self, _charset, *_criteria):
-        return "OK", [b"1"]
+    def login(self, _name, _password):
+        pass
 
-    def fetch(self, _number, _parts):
+    def logout(self):
+        pass
+
+    def response(self, _name):
+        return "OK", [b"7"]
+
+    def uid(self, command, *_what):
+        if command == "SEARCH":
+            return "OK", [b"1"]
         return "OK", [(b"1", f"Subject: in {self.selected}\r\n\r\nhi".encode())]
 
 
-def test_replies_in_spam_are_read_too():
+def in_mailbox(monkeypatch, server):
+    monkeypatch.setattr(ImapMailbox, "_connect", lambda _self: server)
+    account = MailAccount(provider="test", address="a@b.test", imap_host="mail.test")
+    return list(ImapMailbox(account, "pw").fetch_since(START))
+
+
+def test_replies_in_spam_are_read_too(monkeypatch):
     server = FakeServer()
-    found = ImapMailbox._fetch(server, START) + ImapMailbox._fetch_junk(server, START)
+    found = in_mailbox(monkeypatch, server)
     assert len(found) == 2 and server.selected == '"[Gmail]/Spam"'
     assert b'in "[Gmail]/Spam"' in found[1].raw
 
 
-def test_a_server_without_a_spam_folder_is_fine():
-    assert ImapMailbox._fetch_junk(FakeServer(list_works=False), START) == []
+def test_a_server_without_a_spam_folder_is_fine(monkeypatch):
+    (only,) = in_mailbox(monkeypatch, FakeServer(list_works=False))
+    assert b"in INBOX" in only.raw
 
 
 # The app --------------------------------------------------------------------------------------

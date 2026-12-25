@@ -38,6 +38,7 @@ from functools import partial
 from stealth import autopilot
 from stealth.cases import deliveries, waiting
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import MayHaveGoneError, StealthError
@@ -238,24 +239,33 @@ def due(profile: Profile) -> list[FollowUp]:
     for case in all_cases(profile.conn):
         if not case.contact or not case.last_request_on or case.id in going:
             continue
-        if waiting.unsure_bounce(profile.conn, case) is not None:
-            continue  # the letter may never have arrived
-        reading = responses.latest_reading(profile, case)
-        if reading is None or not reading.origin.counts:
-            continue
-        overdue = case.deadline_on is not None and today > case.deadline_on
-        kind = _kind(case, reading, overdue)
-        if kind in NEW_KINDS and not responses.can_follow_up(profile, kind):
-            kind = None
-        if kind and not _already(profile, case, kind):
-            found.append(FollowUp(case, kind, reading))
-        if (
-            _phone(profile, case, reading)
-            and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
-            and responses.can_follow_up(profile, "phone")
-            and not _already(profile, case, "phone")
-        ):
-            found.append(FollowUp(case, "phone", reading))
+        try:
+            found += _due_for(profile, case, today)
+        except Exception as exc:  # the reply stays with the person
+            keep_to(exc, "what to answer a company couldn't be worked out")
+    return found
+
+
+def _due_for(profile: Profile, case: Case, today: date) -> list[FollowUp]:
+    if waiting.unsure_bounce(profile.conn, case) is not None:
+        return []  # the letter may never have arrived
+    reading = responses.latest_reading(profile, case)
+    if reading is None or not reading.origin.counts:
+        return []
+    found = []
+    overdue = case.deadline_on is not None and today > case.deadline_on
+    kind = _kind(case, reading, overdue)
+    if kind in NEW_KINDS and not responses.can_follow_up(profile, kind):
+        kind = None
+    if kind and not _already(profile, case, kind):
+        found.append(FollowUp(case, kind, reading))
+    if (
+        _phone(profile, case, reading)
+        and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
+        and responses.can_follow_up(profile, "phone")
+        and not _already(profile, case, "phone")
+    ):
+        found.append(FollowUp(case, "phone", reading))
     return found
 
 
@@ -278,8 +288,10 @@ def send_due(
     transport: Transport,
     sleep: Callable[[float], None],
     watch: Watch | None = None,
+    leave: Callable[[Case], bool] = lambda _case: False,
 ) -> tuple[list[str], list[str]]:
-    """Send what's due. Returns (companies followed up, companies where sending failed)."""
+    """Send what's due, but not to companies to `leave`. Returns (companies followed up,
+    companies where sending failed)."""
     watch = watch or Watch(sleep)
     sent: list[str] = []
     failed: list[str] = []
@@ -293,7 +305,8 @@ def send_due(
     # copy in the person's own mailbox, a dropped line can mean the email went, and a server
     # that is down fails them all alike: so a check never tries more than the day has room for.
     room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
-    planned = sorted(due(profile), key=_last_chance)[:room]
+    planned = [item for item in sorted(due(profile), key=_last_chance) if not leave(item.case)]
+    planned = planned[:room]
 
     def has_room() -> bool:
         used = sent_today(profile, jurisdiction_of(profile)) + len(failed)
@@ -347,6 +360,10 @@ def send_due(
             # only make the same question of the next company: it goes at the next check.
             break
         except StealthError:
+            failed.append(item.case.broker_name)
+            continue
+        except Exception as exc:
+            keep_to(exc, "an answer to a company couldn't be written")
             failed.append(item.case.broker_name)
             continue
         sent.append(item.case.broker_name)

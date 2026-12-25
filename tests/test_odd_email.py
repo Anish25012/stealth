@@ -15,7 +15,7 @@ from stealth.cases.state import Status, find_case
 from stealth.core import clock
 from stealth.core.watch import Stopped
 from stealth.devmail.servers import _Mail, reply_to
-from stealth.inbox import parsing, processor, responses
+from stealth.inbox import parsing, processor, responses, sender
 from stealth.inbox.processor import InboxReport, Matcher, handle
 from stealth.mail.base import IncomingMail
 from stealth_app import tasks
@@ -85,7 +85,7 @@ def test_an_odd_email_from_a_stranger_is_counted_once_and_never_tried_again(
     assert world.case().status is Status.REMOVED  # the real reply after it was read
     assert report.unreadable == 1 and report.unfinished == 0
     assert "1 email couldn't be read" in summary_line(cycle.CycleReport(inbox=report), 0)
-    assert remembered(world) == 1
+    assert remembered(world) == 2  # both, so that neither is downloaded again
 
     monkeypatch.setattr(parsing, "parse", None)  # neither of them is opened a second time
     again = read(world)
@@ -103,6 +103,25 @@ def test_an_odd_email_from_a_company_goes_to_the_person_once(world, name):  # no
     (task,) = [t for t in found if t.company == "acme Ltd"]
     assert "Stealth couldn't read the email" in task.text
     assert read(world).replies == []
+
+
+@pytest.mark.parametrize("checks", ["pass", "fail"])
+def test_an_odd_email_with_only_our_id_in_its_headers_is_matched(world, checks):  # noqa: F811
+    """Nothing in what it says can be read, so its headers are all there is to go by."""
+    ours = str(world.sent_to("privacy@acme.example").message["Message-ID"]).encode()
+    raw = (
+        STRANGER
+        + REST
+        + b"In-Reply-To: "
+        + ours
+        + b"\r\nContent-Type: text/html\r\n\r\n<p>Hello <![1"
+    )
+    arrives(world, checked_by_gmail(raw, "evil.example", checks))
+    assert read(world).replies == ["acme Ltd"]
+    reading = responses.latest_reading(world.profile, world.case())
+    origin = reading.origin
+    assert reading.unreadable and origin.proven and not origin.counts
+    assert (origin.sender == sender.FAILED) is (checks == "fail")
 
 
 def test_brackets_in_from_are_only_that_email(world):  # noqa: F811
@@ -145,15 +164,27 @@ def test_many_parts_share_one_limit_on_their_words(world):  # noqa: F811
     assert sum(len(text) for _kind, text in words) == parsing.MAX_HTML + 1
 
 
-def test_a_slow_email_from_a_stranger_is_read_only_once(world, monkeypatch):  # noqa: F811
-    raw = STRANGER + REST + b"\r\nhello"
+BOUNCED = b"Content-Type: multipart/report; report-type=delivery-status; boundary=B\r\n\r\n--B\r\n"
+BOUNCED += b"Content-Type: message/delivery-status\r\n\r\nStatus: 5.1.1\r\n--B--\r\n"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        STRANGER + REST + b"\r\nhello",
+        STRANGER + REST + BOUNCED,
+        COMPANY + REST + BOUNCED,
+        b"From: " + ME.encode() + b"\r\n" + REST + b"\r\nhello",
+    ],
+    ids=["stranger", "bounce", "their bounce", "from me"],
+)
+def test_an_email_that_comes_to_nothing_is_read_only_once(world, monkeypatch, raw):  # noqa: F811
+    """Some take seconds to read, and anybody can send thousands of them."""
     handle(world.profile, matcher(world), raw, InboxReport())
-    assert remembered(world) == 0  # an ordinary one
-    monkeypatch.setattr(processor, "SLOW_SECONDS", -1)
+    monkeypatch.setattr(parsing, "parse", None)
     report = InboxReport()
     handle(world.profile, matcher(world), raw, report)
-    handle(world.profile, matcher(world), raw, report)
-    assert remembered(world) == 1 and report.unmatched == 1 and report.unreadable == 0
+    assert remembered(world) == 1 and report == InboxReport()
 
 
 # The limits, each by itself -----------------------------------------------------------------------
@@ -170,7 +201,12 @@ def test_a_slow_email_from_a_stranger_is_read_only_once(world, monkeypatch):  # 
         (b"Content-Type: a/b; c=" + b"d" * 2_000 + b"\r\n\r\n", "description"),
         (b"Content-Type: a/b" + b";" * 41 + b"\r\n\r\n", "description"),
         (b"Content-Type: a/b; c=" + b'"' * 81 + b"\r\n\r\n", "description"),
-        (b"\r\n" + (b"Content-Type: a/b; c=" + b"d" * 1_900 + b"\r\n") * 3, "description"),
+        ((b"Content-Type: a/b; c=" + b"d" * 1_900 + b"\r\n") * 3, "description"),
+        (
+            b"Content-Type: message/rfc822\r\n\r\n"
+            b"Content-Type: a/b; c=" + b"d" * 2_000 + b"\r\n\r\nhi",
+            "description",
+        ),
         (nested(13), "too deep"),
         (
             b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + b"--b\r\n\r\nhi\r\n" * 201,
@@ -179,7 +215,7 @@ def test_a_slow_email_from_a_stranger_is_read_only_once(world, monkeypatch):  # 
     ],
     ids=[
         "size", "lines", "boundaries", "headers", "one header", "one description", "semicolons",
-        "quotes", "descriptions", "depth", "parts",
+        "quotes", "descriptions", "an email inside", "depth", "parts",
     ],
 )  # fmt: skip
 def test_an_email_like_no_real_one_is_refused(raw, why):
@@ -344,9 +380,12 @@ def test_one_persons_trouble_never_stops_anothers_check(store, servers, monkeypa
 def test_a_rebuild_goes_on_past_odd_emails(profile, name):
     october = datetime(2026, 10, 1, 10, tzinfo=UTC)
     clock.set_time(datetime(2026, 12, 6, tzinfo=UTC))
-    odd = IncomingMail(STRANGER + b"Date: Fri, 02 Oct 2026 10:00:00 +0000\r\n" + ODD[name])
+    odd = IncomingMail(
+        STRANGER + b"Date: Fri, 02 Oct 2026 10:00:00 +0000\r\n" + ODD[name], sent=True
+    )
     never = IncomingMail(
-        COMPANY + b"Date: Fri, 31 Dec 9999 23:59:59 -2300\r\nSubject: Hi\r\n\r\nWe deleted it."
+        COMPANY + b"Date: Fri, 31 Dec 9999 23:59:59 -2300\r\nSubject: Hi\r\n\r\nWe deleted it.",
+        sent=True,
     )
     gmail = FakeGmail(
         [odd, never, letter("privacy@acme.example", "STL-0000AAAA", october)],

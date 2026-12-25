@@ -400,3 +400,20 @@ def test_a_failed_email_is_no_reply_in_the_monthly_report(world):  # noqa: F811
     go_to(START + timedelta(days=2))
     assert monthly.build(world.profile, month).replies == 1
     assert views.messages(world.profile, world.case())
+
+
+def test_sending_the_form_answers_none_of_their_emails(world):  # noqa: F811
+    case = find_case(world.profile.conn, "formco")
+    raw = checked_by_gmail(
+        b"From: privacy@formco.example\r\nTo: test.person@example.org\r\nSubject: Hello\r\n"
+        b"Date: Thu, 15 Jan 2026 10:00:00 +0000\r\nMessage-ID: <1@formco.example>\r\n\r\n"
+        + CALL.encode(),
+        "formco.example",
+    )
+    world.imap.add(raw)
+    read(world)
+    before = [e.message_id for e in waiting.replies(world.profile.conn, case)]
+    engine.form_done(world.profile, "formco")
+    case = find_case(world.profile.conn, "formco")
+    assert case.status is Status.SENT
+    assert before and [e.message_id for e in waiting.replies(world.profile.conn, case)] == before

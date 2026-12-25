@@ -23,21 +23,23 @@ import json
 import logging
 import re
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import suppress
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
 from html import escape, unescape
 from pathlib import Path
+from typing import Any
 
 import sqlcipher3
 
 from stealth import autopilot, followups, unsure
-from stealth.cases import waiting
+from stealth.cases import deliveries, waiting
 from stealth.cases.engine import (
     OUTCOMES,
     apply_outcome,
+    arrived_after_all,
     jurisdiction_of,
     link_dealt_with,
     mark_sent,
@@ -56,7 +58,7 @@ from stealth.cases.state import (
     transition,
 )
 from stealth.core import clock
-from stealth.core.errors import ProfileError
+from stealth.core.errors import ProfileError, StealthError
 from stealth.core.watch import Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import is_locked, one_step
@@ -65,7 +67,7 @@ from stealth.inbox import sender as senders
 from stealth.inbox.classifier import Classification
 from stealth.inbox.sender import Origin
 from stealth.mail import providers
-from stealth.mail.base import Mailbox
+from stealth.mail.base import Arrivals, IncomingMail, Mailbox, usable_id
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -80,6 +82,12 @@ PERMANENT_STATUS = re.compile(
 )
 # One that isn't a report for machines says it in the other server's words: "550 5.1.1 ...".
 PERMANENT_WORDS = re.compile(r"\b5\d\d[ -]#?5\.\d{1,3}\.\d{1,3}\b|This is a permanent error", re.I)
+# In a report for machines, each address it is about, and what became of the email there.
+RECIPIENTS = re.compile(
+    r"^(Final-Recipient|Original-Recipient|Action):[ \t]{0,10}(?:\n[ \t]{1,10})?"
+    r"(?:[\w-]{1,30}[ \t]{0,10};[ \t]{0,10}(?:\n[ \t]{1,10})?)?<?([^\s<>;]{1,320})",
+    re.IGNORECASE | re.MULTILINE,
+)
 FINAL_RECIPIENT = re.compile(
     r"^Final-Recipient:[^;\n]{0,100}(?:\n[ \t][^;\n]{0,100})?;\s{0,10}(\S{1,320})",
     re.IGNORECASE | re.MULTILINE,
@@ -110,6 +118,9 @@ def outcome_of(kind: str) -> str:
     return OUTCOME_OF.get(kind, kind)
 
 
+MORE_MAIL = "There was more email than Stealth could read in one go: the rest next time."
+
+
 @dataclass
 class InboxReport:
     replies: list[str] = field(default_factory=list)  # for a person to read
@@ -120,8 +131,20 @@ class InboxReport:
     acknowledged: list[str] = field(default_factory=list)  # filed: nothing to do
     unreadable: int = 0  # emails nobody could read, and that nothing ties to a company
     unfinished: int = 0  # emails something else went wrong with: the next check tries again
+    left: int = 0  # emails there was no time for in this check: the next one carries on
     repeated: list[str] = field(default_factory=list)  # filed: a link Stealth had confirmed
     verified: list[str] = field(default_factory=list)  # confirmation links Autopilot opened
+
+    @property
+    def all_read(self) -> bool:
+        """Whether every email Stealth knows of has been read. Until it has, no company can be
+        said not to have replied."""
+        return not self.left and not self.unfinished
+
+    def add(self, other: InboxReport) -> None:
+        """What another of the person's mailboxes held."""
+        for each in fields(self):
+            setattr(self, each.name, getattr(self, each.name) + getattr(other, each.name))
 
 
 def _body_text(message: EmailMessage) -> str:
@@ -170,6 +193,24 @@ class Matcher:
             if broker:
                 names.update(broker.all_domains)
             self.domains[case.id] = names
+        self._forms: dict[tuple[object, ...], bool] = {}
+        self._began: dict[tuple[object, ...], str] = {}
+
+    def request_began(self, profile: Profile, case: Case) -> str:
+        """When the letter, or the web form, that the company is to answer now went. Read from
+        the case's history once, as below."""
+        stands = (case.id, case.status, case.round, case.last_request_on)
+        if stands not in self._began:
+            self._began[stands] = _letter_went(profile, case)
+        return self._began[stands]
+
+    def form_sent_lately(self, profile: Profile, case: Case) -> bool:
+        """`_form_sent_lately`, read from the case's history once for as long as it stands where
+        it is: a thousand emails from one company mustn't mean reading it a thousand times."""
+        stands = (case.id, case.status, case.round, case.last_request_on)
+        if stands not in self._forms:
+            self._forms[stands] = _form_sent_lately(profile, case)
+        return self._forms[stands]
 
     def match(self, message: Message, sender: str, text: str) -> tuple[Case | None, bool]:
         """The case, and whether the email provably answers our letter (not just its sender)."""
@@ -243,11 +284,58 @@ def _permanent(message: EmailMessage, text: str) -> bool:
     return message.get_content_type() != "multipart/report" and bool(PERMANENT_WORDS.search(text))
 
 
-def _seen(profile: Profile, message_id: str) -> bool:
+def _on_file(profile: Profile, digest: str) -> bool:
+    """This very email, byte for byte, has been dealt with. Never judged by its Message-ID: its
+    sender chose that, so somebody else's email could carry the ID of one still to come."""
     row = profile.conn.execute(
-        "SELECT 1 FROM message WHERE rfc_message_id = ?", (message_id,)
+        "SELECT 1 FROM message WHERE direction = 'in' AND sha256 = ?", (digest,)
     ).fetchone()
     return row is not None
+
+
+def _our_letter(profile: Profile, message_id: str, sender: str) -> bool:
+    """A copy of a letter of ours, whichever of the person's mailboxes it turns up in."""
+    row = profile.conn.execute(
+        "SELECT 1 FROM message WHERE direction = 'out' AND rfc_message_id = ? "
+        "AND lower(sender) = ?",
+        (message_id, sender),
+    ).fetchone()
+    return row is not None
+
+
+def _another_copy(profile: Profile, found: Found) -> bool:
+    """The same email again, from another of the person's mailboxes say: same Message-ID, sender,
+    date, subject and words. Not if this copy proves who sent it, and the one on file doesn't."""
+    ids = {found.message_id}
+    with suppress(Exception):  # as versions before 0.5.1 kept it: not the same for an odd one
+        ids.add(str(found.message.get("Message-ID")))
+    assert found.case is not None
+    rows = profile.conn.execute(
+        f"SELECT path, classification FROM message WHERE direction = 'in' AND (rfc_message_id "  # noqa: S608 - only question marks
+        f"IN ({', '.join('?' * len(ids))}) OR (rfc_message_id IS NULL AND case_id = ? "
+        "AND sender = ? AND subject = ?)) ORDER BY id DESC LIMIT ?",
+        (*ids, found.case.id, found.sender, senders.subject(found.message), COPIES_LOOKED_AT),
+    ).fetchall()
+    return any(_is_copy(profile, row, found) for row in rows)
+
+
+COPIES_LOOKED_AT = 10  # with no ID kept, as theirs wasn't one: the newest few like it
+
+
+def _is_copy(profile: Profile, row: sqlcipher3.Row, found: Found) -> bool:
+    try:
+        filed = parsing.parse((profile.folder / row["path"]).read_bytes())
+        same = _says(filed) == _says(found.message)
+    except Exception as exc:
+        log.warning("An email on file couldn't be read: %s", type(exc).__name__)
+        return False
+    vouched = json.loads(row["classification"] or "{}").get("sender", senders.CONFIRMED)
+    return same and (vouched == senders.CONFIRMED or found.known != senders.CONFIRMED)
+
+
+def _says(message: EmailMessage) -> tuple[str, ...]:
+    headers = [senders.raw_header(message, name) for name in ("From", "Date", "Subject")]
+    return (*headers, " ".join(_body_text(message).split()))
 
 
 def _flag_contact(profile: Profile, case: Case) -> None:
@@ -283,62 +371,117 @@ def process_inbox(
     today = clock.local_date(jurisdiction_of(profile).tz)
     matcher = Matcher(profile, brokers)
     report = InboxReport()
-    for item in mailbox.fetch_since(_earliest_date(profile, today)):
-        if not watch.step():
-            return report  # not marked as seen, so the next check reads the rest
-        for again in (True, False):
-            try:
-                handle(
-                    profile,
-                    matcher,
-                    item.raw,
-                    report,
-                    follow_links=follow_links,
-                    get=get,
-                    own=own,
-                    mailbox_id=item.mailbox_id,
-                )
-            except Stopped:
-                raise
-            except Exception as exc:  # whatever it is, the rest of the mail is still read
-                if is_locked(exc):
+    account = profile.mail_account()
+    box = (own or (account.address if account else "")).lower()
+    arrived = mailbox.fetch_since(_earliest_date(profile, today))
+    try:
+        for item, name in _to_read(profile, arrived, box, report):
+            if not watch.step():
+                return report  # not marked as seen, so the next check reads the rest
+            for again in (True, False):
+                try:
+                    handle(
+                        profile,
+                        matcher,
+                        item.raw,
+                        report,
+                        follow_links=follow_links,
+                        get=get,
+                        own=own,
+                        mailbox_id=name,
+                    )
+                except Stopped:
                     raise
-                if again and isinstance(exc, MovedOnError):
-                    continue  # its case was dealt with that very moment: as it is now
-                log.warning("An email couldn't be dealt with: %s", type(exc).__name__)
-                report.unfinished += 1
-            break
+                except Exception as exc:  # whatever it is, the rest of the mail is still read
+                    if is_locked(exc):
+                        raise
+                    if again and isinstance(exc, MovedOnError):
+                        continue  # its case was dealt with that very moment: as it is now
+                    log.warning("An email couldn't be dealt with: %s", type(exc).__name__)
+                    report.unfinished += 1
+                break
+    finally:
+        if isinstance(arrived, Arrivals):
+            arrived.close()
     return report
+
+
+LONGEST = 600.0  # seconds on one mailbox in one check
+
+
+def _to_read(
+    profile: Profile, arrived: Sequence[IncomingMail], box: str, report: InboxReport
+) -> Iterator[tuple[IncomingMail, str]]:
+    """The emails no check has read yet, oldest first, each with the mailbox's name for it.
+
+    Anybody can send a thousand emails, so there is a limit to what one check downloads and how
+    long it takes. Whatever is left is counted (`InboxReport.left`), and the next check carries
+    on from there: a real reply is read in its turn, however much came after it."""
+    if not isinstance(arrived, Arrivals):
+        for item in arrived:
+            yield item, item.mailbox_id
+        return
+    names = {f"{box}|{name}": name for name in arrived.ids}
+    known = {
+        row["mailbox_id"]
+        for row in profile.conn.execute(
+            "SELECT mailbox_id FROM unreadable_mail WHERE substr(mailbox_id, 1, ?) = ?",
+            (len(box) + 1, f"{box}|"),
+        )
+    }
+    with one_step(profile.conn):  # no longer in the mailbox: nothing to remember
+        profile.conn.executemany(
+            "DELETE FROM unreadable_mail WHERE mailbox_id = ?", [(n,) for n in known - set(names)]
+        )
+    new = [name for name in names if name not in known]
+    began = time.monotonic()
+    for number, name in enumerate(new):
+        report.left = len(new) - number
+        if number >= arrived.at_most or time.monotonic() - began > LONGEST:
+            return
+        try:
+            mail = arrived.fetch(names[name])
+        except StealthError:
+            raise  # the mailbox can't be read, and says why
+        except Exception as exc:  # something odd about this one
+            log.warning("An email couldn't be fetched: %s", type(exc).__name__)
+            report.unfinished += 1
+            continue
+        if mail is not None:
+            yield mail, name if mail.mailbox_id else ""
+    report.left = 0
 
 
 # The check being stopped, or the profile's own files being out of reach: the email itself may be
 # fine, so it isn't given up on.
 NOT_THE_EMAILS_FAULT = (Stopped, sqlcipher3.OperationalError, OSError)
-KEPT_FINGERPRINTS = 5_000
-SLOW_SECONDS = 0.2  # of the computer's own work, on an email that turns out to be nobody's
+KEPT_FINGERPRINTS = 5_000  # of emails the mailbox has no lasting name for
 
 
-def _given_up_on(profile: Profile, digest: str, mailbox_id: str) -> bool:
+def _read_before(profile: Profile, digest: str) -> bool:
     row = profile.conn.execute(
-        "SELECT 1 FROM unreadable_mail WHERE sha256 = ? OR (mailbox_id = ? AND mailbox_id != '')",
-        (digest, mailbox_id),
+        "SELECT 1 FROM unreadable_mail WHERE sha256 = ?", (digest,)
     ).fetchone()
     return row is not None
 
 
-def _give_up_on(profile: Profile, digest: str, mailbox_id: str) -> None:
-    """Remember an email that can't be read, or that took long to read and is about no company
-    written to, so no later check tries again. Past the newest
-    `KEPT_FINGERPRINTS`, the oldest are forgotten: if one is still in the mailbox, the next check
-    tries it once more, gives up as quickly as the first time, and remembers it again."""
+def _remember(profile: Profile, digest: str, mailbox_id: str) -> None:
+    """This email has been read, or can't be: no later check opens it again, nor downloads it if
+    the mailbox has a lasting name for it. Those are kept for as long as it is in the mailbox
+    (`_to_read`). Of the others only the newest `KEPT_FINGERPRINTS` are: one forgotten that is
+    still there is read once more, comes to the same, and is remembered again."""
     profile.conn.execute(
-        "INSERT OR IGNORE INTO unreadable_mail (sha256, mailbox_id, seen_at) VALUES (?, ?, ?)",
+        "INSERT INTO unreadable_mail (sha256, mailbox_id, seen_at) VALUES (?, ?, ?) "
+        "ON CONFLICT (sha256) DO UPDATE SET mailbox_id = excluded.mailbox_id "
+        "WHERE excluded.mailbox_id != ''",
         (digest, mailbox_id, clock.now().isoformat()),
     )
-    profile.conn.execute(
-        "DELETE FROM unreadable_mail WHERE id <= (SELECT max(id) FROM unreadable_mail) - ?",
-        (KEPT_FINGERPRINTS,),
-    )
+    if not mailbox_id:
+        profile.conn.execute(
+            "DELETE FROM unreadable_mail WHERE mailbox_id = '' "
+            "AND id <= (SELECT max(id) FROM unreadable_mail) - ?",
+            (KEPT_FINGERPRINTS,),
+        )
 
 
 def _cant_read(
@@ -355,9 +498,8 @@ def _cant_read(
     sender = parsing.top_sender(raw)
     case = None if sender == own else matcher.match_unread(raw, sender)
     with one_step(profile.conn):
-        _give_up_on(profile, digest, mailbox_id)
-        message_id = parsing.top_header(raw, "Message-ID")
-        if case is None or _seen(profile, digest) or (message_id and _seen(profile, message_id)):
+        _remember(profile, digest, mailbox_id)
+        if case is None or _on_file(profile, digest):
             report.unreadable += case is None and sender != own
             return
         case = get_case(profile.conn, case.id)
@@ -367,7 +509,7 @@ def _cant_read(
             direction="in",
             kind="reply",
             raw=raw,
-            rfc_message_id=digest,
+            rfc_message_id=None,
             sender=sender,
             subject="",
             classification=json.dumps(
@@ -403,6 +545,7 @@ class Found:
     below: str = ""  # and what it quotes, or seems to
     anchors: tuple[tuple[str, str], ...] = ()
     bounced: bool = False
+    earlier: bool = False  # it was sent before the letter the company is to answer now
 
 
 def handle(
@@ -423,18 +566,18 @@ def handle(
     opened back then, so none of them is ever opened.
     `mailbox_id`: the mail provider's own name for it, if it has one.
 
-    Anyone can send an email, so nothing one does to Python stops the others being read: one
-    that can't be read is remembered by its fingerprint and passed by from then on."""
+    Anyone can send an email, so nothing one does to Python stops the others being read. One
+    that can't be read, or that nothing was filed from, is remembered by its fingerprint and
+    passed by from then on, whatever shape it has: some take seconds to read."""
     if own is None:
         account = profile.mail_account()
         own = account.address if account else ""
     own = own.lower()
     digest = hashlib.sha256(raw).hexdigest()
-    if _given_up_on(profile, digest, mailbox_id):
-        return
-    if _seen(profile, parsing.top_header(raw, "Message-ID") or digest):
+    if _read_before(profile, digest) or _on_file(profile, digest):
+        if mailbox_id:
+            _remember(profile, digest, mailbox_id)
         return  # known before anything reads it
-    unmatched, began = report.unmatched, time.thread_time()
     try:
         _handle(profile, matcher, raw, digest, report, follow_links, get, own, replayed)
     except NOT_THE_EMAILS_FAULT:
@@ -443,9 +586,8 @@ def handle(
         log.warning("An email couldn't be read: %s", type(exc).__name__)
         _cant_read(profile, matcher, raw, digest, own, mailbox_id, report)
         return
-    if report.unmatched > unmatched and time.thread_time() - began > SLOW_SECONDS:
-        with one_step(profile.conn):
-            _give_up_on(profile, digest, mailbox_id)
+    if mailbox_id or not _on_file(profile, digest):
+        _remember(profile, digest, mailbox_id)
 
 
 def _handle(
@@ -465,9 +607,9 @@ def _handle(
     authserv = providers.authserv_ids(main if main and main.address.lower() == own else None)
     message = parsing.parse(raw)
     message_id = senders.raw_header(message, "Message-ID") or digest
-    if _seen(profile, message_id):
-        return
     sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
+    if _our_letter(profile, message_id, sender):
+        return
     unsure.shown_to_have_gone(profile, matcher, raw, sender)
     addresses = _own_addresses(profile, own)
     found = Found(message, message_id, sender)
@@ -482,6 +624,8 @@ def _handle(
         if senders.checks_failed(message, matcher.domains[case.id], authserv):
             found = replace(found, known=senders.FAILED)
 
+    if found.case is not None and _another_copy(profile, found):
+        return
     if found.bounced:
         _bounced(profile, matcher, raw, found, report)
         return
@@ -491,15 +635,21 @@ def _handle(
         report.unmatched += 1
         return
     case = get_case(profile.conn, found.case.id)  # it may have moved since the matcher looked
+    found = replace(
+        found, earlier=_sent_before(matcher.request_began(profile, case), case, message)
+    )
+    case = _arrived_after_all(profile, case, found)
     reading = found.reading
     link = (
         follow_links
         and not replayed
         and reading.kind == classifier.VERIFY_LINK
         and reading.confident
+        and not found.earlier
         and case.status in CAN_VERIFY
     )
-    origin = Origin(found.proven, _tied(profile, case, found.proven), found.known, found.addressed)
+    tied = _tied(profile, matcher, case, found.proven)
+    origin = Origin(found.proven, tied, found.known, found.addressed, found.earlier)
     # On file, on the record and with the person or dealt with, in one step: an email on file
     # is never read again, so stopped in between it would be lost.
     with one_step(profile.conn):
@@ -530,6 +680,14 @@ def _handle(
         _act_on(profile, now, reading, origin, report, message_id, path, message)
 
 
+def classify(message: EmailMessage, text: str, links: list[str]) -> Classification:
+    """What an email says, never sure of one that could only be read in part."""
+    reading = classifier.classify(senders.subject(message), text, message, links)
+    if getattr(message, "left_out", False):
+        return replace(reading, confident=False, cut=True)
+    return reading
+
+
 def _read(
     matcher: Matcher, found: Found, addresses: Iterable[str], authserv: Iterable[str]
 ) -> Found:
@@ -547,7 +705,7 @@ def _read(
     if case is None:
         return found
     links = _html_links(message)
-    reading = classifier.classify(senders.subject(message), text, message, links)
+    reading = classify(message, text, links)
     words, below = "", ""
     anchors: list[tuple[str, str]] = []
     if reading.kind == classifier.VERIFY_LINK:
@@ -575,9 +733,12 @@ def _bounced(
     letters = matcher.letters_named(found.message, text) if found.proven else []
     written_to = {_letter_to(profile, message_id) for message_id in letters} - {""}
     contact = (case.contact or "").lower()
-    if written_to and contact not in written_to:
-        # A late one, about an address the company isn't written to at any more.
-        _record(profile, case, raw, found, "bounce")
+    why = _changes_nothing(profile, case, text, letters, written_to) if found.proven else ""
+    if why:
+        with one_step(profile.conn):
+            _record(profile, case, raw, found, "bounce")
+            if case.status in waiting.CAN_BOUNCE:  # else nobody would expect it to change anything
+                events.append(profile.conn, waiting.BOUNCE_FILED, case_id=case.id, reason=why)
         return
     if not found.proven or (not written_to and not _names(text.lower(), contact)):
         # It may be real, or anyone's: on file for the person to see, and nothing else changes.
@@ -585,7 +746,14 @@ def _bounced(
             with one_step(profile.conn):
                 _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
                 failed = FINAL_RECIPIENT.search(text)
-                if _names((failed.group(1) if failed else text).lower(), contact):
+                known = waiting.bounces(profile.conn, case)
+                # One question, however many come: the others add nothing to the history, or a
+                # flood of them would make each one slower to read than the last.
+                if (
+                    known.asked is None
+                    and not known.settled
+                    and _names((failed.group(1) if failed else text).lower(), contact)
+                ):
                     events.append(
                         profile.conn,
                         waiting.BOUNCE_UNSURE,
@@ -593,12 +761,14 @@ def _bounced(
                         contact=contact,
                         message=_newest_message(profile, case),
                     )
-                old = _drop_old_doubtful(profile, case)
-                filed = _said_it_arrived(profile, case)
+                old = _drop_old_doubtful(profile, case, keep=known.asked)
             for path in old:
                 with suppress(OSError):  # still in use: a stray file, and nothing points to it
                     path.unlink(missing_ok=True)
-            if not filed and case.broker_name not in report.doubtful:
+            if (
+                waiting.unsure_bounce(profile.conn, case)
+                and case.broker_name not in report.doubtful
+            ):
                 report.doubtful.append(case.broker_name)
         return
     with one_step(profile.conn):
@@ -609,17 +779,129 @@ def _bounced(
     report.bounces.append(case.broker_name)
 
 
+def _changes_nothing(
+    profile: Profile, case: Case, text: str, letters: list[str], written_to: set[str]
+) -> str:
+    """Why a bounce that is about our letter says nothing about the request, or "" if it may.
+    One address can stand for several people, and a mail system can take days to give up."""
+    contact = (case.contact or "").lower()
+    if written_to and contact not in written_to:
+        return "it was about an address Stealth doesn't write to any more"
+    newest = _newest_letter(profile, case)
+    if letters and (newest is None or newest["rfc_message_id"] not in letters):
+        return "it was about an earlier letter"
+    if contact and _for_somebody_else(text, contact):
+        return "it was for another address, not the one Stealth wrote to"
+    if newest is not None and waiting.answered_since(profile.conn, case, newest):
+        return "they had already answered your letter, so it arrived"
+    return ""
+
+
+def _for_somebody_else(text: str, contact: str) -> bool:
+    """A report for machines that names who the email couldn't be delivered to, none of them the
+    address we wrote to: that one passes what it gets on to them."""
+    failed, address = set(), ""
+    final = "final-recipient" in text.lower()
+    for name, value in RECIPIENTS.findall(text):
+        if name.lower() == "action":
+            if value.lower() in ("delivered", "relayed", "expanded", "delayed"):
+                failed.discard(address)
+        elif "@" in value and name.lower().startswith("final" if final else "original"):
+            address = value.lower()
+            failed.add(address)
+    return bool(failed) and contact not in failed
+
+
+def _newest_letter(profile: Profile, case: Case) -> dict[str, Any] | None:
+    """The last letter to the company's present address."""
+    contact = (case.contact or "").lower()
+    for row in profile.conn.execute(
+        "SELECT id, occurred_at, rfc_message_id FROM message WHERE case_id = ? "
+        "AND direction = 'out' "
+        "ORDER BY occurred_at DESC, id DESC",
+        (case.id,),
+    ).fetchall():
+        # One whose copy is gone may be it: better to take the bounce for real.
+        if _letter_to(profile, row["rfc_message_id"]) in (contact, ""):
+            return dict(row)
+    return None
+
+
+CLOCKS_DIFFER = timedelta(minutes=5)
+
+
+def _letter_went(profile: Profile, case: Case) -> str:
+    """When the current request began, going by the letter's own date. One that Stealth was
+    stopped in the middle of sending is only known to have gone once somebody answers it."""
+    number, began = _request_began(profile, case)
+    row = profile.conn.execute(
+        "SELECT path FROM message WHERE case_id = ? AND kind = 'request' ORDER BY id DESC LIMIT 1",
+        (case.id,),
+    ).fetchone()
+    event = next((e for e in events.for_case(profile.conn, case.id) if e["id"] == number), None)
+    if row is None or event is None or event["payload"].get("after") != Status.SENT.value:
+        return began  # this time it's their web form, and any letter was last time's
+    try:
+        letter = parsing.parse((profile.folder / row["path"]).read_bytes())
+        return min(datetime.fromisoformat(began), _dated(letter)).isoformat()
+    except Exception:  # its file is gone, or it has no date
+        return began
+
+
+def _dated(message: EmailMessage) -> datetime:
+    stamp = email.utils.parsedate_to_datetime(senders.raw_header(message, "Date"))
+    return stamp if stamp.tzinfo else stamp.replace(tzinfo=UTC)
+
+
+def _sent_before(began: str, case: Case, message: EmailMessage) -> bool:
+    """The email says it was sent before the letter, or the web form, that the company is to
+    answer now. It may answer the one before, and must not settle this one."""
+    if case.status in (Status.DRAFT, Status.QUEUED) or case.last_request_on is None:
+        return False
+    try:
+        return bool(began) and _dated(message) < datetime.fromisoformat(began) - CLOCKS_DIFFER
+    except Exception:  # no date, or none anybody can make out
+        return False
+
+
+def _arrived_after_all(profile: Profile, case: Case, found: Found) -> Case:
+    """An answer to our letter from a company it was said not to have reached: the letter
+    arrived, so the case is waiting for a reply again, with the deadline it had. A letter lined
+    up since then for another address is called off: the company has answered the first one.
+
+    Not for an email whose sender failed the mail provider's checks, nor for an out-of-office
+    one: a mail system that turns a letter away can send those as well."""
+    if (
+        not found.proven
+        or found.earlier
+        or found.known == senders.FAILED
+        or found.reading.kind == classifier.AUTO_REPLY
+        or case.last_request_on is None
+        or deliveries.find(profile.conn, case.id) is not None  # the new one is on its way
+    ):
+        return case
+    with one_step(profile.conn):
+        if case.status in (Status.DRAFT, Status.QUEUED) and waiting.bounced(profile.conn, case):
+            reason = "they answered the first letter, so the new one isn't needed"
+            case = transition(profile.conn, case, Status.BOUNCED, reason=reason)
+        if case.status is Status.BOUNCED:
+            case = arrived_after_all(profile, case)
+    return case
+
+
 def _newest_message(profile: Profile, case: Case) -> int:
     row = profile.conn.execute("SELECT max(id) AS id FROM message WHERE case_id = ?", (case.id,))
     return int(row.fetchone()["id"])
 
 
-def _said_it_arrived(profile: Profile, case: Case) -> bool:
-    """The person has answered "no, ignore it" to such an email, and it stands for this one."""
-    answered = any(
-        event["type"] == waiting.BOUNCE_ANSWERED for event in events.for_case(profile.conn, case.id)
+def _answered_already(profile: Profile, case: Case, bounced: bool) -> bool:
+    asked = (waiting.BOUNCE_UNSURE, waiting.BOUNCE_ANSWERED)
+    last = [e for e in events.for_case(profile.conn, case.id) if e["type"] in asked][-1:]
+    return bool(
+        last
+        and last[0]["type"] == waiting.BOUNCE_ANSWERED
+        and last[0]["payload"].get("bounced") is bounced
     )
-    return answered and waiting.unsure_bounce(profile.conn, case) is None
 
 
 def answer_bounce(profile: Profile, broker: str, *, bounced: bool) -> Case:
@@ -627,6 +909,8 @@ def answer_bounce(profile: Profile, broker: str, *, bounced: bool) -> Case:
     a bounce that Stealth can match does. "No" leaves the case as it was."""
     case = find_case(profile.conn, broker)
     message = waiting.unsure_bounce(profile.conn, case)
+    if message is None and _answered_already(profile, case, bounced):
+        return case  # a second click on the same button
     if message is None:
         raise ProfileError(f"There is nothing to answer about your letter to {case.broker_name}.")
     with one_step(profile.conn):
@@ -658,26 +942,27 @@ def _letter_to(profile: Profile, message_id: str) -> str:
 KEPT_DOUBTFUL = 5  # for each company
 
 
-def _drop_old_doubtful(profile: Profile, case: Case) -> list[Path]:
+def _drop_old_doubtful(profile: Profile, case: Case, keep: int | None) -> list[Path]:
     """Anyone can send an email that says a letter didn't arrive, so only the newest few that
-    can't be matched are kept. The older ones' files are the caller's to delete."""
+    can't be matched are kept, and the one the person is asked about. The older ones' files are
+    the caller's to delete."""
     rows = profile.conn.execute(
         "SELECT id, path, sha256 FROM message WHERE case_id = ? AND kind = 'unmatched_bounce' "
-        "ORDER BY id DESC LIMIT -1 OFFSET ?",
-        (case.id, KEPT_DOUBTFUL),
+        "AND id IS NOT ? ORDER BY id DESC LIMIT -1 OFFSET ?",
+        (case.id, keep, KEPT_DOUBTFUL - (keep is not None)),
     ).fetchall()
     for row in rows:
-        _give_up_on(profile, row["sha256"], "")  # still in the mailbox, and not filed again
+        _remember(profile, row["sha256"], "")  # still in the mailbox, and not filed again
         profile.conn.execute("DELETE FROM message WHERE id = ?", (row["id"],))
     return [profile.folder / row["path"] for row in rows]
 
 
-def _tied(profile: Profile, case: Case, proven: bool) -> bool:
+def _tied(profile: Profile, matcher: Matcher, case: Case, proven: bool) -> bool:
     """The email is about the request. While a company's web form is still to be filled in there
     is no letter to answer, and quoting a reference doesn't mean the form went."""
     if case.status is Status.AWAITING_FORM:
-        return _form_sent_lately(profile, case)
-    return proven or _form_sent_lately(profile, case)
+        return matcher.form_sent_lately(profile, case)
+    return proven or matcher.form_sent_lately(profile, case)
 
 
 def _own_addresses(profile: Profile, mailbox: str) -> set[str]:
@@ -926,6 +1211,8 @@ def _act_on(
     if reading.needs_nothing and case.status in AWAITING_REPLY and not forged:
         report.acknowledged.append(case.broker_name)  # filed on the case; the clock keeps running
         return
+    if reading.needs_nothing and case.status.value not in waiting.HEARD:
+        return  # filed: nothing was waiting for it
     if (
         origin.counts
         and reading.confident
@@ -988,6 +1275,13 @@ def _can_apply(case: Case, reading: Classification, sent_on: date) -> bool:
     return target in TRANSITIONS[case.status] and target is not case.status
 
 
+def _id_to_keep(profile: Profile, message_id: str) -> str | None:
+    """An email's own Message-ID, for answers to go under, unless it isn't one or another email
+    on file has it."""
+    taken = profile.conn.execute("SELECT 1 FROM message WHERE rfc_message_id = ?", (message_id,))
+    return usable_id(message_id) if usable_id(message_id) and not taken.fetchone() else None
+
+
 def _record(
     profile: Profile,
     case: Case,
@@ -1002,7 +1296,7 @@ def _record(
         direction="in",
         kind=kind,
         raw=raw,
-        rfc_message_id=found.message_id,
+        rfc_message_id=_id_to_keep(profile, found.message_id),
         sender=found.sender,
         subject=senders.subject(found.message),
         classification=json.dumps(_stored(found.reading, origin)) if origin else None,

@@ -1162,21 +1162,21 @@ def test_a_form_link_on_the_companys_own_site_is_offered(world):
 def test_a_form_link_anywhere_else_is_not(world):
     suggestion = _form_reply(world, "https://acme-example.phish.test/erase")
     assert suggestion.kind == "form_required"
-    assert suggestion.link is None and suggestion.address is None
+    assert suggestion.link is None
 
 
 @pytest.mark.parametrize(
     ("checks", "result"),
     [(None, ""), ("evil.example", "pass"), ("acme.example", "fail"), ("acme.example", "none")],
 )
-def test_a_form_link_from_an_email_nobody_vouches_for_is_only_shown(world, checks, result):
+def test_a_form_link_from_an_email_nobody_vouches_for_is_not_offered(world, checks, result):
     """On the company's own site, but a page there can send you on to anywhere."""
     url = "https://acme.example/redirect?to=https://evil.example/phish"
     suggestion = _form_reply(world, url, checks, result)
-    assert suggestion.link is None and suggestion.address == url
+    assert suggestion.link is None and not suggestion.theirs  # only quoted, as the email's words
 
 
-def test_a_form_link_in_an_email_that_answers_nothing_is_only_shown(world):
+def test_a_form_link_in_an_email_that_answers_nothing_is_not_offered(world):
     """From the company, but not about anything Stealth asked."""
     read_with_gmail(world.profile)
     world.cycle()
@@ -1188,7 +1188,7 @@ def test_a_form_link_in_an_email_that_answers_nothing_is_only_shown(world):
     world.imap.add(checked_by_gmail(raw, "acme.example"))
     process_inbox(world.profile, world.mailbox, world.brokers)
     suggestion = views.suggestion(world.profile, world.case(), {"acme.example"})
-    assert suggestion.link is None and suggestion.address == "https://acme.example/erase"
+    assert suggestion.link is None
 
 
 def test_reading_a_reply_again_keeps_what_was_known_about_its_sender(world):
@@ -1214,7 +1214,7 @@ def test_reading_a_reply_again_keeps_what_was_known_about_its_sender(world):
 def test_a_link_dressed_up_as_the_companys_own_site_is_not_offered(world, url):
     suggestion = _form_reply(world, url)
     assert suggestion.kind == "form_required"
-    assert suggestion.link is None and suggestion.address is None
+    assert suggestion.link is None
 
 
 # Complaints that wait for the person's OK (the default) ---------------------------------------

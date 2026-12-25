@@ -13,6 +13,7 @@ The accepted copy is kept in the data folder and checked again every time it's l
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.parse
@@ -25,6 +26,7 @@ from typing import Any
 from stealth import __version__
 from stealth.core import paths, tls
 from stealth.core.errors import RegistryError, StealthError
+from stealth.core.within import within
 from stealth.registry import signing
 
 REPO = "Anish25012/stealth"
@@ -34,12 +36,22 @@ LIST_URL = f"https://github.com/{REPO}/releases/download/broker-list/brokers-2.j
 SIGNATURE_URL = LIST_URL + ".sig"
 MAX_BYTES = 8 * 1024 * 1024
 TIMEOUT = 20
+WHOLE_FILE = 120
 
 Fetch = Callable[[str], bytes]
 
 
 def fetch_bytes(url: str) -> bytes:
-    """One HTTPS GET with a timeout and a size cap. Sends nothing about the person."""
+    """One HTTPS GET with a time limit and a size cap. Sends nothing about the person."""
+    try:
+        return within(WHOLE_FILE, lambda: _fetch_bytes(url))
+    except TimeoutError as exc:
+        raise StealthError(
+            "GitHub took too long to answer.", hint="Stealth will try again later."
+        ) from exc
+
+
+def _fetch_bytes(url: str) -> bytes:
     if not url.startswith("https://"):
         raise StealthError(f"Stealth only downloads over HTTPS: {url}")
     request = urllib.request.Request(  # noqa: S310 - https only
@@ -50,7 +62,7 @@ def fetch_bytes(url: str) -> bytes:
             body: bytes = response.read(MAX_BYTES + 1)
     except urllib.error.HTTPError as exc:
         raise StealthError(f"GitHub answered {exc.code} for {url}.") from exc
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (http.client.HTTPException, ValueError, OSError) as exc:
         if tls.refused(exc):  # the connection is fine; something in the middle answered for GitHub
             host = urllib.parse.urlsplit(url).hostname or "github.com"
             direct = not urllib.request.getproxies().get("https")

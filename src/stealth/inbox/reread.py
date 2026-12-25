@@ -47,9 +47,10 @@ from stealth.inbox.processor import (
     _own_addresses,
     _sent_on,
     _stored,
+    classify,
     outcome_of,
 )
-from stealth.inbox.sender import UNCONFIRMED, Origin, check, sent_to, subject
+from stealth.inbox.sender import UNCONFIRMED, Origin, check, sent_to
 from stealth.mail.providers import authserv_ids
 from stealth.profiles.store import Profile
 from stealth.registry.loader import load_registry
@@ -184,9 +185,7 @@ def _read(raw: bytes) -> tuple[EmailMessage, classifier.Classification]:
     message = EmailMessage()
     try:
         message = parsing.parse(raw)
-        return message, classifier.classify(
-            subject(message), _body_text(message), message, _html_links(message)
-        )
+        return message, classify(message, _body_text(message), _html_links(message))
     except Exception as exc:  # as when it arrived: it's the person's to read
         log.warning("A stored email couldn't be read: %s", type(exc).__name__)
         return message, classifier.UNREAD

@@ -1,6 +1,7 @@
 """Running by itself: when a daily check is due, what it does, and what happens when it can't."""
 
 from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 
 import pytest
 
@@ -138,6 +139,21 @@ def test_a_reply_the_next_day_is_found_and_the_person_is_told(setup):
     assert outcome.ran and outcome.notify
     assert notes == [("Stealth: Sam Sample", outcome.result)]
     assert "1 new reply to read" in outcome.result
+
+
+def test_the_person_is_told_that_a_letter_may_not_have_arrived(setup):
+    """Nothing goes to that company until they answer, so it mustn't wait unseen."""
+    scheduler, _workspace, _profile_id, _smtp, imap, notes = setup
+    scheduler.tick()
+    clock.set_time(MONDAY_10AM + timedelta(days=1))
+    imap.add(
+        b"From: mailer-daemon@mx.example.test\r\nTo: sam@example.org\r\nMessage-ID: <1@x.test>"
+        b"\r\nDate: " + format_datetime(clock.now()).encode() + b"\r\n\r\n"
+        b"550 5.1.1 <privacy@acme.example> no such user\r\n"
+    )
+    [outcome] = scheduler.tick()
+    assert outcome.notify and notes == [("Stealth: Sam Sample", outcome.result)]
+    assert "1 email may not have arrived" in outcome.result
 
 
 def test_no_internet_doesnt_use_up_the_day_and_tries_again_later(store):

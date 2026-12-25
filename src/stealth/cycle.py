@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from email.message import EmailMessage
@@ -19,6 +19,7 @@ import sqlcipher3
 from stealth import addresses, autopilot, emails, followups, reach, relevance, senders, unsure
 from stealth.cases import deadlines, deliveries, engine, waiting
 from stealth.cases.engine import NO_REPLY, Sleep, jurisdiction_of
+from stealth.cases.fence import keep_to
 from stealth.cases.state import (
     Case,
     MovedOnError,
@@ -29,17 +30,26 @@ from stealth.cases.state import (
     transition,
 )
 from stealth.core import clock
-from stealth.core.errors import MailSendError, StealthError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    StealthError,
+)
 from stealth.core.watch import READING, SEND_SECONDS, SENDING, Stopped, Watch
 from stealth.custom import store as custom
+from stealth.db.connection import one_step
 from stealth.forms import flow
 from stealth.forms.window import FormWindow
 from stealth.guard import AUTOPILOT_OFF, Guard
-from stealth.inbox.processor import InboxReport, process_inbox
+from stealth.inbox.processor import MORE_MAIL, InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
 from stealth.profiles.models import MailAccount, Settings
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
+
+# Steps of a check that later ones look back at.
+REPLIES, OTHER_MAIL, UP_TO_DATE = "replies", "other mailboxes", "bringing cases up to date"
 
 
 @dataclass
@@ -49,6 +59,7 @@ class CycleReport:
     inbox: InboxReport = field(default_factory=InboxReport)
     complaints: list[str] = field(default_factory=list)
     complaints_held: int = 0
+    complaints_failed: list[str] = field(default_factory=list)
     complaints_waiting: list[str] = field(default_factory=list)  # due, waiting for your OK
     autopilot_sent: list[str] = field(default_factory=list)  # requests Autopilot sent
     followups: list[str] = field(default_factory=list)  # Autopilot answered or chased them
@@ -65,6 +76,54 @@ class CycleReport:
     send: engine.SendReport = field(default_factory=engine.SendReport)
     may_have_gone: list[str] = field(default_factory=list)  # nobody can say: the person is asked
     stopped: str | None = None  # why it ended before doing everything, in words to show
+    unfinished_steps: list[str] = field(default_factory=list)  # something unforeseen happened
+    not_opened: list[str] = field(default_factory=list)  # the addresses of `extra_mailboxes_failed`
+
+    def warnings(self) -> list[str]:
+        """What the person should know about the check itself, in sentences to show."""
+        found = []
+        if self.inbox.left:
+            found.append(MORE_MAIL)
+        if self.complaints_failed:
+            names = ", ".join(self.complaints_failed)
+            found.append(f"Stealth couldn't complain to {names}. It will try again.")
+        if self.unfinished_steps:
+            found.append("Stealth couldn't finish one step. It will try again.")
+        return found
+
+
+@contextlib.contextmanager
+def _step(report: CycleReport, name: str) -> Iterator[None]:
+    """One step of a check. Something nobody thought of going wrong in it is noted, and the steps
+    after it still run (`_run` says which don't). What Stealth has words for is raised, as are
+    the ones with their own handling (`keep_to`): the front ends show those."""
+    try:
+        yield
+    except StealthError:
+        raise
+    except Exception as exc:
+        keep_to(exc, f"a check couldn't finish a step ({name})")
+        report.unfinished_steps.append(name)
+
+
+Unheard = Callable[[Case], bool]
+
+
+def _unheard(profile: Profile, report: CycleReport) -> Unheard:
+    """The companies that nobody can say haven't replied: their reply may be in the mail that
+    this check hasn't read. Nothing that rests on their silence happens until it has."""
+    if not report.inbox.all_read or {REPLIES, OTHER_MAIL} & set(report.unfinished_steps):
+        return lambda _case: True
+    if not report.not_opened:
+        return lambda _case: False
+    written = {  # what they were sent from an address, they answer to that address
+        row["case_id"]
+        for row in profile.conn.execute(
+            "SELECT case_id, address FROM sender_request WHERE state IN ('sending', 'sent')"
+        )
+        if row["address"].lower() in report.not_opened
+    }
+    return lambda case: case.id in written
 
 
 def _overdue(case: Case, today: date) -> bool:
@@ -114,7 +173,12 @@ def _due(case: Case, today: date) -> bool:
 
 
 def _update_states(
-    profile: Profile, brokers: dict[str, Broker], report: CycleReport, *, hold: bool
+    profile: Profile,
+    brokers: dict[str, Broker],
+    report: CycleReport,
+    unheard: Unheard,
+    *,
+    hold: bool,
 ) -> None:
     """Moves that need no email. With `hold`, letters due again wait for approval as drafts."""
     today = clock.local_date(jurisdiction_of(profile).tz)
@@ -122,10 +186,16 @@ def _update_states(
     settings = profile.settings()
     for listed in all_cases(conn):
         case = get_case(conn, listed.id)
-        if waiting.unsure_bounce(conn, case) is not None:
-            continue  # its letter may never have arrived: the person says first
-        with contextlib.suppress(MovedOnError):  # dealt with this instant: that stands
+        if unheard(case) and case.status is not Status.REPLIED:
+            continue  # its answer may be waiting to be read
+        try:
+            if waiting.unsure_bounce(conn, case) is not None:
+                continue  # its letter may never have arrived: the person says first
             _update_state(profile, case, brokers, report, today, settings, hold=hold)
+        except MovedOnError:
+            continue  # dealt with this instant: that stands
+        except Exception as exc:
+            keep_to(exc, "a case couldn't be moved on")
 
 
 def _update_state(
@@ -196,7 +266,12 @@ def _still_due(profile: Profile, case: Case, on_autopilot: bool) -> bool:
 
 
 def _send_complaints(
-    profile: Profile, transport: Transport, watch: Guard, report: CycleReport, on_autopilot: bool
+    profile: Profile,
+    transport: Transport,
+    watch: Guard,
+    report: CycleReport,
+    unheard: Unheard,
+    on_autopilot: bool,
 ) -> None:
     """Complaints for missed deadlines: sent only if the person turned that on.
 
@@ -211,7 +286,7 @@ def _send_complaints(
 
     jurisdiction = jurisdiction_of(profile)
     settings = profile.settings()
-    due = complaints_awaiting_approval(profile)
+    due = [c for c in complaints_awaiting_approval(profile) if not unheard(c)]
     if not automatic(settings):
         report.complaints_waiting = [c.broker_name for c in due]
         return
@@ -223,6 +298,7 @@ def _send_complaints(
             if c.status is Status.REFUSED
             and c.contact
             and not c.complained
+            and not unheard(c)
             and deliveries.find(profile.conn, c.id) is None
         ]
         due = refused + due
@@ -287,10 +363,17 @@ def _send_complaints(
             continue
         except (
             engine.ComplaintNotDueError,
+            MovedOnError,
             deliveries.AlreadyGoingError,
             deliveries.CalledOffError,
         ):
             continue  # it changed since the list was made (sent or settled elsewhere): move on
+        except (MailAuthError, MailConnectionError):
+            raise  # every one after this would fail as well
+        except Exception as exc:
+            keep_to(exc, "a complaint couldn't be written")
+            report.complaints_failed.append(case.broker_name)
+            continue
         report.complaints.append(case.broker_name)
 
 
@@ -324,23 +407,17 @@ def _extra_mail(
             )
         except Stopped:
             raise
-        except StealthError:
+        except Exception as exc:
+            if not isinstance(exc, StealthError):
+                keep_to(exc, "another address's mailbox couldn't be read")
             report.extra_mailboxes_failed += 1
+            report.not_opened.append(account.address.lower())
             continue
         working.append(account.address.lower())
-        report.inbox.replies.extend(inbox.replies)
-        report.inbox.bounces.extend(inbox.bounces)
-        report.inbox.doubtful.extend(inbox.doubtful)
-        report.inbox.repeated.extend(inbox.repeated)
-        report.inbox.unmatched += inbox.unmatched
-        report.inbox.unreadable += inbox.unreadable
-        report.inbox.unfinished += inbox.unfinished
-        report.inbox.resolved.extend(inbox.resolved)
-        report.inbox.acknowledged.extend(inbox.acknowledged)
-        report.inbox.verified.extend(inbox.verified)
+        report.inbox.add(inbox)
     if not working or not watch.carry_on():
         return
-    if automatic:
+    if automatic and report.inbox.all_read:  # else their next reply may ask for something else
         pairs = [
             (item.case.id, a)
             for item in senders.wanted(profile)
@@ -437,32 +514,53 @@ def _run(
     lookups: addresses.Lookups | None,
     mail_for: MailFor,
 ) -> None:
-    """The steps of a cycle, in order. Each may find it has been told to stop."""
-    report.inbox = process_inbox(profile, mailbox, brokers, follow_links=on_autopilot, watch=watch)
+    """The steps of a cycle, in order. Each may find it has been told to stop.
+
+    A step that fails in a way nobody thought of doesn't stop the ones after it, because each
+    works from what is saved, and each company's part is saved whole or not at all. Two things
+    rest on more than that. A company's silence means something only when all the mail has been
+    read (`_unheard`): otherwise nothing is chased, repeated or complained about. And complaints
+    follow only once every case has been brought up to date."""
+    with _step(report, REPLIES):
+        report.inbox = process_inbox(
+            profile, mailbox, brokers, follow_links=on_autopilot, watch=watch
+        )
     if not watch.carry_on():
         return
-    _extra_mail(profile, brokers, mail_for, watch, report, on_autopilot)
+    with _step(report, OTHER_MAIL):
+        _extra_mail(profile, brokers, mail_for, watch, report, on_autopilot)
     if not watch.carry_on():
         return
+    unheard = _unheard(profile, report)
     watch.say(SENDING)
     if on_autopilot:
-        report.followups, report.followups_failed = followups.send_due(
-            profile, transport, watch.pause, watch
-        )
+        with _step(report, "answers"):
+            report.followups, report.followups_failed = followups.send_due(
+                profile, transport, watch.pause, watch, leave=unheard
+            )
         if lookups is not None:
-            report.addresses = addresses.run(profile, brokers, lookups, watch)
-            report.reach = reach.run(profile, brokers, lookups, watch)
-    sent_extra, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
-    report.email_followups.extend(sent_extra)
-    report.email_followups_failed.extend(failed)
-    report.email_followups_waiting += waiting
+            with _step(report, "new addresses"):
+                report.addresses = addresses.run(profile, brokers, lookups, watch, leave=unheard)
+            with _step(report, "addresses for web forms"):
+                report.reach = reach.run(profile, brokers, lookups, watch)
+    with _step(report, "notes about other addresses"):
+        sent_extra, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
+        report.email_followups.extend(sent_extra)
+        report.email_followups_failed.extend(failed)
+        report.email_followups_waiting += waiting
     if not watch.carry_on():
         return
-    _update_states(profile, brokers, report, hold=hold_for_approval)
-    _send_complaints(profile, transport, watch, report, on_autopilot)
+    with _step(report, UP_TO_DATE):
+        _update_states(profile, brokers, report, unheard, hold=hold_for_approval)
+    if UP_TO_DATE not in report.unfinished_steps:
+        with _step(report, "complaints"):
+            _send_complaints(profile, transport, watch, report, unheard, on_autopilot)
     if not watch.carry_on():
         return
-    batch = _autopilot_batch(profile, brokers) if hold_for_approval and on_autopilot else []
+    batch: list[Case] = []
+    if hold_for_approval and on_autopilot:
+        with _step(report, "today's letters"):
+            batch = _autopilot_batch(profile, brokers, unheard)
     approved = {case.id for case in batch}
 
     def on_sent(case: Case) -> None:
@@ -470,19 +568,32 @@ def _run(
             what = "repeat" if case.round > 1 else "request"
             autopilot.record(profile, case, what, f"sent to {case.contact}")
 
-    report.send = engine.send_requests(
-        profile,
-        brokers,
-        transport,
-        sleep=watch.pause,
-        hold_for_approval=hold_for_approval,
-        watch=watch,
-        on_sent=on_sent,
-    )
+    with _step(report, "letters"):
+        engine.send_requests(
+            profile,
+            brokers,
+            transport,
+            sleep=watch.pause,
+            hold_for_approval=hold_for_approval,
+            watch=watch,
+            on_sent=on_sent,
+            report=report.send,
+        )
     by_autopilot = {case.broker_name for case in batch}
     report.autopilot_sent = [name for name in report.send.sent if name in by_autopilot]
     if not watch.carry_on():
         return
+    with _step(report, "web forms"):
+        _forms(profile, brokers, make_window, watch, report)
+
+
+def _forms(
+    profile: Profile,
+    brokers: dict[str, Broker],
+    make_window: Callable[[], FormWindow] | None,
+    watch: Guard,
+    report: CycleReport,
+) -> None:
     settings = profile.settings()
     if flow.mode(settings) == "auto" and make_window is not None:
         report.forms = flow.run(
@@ -507,7 +618,7 @@ def _run(
             )
 
 
-def _autopilot_batch(profile: Profile, brokers: dict[str, Broker]) -> list[Case]:
+def _autopilot_batch(profile: Profile, brokers: dict[str, Broker], unheard: Unheard) -> list[Case]:
     """On Autopilot, approve today's batch of core drafts: as many as today's limit has room for.
 
     Only that many, so turning Autopilot off leaves the rest waiting rather than already queued.
@@ -516,14 +627,24 @@ def _autopilot_batch(profile: Profile, brokers: dict[str, Broker]) -> list[Case]
     jurisdiction = jurisdiction_of(profile)
     if not autopilot.sends_letters(settings, clock.local_date(jurisdiction.tz)):
         return []  # off, or before the start date the person chose
-    engine.open_cases(profile, brokers, hold=True)
-    queued = sum(1 for c in all_cases(profile.conn) if c.status is Status.QUEUED)
-    room = settings.daily_send_limit - engine.sent_today(profile, jurisdiction) - queued
-    drafts = [c for c in engine.drafts_waiting(profile) if autopilot.handles_draft(settings, c)]
-    batch = drafts[: max(0, room)]
-    engine.approve(
-        profile, [c.broker_id for c in batch], actor=autopilot.ACTOR, reason="approved by Autopilot"
-    )
+    with one_step(profile.conn):
+        engine.open_cases(profile, brokers, hold=True)
+        queued = sum(1 for c in all_cases(profile.conn) if c.status is Status.QUEUED)
+        room = settings.daily_send_limit - engine.sent_today(profile, jurisdiction) - queued
+        batch = [
+            c
+            for c in engine.drafts_waiting(profile)
+            if autopilot.handles_draft(settings, c)
+            and not (
+                c.last_request_on is not None and unheard(c)
+            )  # a letter they may have answered
+        ][: max(0, room)]
+        engine.approve(
+            profile,
+            [c.broker_id for c in batch],
+            actor=autopilot.ACTOR,
+            reason="approved by Autopilot",
+        )
     return batch
 
 

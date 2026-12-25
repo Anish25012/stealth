@@ -21,6 +21,7 @@ from pathlib import Path
 
 from stealth import autopilot
 from stealth.cases import deadlines, deliveries, waiting
+from stealth.cases.fence import keep_to
 from stealth.cases.state import (
     TRANSITIONS,
     Case,
@@ -33,7 +34,13 @@ from stealth.cases.state import (
     transition,
 )
 from stealth.core import clock
-from stealth.core.errors import MailSendError, MayHaveGoneError, ProfileError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    MayHaveGoneError,
+    ProfileError,
+)
 from stealth.core.jurisdictions import Jurisdiction, for_country
 from stealth.core.paths import ensure_private_dir
 from stealth.core.watch import SEND_SECONDS, Watch
@@ -660,20 +667,20 @@ def send_requests(
         if not room():
             report.held_back += len(todays) - number
             break
-        assert case.contact
-        message = request_message(
-            person,
-            account,
-            jurisdiction,
-            contact=case.contact,
-            tier=case.tier,
-            ref=case.ref,
-            today=today,
-            details=_details(profile, case.broker_id, brokers.get(case.broker_id), case.tier),
-            listing=case.custom_url,
-        )
-        watch.sent()
         try:
+            assert case.contact
+            message = request_message(
+                person,
+                account,
+                jurisdiction,
+                contact=case.contact,
+                tier=case.tier,
+                ref=case.ref,
+                today=today,
+                details=_details(profile, case.broker_id, brokers.get(case.broker_id), case.tier),
+                listing=case.custom_url,
+            )
+            watch.sent()
             case = send_once(
                 profile,
                 case,
@@ -686,7 +693,7 @@ def send_requests(
                 may_go=lambda may=may_go: watch.carry_on() and may(),  # type: ignore[misc]
                 room=room,
             )
-        except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
+        except (MovedOnError, deliveries.AlreadyGoingError, deliveries.CalledOffError):
             continue  # somebody else got to it first, or Autopilot is off since the last look
         except deliveries.DayFullError:
             report.held_back += len(todays) - number
@@ -695,6 +702,12 @@ def send_requests(
             # One bad address must not stop the rest. Sign-in or network failures still propagate,
             # because they would fail every message after this one too.
             events.append(profile.conn, "send_failed", case_id=case.id, reason=exc.message)
+            report.failed.append(case.broker_name)
+            continue
+        except (MailAuthError, MailConnectionError):
+            raise
+        except Exception as exc:
+            keep_to(exc, "a letter couldn't be written")
             report.failed.append(case.broker_name)
             continue
         report.sent.append(case.broker_name)
@@ -785,6 +798,24 @@ def confirm(profile: Profile, broker: str, outcome: str) -> Case:
         return _clock_restarted(profile, case, jurisdiction_of(profile))
     if outcome == "link_confirmed":
         return link_confirmed(profile, case)
+    if case.status is Status.BOUNCED and case.id in waiting.later_replies(profile.conn):
+        with one_step(profile.conn):  # it says something, so the letter it answers arrived
+            return _said(profile, arrived_after_all(profile, case, actor="you"), outcome)
+    return _said(profile, case, outcome)
+
+
+def arrived_after_all(profile: Profile, case: Case, *, actor: str = "stealth") -> Case:
+    """The company answered the letter that was said not to have reached it: the case is waiting
+    for a reply again, with the deadline it had."""
+    with one_step(profile.conn):
+        profile.conn.execute(
+            "DELETE FROM broker_contact_flag WHERE broker_id = ?", (case.broker_id,)
+        )
+        reason = "they answered, so your letter arrived"
+        return transition(profile.conn, case, Status.SENT, actor=actor, reason=reason)
+
+
+def _said(profile: Profile, case: Case, outcome: str) -> Case:
     if outcome not in OUTCOMES:
         choices = ", ".join([*OUTCOMES, "info_supplied", "link_confirmed"])
         raise ProfileError(f"Unknown outcome '{outcome}'.", hint=f"Choose from: {choices}.")

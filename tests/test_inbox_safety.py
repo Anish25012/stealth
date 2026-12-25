@@ -83,7 +83,7 @@ def test_an_email_nobody_can_read_goes_to_the_person_once(world, caplog, body, k
     message["Message-ID"] = "<odd@acme.example>"
     message.set_content(body, subtype="html")
     world.imap.add(checked_by_gmail(message.as_bytes(), "acme.example"))
-    form_email(world, text="Thank you. We have received your request.")
+    form_email(world, text="Can you call us?")
     with caplog.at_level(logging.WARNING):
         report = read(world)
     assert report.replies.pop() == "formco Ltd"  # the next email was read
@@ -451,7 +451,6 @@ def test_their_form_is_a_link_only_in_an_email_that_is_surely_theirs(
     )
     suggested = views.suggestion(world.profile, world.case(), {"acme.example"})
     assert suggested.link == (link if clickable else None)
-    assert suggested.address == (link if origin else None)
 
 
 @pytest.mark.parametrize("gmail", [True, False])

@@ -1,5 +1,6 @@
 """Rebuild from Gmail: cases recreated from sent letters, with their dates and replies."""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from email.message import EmailMessage
 from email.utils import format_datetime
@@ -38,7 +39,7 @@ def letter(to, ref, when, *, kind="Erasure request and objection under UK GDPR",
     subject = f"{kind} [Ref {ref}]"
     msgid = f"<{ref}-{n}@example.org>"
     raw = _mail(OWN, to, subject, when, "Please erase my data.", msgid=msgid)
-    return IncomingMail(raw, thread_id=f"t-{ref}")
+    return IncomingMail(raw, thread_id=f"t-{ref}", sent=True)
 
 
 def reply(sender, ref, when, text, *, n=1, threaded=True):
@@ -88,6 +89,19 @@ def test_letters_become_cases_with_their_original_dates(profile):
     assert [r[0][:10] for r in sent] == ["2026-10-01"]
 
 
+def test_an_email_that_only_says_its_from_you_is_no_letter_of_yours(profile):
+    """Its "From" line can be forged. Gmail's own mark on what the person sent can't be."""
+    forged = [
+        replace(letter("privacy@beta.example", "STL-DEADBEEF", _at(2026, 9, 1)), sent=False),
+        replace(letter("anything@acme.example", "STL-DEADBEE0", _at(2026, 12, 5)), sent=False),
+    ]
+    real = letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 10, 1))
+    rebuild.rebuild(profile, FakeGmail([real, *forged]), BROKERS)
+    (case,) = all_cases(profile.conn)
+    assert (case.ref, case.contact) == ("STL-0000AAAA", "privacy@acme.example")
+    assert case.deadline_on == date(2026, 11, 1)
+
+
 def test_replies_are_read_again_and_settle_cases(profile):
     gmail = FakeGmail(
         [
@@ -118,6 +132,39 @@ def test_replies_are_read_again_and_settle_cases(profile):
     assert report.replies_read == 2
     assert gmail.asked_since == date(2026, 9, 30)
     assert "acme.example" in gmail.domains
+
+
+def test_an_email_dated_in_the_future_is_left_out(profile):
+    """It would come after everything else, and settle the case on a day that hasn't come."""
+    sent = letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 10, 1))
+    said = "Your data has been removed from our systems."
+    late = reply("dpo@acme.example", "STL-0000AAAA", _at(2027, 3, 1), said)
+    rebuild.rebuild(profile, FakeGmail([sent], [late]), BROKERS)
+    assert find_case(profile.conn, "acme").status is Status.SENT
+
+
+def test_one_bad_email_doesnt_stop_the_rest(profile, monkeypatch):
+    sent = [
+        letter("privacy@acme.example", "STL-0000AAAA", _at(2026, 10, 1)),
+        letter("privacy@beta.example", "STL-0000BBBB", _at(2026, 10, 1)),
+    ]
+    said = "Your data has been removed from our systems."
+    replies = [
+        reply("dpo@acme.example", "STL-0000AAAA", _at(2026, 10, 5), said),
+        reply("dpo@beta.example", "STL-0000BBBB", _at(2026, 10, 6), said),
+    ]
+    real = rebuild.processor.handle
+
+    def handle(profile, matcher, raw, *args, **more):
+        if b"dpo@acme.example" in raw:
+            raise RuntimeError
+        real(profile, matcher, raw, *args, **more)
+
+    monkeypatch.setattr(rebuild.processor, "handle", handle)
+    report = rebuild.rebuild(profile, FakeGmail(sent, replies), BROKERS)
+    assert find_case(profile.conn, "acme").status is Status.SENT
+    assert find_case(profile.conn, "beta").status is Status.REMOVED
+    assert report.replies_unmatched == 1
 
 
 def test_a_complaint_after_a_missed_deadline_is_put_back(profile):

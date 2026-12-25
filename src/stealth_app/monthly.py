@@ -16,13 +16,14 @@ from datetime import UTC, date, datetime
 from zoneinfo import ZoneInfo
 
 from stealth import score
+from stealth.cases import waiting
 from stealth.cases.engine import jurisdiction_of
 from stealth.cases.state import Status, all_cases
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.inbox import sender
 from stealth.profiles.store import Profile
-from stealth_app.views import STATUS, StatusInfo, status_info
+from stealth_app.views import MAY_NOT_HAVE_ARRIVED, STATUS, StatusInfo, status_info
 
 MONTH_NAMES = [
     "January",
@@ -343,6 +344,9 @@ def build(profile: Profile, month: Month) -> Monthly:
         # missed deadline is "Deadline passed" and needs the person. A finished month keeps
         # the plain status it ended on, so its report never changes.
         info = status_info(case, today, settings) if so_far else STATUS[status]
+        at_the_end = None if so_far else until
+        if status in waiting.CAN_BOUNCE and waiting.bounces(profile.conn, case, at_the_end).asked:
+            info = MAY_NOT_HAVE_ARRIVED
         happenings = [
             Happening(clock.to_local_date(at, tz), text)
             for at, _order, text in sorted(news[case_id])
