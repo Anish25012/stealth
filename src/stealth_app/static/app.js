@@ -189,23 +189,32 @@ async function waitForTurn(form, button) {
   form.requestSubmit(button?.isConnected && button.form === form ? button : null);
   turnTaken.delete(form); // still there if the browser found a field to put right
 }
-// What was typed in another box while a form waited: the page is about to go, so it is put back in
-// the same box when this page next opens. Never a password or a code, or what a sheet asked for.
-const boxes = "input:not([type=hidden], [type=password], [type=radio], [type=checkbox]), textarea";
+// What was typed, ticked or chosen in another form while one waited: the page is about to go, so it
+// is put back when this page next opens. Never a password, a code or an "I'm sure" tick, or what a
+// sheet asked for.
+const boxes = "input:not([type=hidden], [type=password], [type=file]), textarea, select";
+const ticks = (box) => box.type === "radio" || box.type === "checkbox";
+const changed = (box) => {
+  if (ticks(box)) return box.checked !== box.defaultChecked;
+  if (box.localName !== "select") return box.value !== box.defaultValue;
+  const was = [...box.options].find((option) => option.defaultSelected) ?? box.options[0];
+  return box.value !== was?.value;
+};
 const TYPED = "stealth-typed";
 const nameOf = (box) => {
   const hidden = [...box.form.querySelectorAll("input[type=hidden]:not([name=csrf])")];
   const about = hidden.map((field) => `${field.name}=${field.value}`);
-  return [box.form.getAttribute("action"), ...about, box.name].join(" ");
+  const which = ticks(box) ? [box.value] : []; // several can share a name
+  return [box.form.getAttribute("action"), ...about, box.name, ...which].join(" ");
 };
 function keepTyped(going) {
   const typed = [...document.querySelectorAll(`main form :is(${boxes})`)].filter(
     (box) =>
-      box.form && box.form !== going && box.value !== box.defaultValue && !box.closest("dialog") &&
-      !/passw|secret|token|code|key|pin/i.test(box.name),
+      box.form && box.form !== going && changed(box) && !box.closest("dialog") &&
+      !/passw|secret|token|code|key|pin|confirm/i.test(box.name),
   );
   if (typed.length === 0) return;
-  const kept = typed.map((box) => [nameOf(box), box.value]);
+  const kept = typed.map((box) => [nameOf(box), ticks(box) ? box.checked : box.value]);
   remember(TYPED, JSON.stringify({ path: location.pathname, kept }));
 }
 (() => {
@@ -220,7 +229,7 @@ function keepTyped(going) {
   for (const box of document.querySelectorAll(`main form :is(${boxes})`)) {
     const found = saved.kept.find(([name]) => name === nameOf(box));
     if (!found) continue;
-    box.value = found[1];
+    box[ticks(box) ? "checked" : "value"] = found[1];
     const folded = box.closest("details");
     if (folded) folded.open = true;
   }
