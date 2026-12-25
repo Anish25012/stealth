@@ -289,7 +289,8 @@ def test_nothing_of_a_strangers_email_is_kept_but_its_fingerprint(world, caplog)
         )
     row = dict(world.profile.conn.execute("SELECT * FROM unreadable_mail").fetchone())
     assert len(row["sha256"]) == 64 and row["mailbox_id"] == "18f0"
-    assert set(row) == {"id", "sha256", "mailbox_id", "seen_at"}
+    assert set(row) == {"id", "sha256", "mailbox_id", "seen_at", "matched_against"}
+    assert row["matched_against"] is None
     assert "evil" not in caplog.text and ME not in caplog.text
 
 

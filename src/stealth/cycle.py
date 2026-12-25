@@ -42,7 +42,7 @@ from stealth.db.connection import one_step
 from stealth.forms import flow
 from stealth.forms.window import FormWindow
 from stealth.guard import AUTOPILOT_OFF, Guard
-from stealth.inbox.processor import MORE_MAIL, InboxReport, process_inbox
+from stealth.inbox.processor import MORE_MAIL, SPAM_UNREAD, InboxReport, process_inbox
 from stealth.mail.base import Mailbox, Transport
 from stealth.profiles.models import MailAccount, Settings
 from stealth.profiles.store import Profile
@@ -84,6 +84,8 @@ class CycleReport:
         found = []
         if self.inbox.left:
             found.append(MORE_MAIL)
+        if self.inbox.spam_unread:
+            found.append(SPAM_UNREAD)
         if self.complaints_failed:
             names = ", ".join(self.complaints_failed)
             found.append(f"Stealth couldn't complain to {names}. It will try again.")

@@ -131,6 +131,7 @@ def outcome_of(kind: str) -> str:
     return OUTCOME_OF.get(kind, kind)
 
 
+SPAM_UNREAD = "Stealth couldn't look in your spam folder. It will try again."
 MORE_MAIL = "There was more email than Stealth could read in one go: the rest next time."
 
 
@@ -145,6 +146,7 @@ class InboxReport:
     unreadable: int = 0  # emails nobody could read, and that nothing ties to a company
     unfinished: int = 0  # emails something else went wrong with: the next check tries again
     left: int = 0  # emails there was no time for in this check: the next one carries on
+    spam_unread: int = 0  # mailboxes whose spam folder couldn't be looked in
     repeated: list[str] = field(default_factory=list)  # filed: a link Stealth had confirmed
     verified: list[str] = field(default_factory=list)  # confirmation links Autopilot opened
 
@@ -152,7 +154,7 @@ class InboxReport:
     def all_read(self) -> bool:
         """Whether every email Stealth knows of has been read. Until it has, no company can be
         said not to have replied."""
-        return not self.left and not self.unfinished
+        return not self.left and not self.unfinished and not self.spam_unread
 
     def add(self, other: InboxReport) -> None:
         """What another of the person's mailboxes held."""
@@ -206,6 +208,11 @@ class Matcher:
             if broker:
                 names.update(broker.all_domains)
             self.domains[case.id] = names
+        # A fingerprint of all that an email no letter of ours is named in can be matched
+        # against. (One that does name a letter came after it, so it was matched when it came.
+        # A letter that may have gone is looked for by itself: `unsure.shown_to_have_gone`.)
+        known_by = [sorted(self.by_ref), sorted((i, sorted(d)) for i, d in self.domains.items())]
+        self.known_by = hashlib.sha256(json.dumps(known_by).encode()).hexdigest()
         self._forms: dict[tuple[object, ...], bool] = {}
         self._began: dict[tuple[object, ...], str] = {}
 
@@ -284,8 +291,10 @@ def _names(text: str, address: str | None) -> bool:
     return re.search(rf"(?<![\w.+-]){re.escape(address)}(?![\w-]|\.\w)", text) is not None
 
 
-def _is_bounce(message: EmailMessage, sender: str) -> bool:
-    return (
+def _is_bounce(message: EmailMessage, sender: str, text: str) -> bool:
+    """A report that an email wasn't delivered, or not yet. The address that sends those is some
+    companies' own too: when it writes about anything else, that is an email like any other."""
+    if (
         message.get_content_type() == "multipart/report"
         and message.get_param("report-type") == "delivery-status"
     ):
@@ -396,7 +405,7 @@ def process_inbox(
     box = (own or (account.address if account else "")).lower()
     arrived = mailbox.fetch_since(_earliest_date(profile, today))
     try:
-        for item, name in _to_read(profile, arrived, box, report):
+        for item, name in _to_read(profile, arrived, box, report, matcher.known_by):
             if not watch.step():
                 return report  # not marked as seen, so the next check reads the rest
             for again in (True, False):
@@ -431,30 +440,42 @@ LONGEST = 600.0  # seconds on one mailbox in one check
 
 
 def _to_read(
-    profile: Profile, arrived: Sequence[IncomingMail], box: str, report: InboxReport
+    profile: Profile,
+    arrived: Sequence[IncomingMail],
+    box: str,
+    report: InboxReport,
+    known_by: str,
 ) -> Iterator[tuple[IncomingMail, str]]:
     """The emails no check has read yet, oldest first, each with the mailbox's name for it.
 
     Anybody can send a thousand emails, so there is a limit to what one check downloads and how
     long it takes. Whatever is left is counted (`InboxReport.left`), and the next check carries
-    on from there: a real reply is read in its turn, however much came after it."""
+    on from there: a real reply is read in its turn, however much came after it.
+
+    After those come the ones that were about no company, if what they could be matched against
+    (`Matcher.known_by`) has changed: the ones looked at longest ago first, so that each has its
+    turn. One of them may be a company's reply, so they count as left until then."""
     if not isinstance(arrived, Arrivals):
         for item in arrived:
             yield item, item.mailbox_id
         return
+    report.spam_unread += arrived.spam_unread
     names = {f"{box}|{name}": name for name in arrived.ids}
     known = {
-        row["mailbox_id"]
+        row["mailbox_id"]: row["matched_against"] in (None, known_by)
         for row in profile.conn.execute(
-            "SELECT mailbox_id FROM unreadable_mail WHERE substr(mailbox_id, 1, ?) = ?",
+            "SELECT mailbox_id, matched_against FROM unreadable_mail "
+            "WHERE substr(mailbox_id, 1, ?) = ? ORDER BY seen_at, id",
             (len(box) + 1, f"{box}|"),
         )
     }
     with one_step(profile.conn):  # no longer in the mailbox: nothing to remember
         profile.conn.executemany(
-            "DELETE FROM unreadable_mail WHERE mailbox_id = ?", [(n,) for n in known - set(names)]
+            "DELETE FROM unreadable_mail WHERE mailbox_id = ?",
+            [(n,) for n in known if n not in names],
         )
     new = [name for name in names if name not in known]
+    new += [name for name, done in known.items() if not done and name in names]
     began = time.monotonic()
     for number, name in enumerate(new):
         report.left = len(new) - number
@@ -479,23 +500,20 @@ NOT_THE_EMAILS_FAULT = (Stopped, sqlcipher3.OperationalError, OSError)
 KEPT_FINGERPRINTS = 5_000  # of emails the mailbox has no lasting name for
 
 
-def _read_before(profile: Profile, digest: str) -> bool:
-    row = profile.conn.execute(
-        "SELECT 1 FROM unreadable_mail WHERE sha256 = ?", (digest,)
-    ).fetchone()
-    return row is not None
-
-
-def _remember(profile: Profile, digest: str, mailbox_id: str) -> None:
+def _remember(profile: Profile, digest: str, mailbox_id: str, against: str | None = None) -> None:
     """This email has been read, or can't be: no later check opens it again, nor downloads it if
     the mailbox has a lasting name for it. Those are kept for as long as it is in the mailbox
     (`_to_read`). Of the others only the newest `KEPT_FINGERPRINTS` are: one forgotten that is
-    still there is read once more, comes to the same, and is remembered again."""
+    still there is read once more, comes to the same, and is remembered again.
+
+    `against`: it was about no company, going by this (`Matcher.known_by`). Once that changes it
+    is read again."""
     profile.conn.execute(
-        "INSERT INTO unreadable_mail (sha256, mailbox_id, seen_at) VALUES (?, ?, ?) "
-        "ON CONFLICT (sha256) DO UPDATE SET mailbox_id = excluded.mailbox_id "
-        "WHERE excluded.mailbox_id != ''",
-        (digest, mailbox_id, clock.now().isoformat()),
+        "INSERT INTO unreadable_mail (sha256, mailbox_id, seen_at, matched_against) "
+        "VALUES (?, ?, ?, ?) ON CONFLICT (sha256) DO UPDATE SET "
+        "mailbox_id = coalesce(nullif(excluded.mailbox_id, ''), mailbox_id), "
+        "seen_at = excluded.seen_at, matched_against = excluded.matched_against",
+        (digest, mailbox_id, clock.now().isoformat(), against),
     )
     if not mailbox_id:
         profile.conn.execute(
@@ -566,6 +584,7 @@ class Found:
     below: str = ""  # and what it quotes, or seems to
     anchors: tuple[tuple[str, str], ...] = ()
     bounced: bool = False
+    undelivered: bool = False  # it says an email wasn't delivered, whoever sent it
     earlier: bool = False  # it was sent before the letter the company is to answer now
 
 
@@ -584,24 +603,29 @@ def handle(
     """Read one email and act on it. Each message is handled once, however often it's seen.
 
     `replayed`: an old email, read again to rebuild a lost profile. Its links may have been
-    undelivered: bool = False  # it says an email wasn't delivered, whoever sent it
     opened back then, so none of them is ever opened.
     `mailbox_id`: the mail provider's own name for it, if it has one.
 
     Anyone can send an email, so nothing one does to Python stops the others being read. One
     that can't be read, or that nothing was filed from, is remembered by its fingerprint and
-    passed by from then on, whatever shape it has: some take seconds to read."""
+    passed by from then on, whatever shape it has: some take seconds to read. One that was about
+    no company is read again if that may have changed (`Matcher.known_by`)."""
     if own is None:
         account = profile.mail_account()
         own = account.address if account else ""
     own = own.lower()
     digest = hashlib.sha256(raw).hexdigest()
-    if _read_before(profile, digest) or _on_file(profile, digest):
+    on_file = _on_file(profile, digest)
+    before = profile.conn.execute(
+        "SELECT matched_against FROM unreadable_mail WHERE sha256 = ?", (digest,)
+    ).fetchone()
+    if on_file or (before and before["matched_against"] in (None, matcher.known_by)):
         if mailbox_id:
-            _remember(profile, digest, mailbox_id)
+            against = None if on_file else before["matched_against"]
+            _remember(profile, digest, mailbox_id, against)
         return  # known before anything reads it
     try:
-        _handle(profile, matcher, raw, digest, report, follow_links, get, own, replayed)
+        about_one = _handle(profile, matcher, raw, digest, report, follow_links, get, own, replayed)
     except NOT_THE_EMAILS_FAULT:
         raise
     except Exception as exc:  # RecursionError is one of these as well
@@ -609,7 +633,7 @@ def handle(
         _cant_read(profile, matcher, raw, digest, own, mailbox_id, report)
         return
     if mailbox_id or not _on_file(profile, digest):
-        _remember(profile, digest, mailbox_id)
+        _remember(profile, digest, mailbox_id, None if about_one else matcher.known_by)
 
 
 def _handle(
@@ -622,7 +646,9 @@ def _handle(
     get: verify.Get | None,
     own: str,
     replayed: bool,
-) -> None:
+) -> bool:
+    """False if the email is about no company, as far as anybody can say now. (A report that an
+    email wasn't delivered never counts: no letter that went after it can be what it's about.)"""
     # Which provider's checks to believe goes with the mailbox the message was read from. An
     # extra mailbox is only ever iCloud or Yahoo, and neither can be relied on for this.
     main = profile.mail_account()
@@ -631,7 +657,7 @@ def _handle(
     message_id = senders.raw_header(message, "Message-ID") or digest
     sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].lower()
     if _our_letter(profile, message_id, sender):
-        return
+        return True
     unsure.shown_to_have_gone(profile, matcher, raw, sender)
     addresses = _own_addresses(profile, own)
     found = Found(message, message_id, sender)
@@ -647,15 +673,15 @@ def _handle(
             found = replace(found, known=senders.FAILED)
 
     if found.case is not None and _another_copy(profile, found):
-        return
+        return True
     if found.bounced:
         _bounced(profile, matcher, raw, found, report)
-        return
+        return True
     if sender == own:
-        return  # our own BCC copy
+        return True  # our own BCC copy
     if found.case is None:
         report.unmatched += 1
-        return
+        return False
     case = get_case(profile.conn, found.case.id)  # it may have moved since the matcher looked
     found = replace(
         found, earlier=_sent_before(matcher.request_began(profile, case), case, message)
@@ -693,13 +719,14 @@ def _handle(
             )
         if not link:
             _act_on(profile, case, reading, origin, report, message_id, path, message)
-            return
+            return True
         if case.status in AWAITING_REPLY:
             set_aside(profile.conn, case)
     # The case is the person's from here, and comes back only if the visit works.
     if not _follow(profile, case, found, origin, matcher, get, report, authserv, addresses):
         now = get_case(profile.conn, case.id)
         _act_on(profile, now, reading, origin, report, message_id, path, message)
+    return True
 
 
 def classify(message: EmailMessage, text: str, links: list[str]) -> Classification:
@@ -738,6 +765,7 @@ def _read(
         proven=proven,
         reading=reading,
         known=senders.check(message, matcher.domains[case.id], authserv),
+        undelivered=_not_delivered(message, text),
         addressed=senders.sent_to(message, addresses),
         words=words,
         below=below,
@@ -765,7 +793,6 @@ def _bounced(
     if not found.proven or (not written_to and not _names(text.lower(), contact)):
         # It may be real, or anyone's: on file for the person to see, and nothing else changes.
         if case.last_request_on is not None:
-        undelivered=_not_delivered(message, text),
             with one_step(profile.conn):
                 _record(profile, case, raw, found, "unmatched_bounce", Origin(sender=found.known))
                 failed = FINAL_RECIPIENT.search(text)
@@ -893,12 +920,14 @@ def _arrived_after_all(profile: Profile, case: Case, found: Found) -> Case:
     up since then for another address is called off: the company has answered the first one.
 
     Not for an email whose sender failed the mail provider's checks, nor for an out-of-office
-    one: a mail system that turns a letter away can send those as well."""
+    one, or one that says itself that an email wasn't delivered: a mail system that turns a
+    letter away can send those as well."""
     if (
         not found.proven
         or found.earlier
         or found.known == senders.FAILED
         or found.reading.kind == classifier.AUTO_REPLY
+        or found.undelivered
         or case.last_request_on is None
         or deliveries.find(profile.conn, case.id) is not None  # the new one is on its way
     ):
@@ -927,7 +956,6 @@ def _answered_already(profile: Profile, case: Case, bounced: bool) -> bool:
     )
 
 
-        or found.undelivered
 def answer_bounce(profile: Profile, broker: str, *, bounced: bool) -> Case:
     """The person's answer about an email that says their letter didn't arrive. "Yes" does what
     a bounce that Stealth can match does. "No" leaves the case as it was."""

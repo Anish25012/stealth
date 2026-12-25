@@ -464,7 +464,7 @@ def send(
 @guarded
 def inbox(profile_id: ProfileOption = None) -> None:
     """Check your mailbox for replies. Your mailbox is only ever read, never changed."""
-    from stealth.inbox.processor import MORE_MAIL, process_inbox
+    from stealth.inbox.processor import MORE_MAIL, SPAM_UNREAD, process_inbox
 
     with _profile(profile_id) as profile:
         _, mailbox = open_mail(profile)
@@ -502,6 +502,8 @@ def inbox(profile_id: ProfileOption = None) -> None:
         )
     if report.left:
         typer.secho(MORE_MAIL, fg=typer.colors.YELLOW)
+    if report.spam_unread:
+        typer.secho(SPAM_UNREAD, fg=typer.colors.YELLOW)
 
 
 @app.command()

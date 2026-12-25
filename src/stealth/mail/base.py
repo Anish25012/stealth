@@ -89,11 +89,13 @@ class Arrivals(Sequence[IncomingMail]):
         *,
         close: Callable[[], None] = lambda: None,
         at_most: int = MAX_MESSAGES,
+        spam_unread: bool = False,
     ) -> None:
         self.ids = ids
         self.fetch = fetch  # None for one that has gone since it was listed
         self.close = close
         self.at_most = at_most
+        self.spam_unread = spam_unread  # there is a spam folder, or may be, that wouldn't open
 
     def __len__(self) -> int:
         return len(self.ids)
