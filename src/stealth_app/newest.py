@@ -68,7 +68,11 @@ def steps(profile: Profile, limit: int) -> list[tuple[Case, views.Step]]:
         return []
     snap = snapshot.of(profile)
     when = snap.once(_When)
-    ordered = sorted({*when.events, *when.messages}, key=lambda m: m[0], reverse=True)
+    # Only the companies this page knows: a check may have opened more since it read them, and
+    # their minutes would take the newest places and then show nothing.
+    known = {case.id for case in snap.cases}
+    minutes = {m for m in (*when.events, *when.messages) if m[1] in known}
+    ordered = sorted(minutes, key=lambda m: m[0], reverse=True)
     if len(ordered) > limit:
         # Each has a step at least, so nothing older than this one's minute can be shown.
         oldest = ordered[limit - 1][0]

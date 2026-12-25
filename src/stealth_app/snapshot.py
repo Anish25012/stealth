@@ -45,6 +45,12 @@ class Snapshot(Profile):
         if self.conn.total_changes != self._changes:
             self._held.clear()
             self._changes = self.conn.total_changes
+        if self.conn.in_transaction:
+            # A write that is undone doesn't move `total_changes`, so nothing read while one
+            # is open is remembered, and nothing remembered before it is trusted.
+            self._held.clear()
+            fresh: T = load(self, *given)
+            return fresh
         key = (load, *map(id, given))
         if key not in self._held:
             # `given` is kept too, so nothing else can be given the same identity meanwhile.
