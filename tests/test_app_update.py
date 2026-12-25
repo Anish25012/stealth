@@ -434,8 +434,8 @@ def test_install_starts_a_job(client):
 def test_install_waits_for_an_idle_workspace(client):
     with client.app.state.dashboard.real.lock:
         response = post(client, "install")
-        assert response.status_code == 400
-        assert "busy" in response.text
+        assert response.status_code == 409
+        assert "Stealth is finishing something else" in response.text
     app_update.install.assert_not_called()
 
 

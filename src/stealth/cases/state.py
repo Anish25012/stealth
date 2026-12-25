@@ -38,7 +38,8 @@ _OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.REFUSED, S.NEED
 
 TRANSITIONS: dict[Status, set[Status]] = {
     S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
-    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED},
+    # DRAFT: Autopilot queued it and was switched off before it went (`autopilot.stand_down`).
+    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED, S.DRAFT},
     # QUEUED: Stealth found a privacy address on their site, so the letter goes by email.
     S.AWAITING_FORM: {S.SENT, S.SKIPPED, S.QUEUED},
     # ICO_READY from SENT or EXTENDED: waiting again after this round's formal complaint, and
@@ -210,6 +211,26 @@ def transition(
         conn.execute("ROLLBACK")
         raise
     return get_case(conn, case.id)
+
+
+def set_aside(conn: Connection, case: Case) -> Case:
+    """Show a case under Needs you before a step that might not finish, so that if Stealth is
+    stopped in the middle the person still sees the reply. `put_back`, or a `status_changed`
+    event for the reply, follows once the step ends. A case that is the person's already stays
+    where it is."""
+    if Status.REPLIED in TRANSITIONS[case.status]:
+        _move(conn, case, Status.REPLIED)
+    return get_case(conn, case.id)
+
+
+def put_back(conn: Connection, case: Case) -> Case:
+    """Undo `set_aside`: `case` is the case as it was before."""
+    _move(conn, case, case.status)
+    return get_case(conn, case.id)
+
+
+def _move(conn: Connection, case: Case, to: Status) -> None:
+    conn.execute("UPDATE cases SET status = ? WHERE id = ?", (to.value, case.id))
 
 
 def _stored(value: Any) -> Any:

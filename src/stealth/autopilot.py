@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any
 
-from stealth.cases.state import Case, Status, all_cases
+from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.db import events
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
@@ -86,6 +86,46 @@ def complaints_automatic(settings: Settings) -> bool:
 def handles_draft(settings: Settings, case: Case) -> bool:
     """A draft Autopilot will send by itself: core companies only. Optional ones still ask."""
     return settings.autopilot and case.status is Status.DRAFT and case.tier == "core"
+
+
+def queued_it(profile: Profile, case: Case) -> bool:
+    """Whether this letter is waiting to go because Autopilot said so, not the person."""
+    if case.status is not Status.QUEUED:
+        return False
+    moves = [e for e in events.for_case(profile.conn, case.id) if e["type"] == "status_changed"]
+    return bool(moves) and moves[-1]["actor"] == ACTOR
+
+
+def stand_down(profile: Profile) -> list[str]:
+    """Autopilot is off: everything it had lined up and not sent waits for the person instead.
+
+    A letter it queued goes back to "Waiting for your OK", keeping any new address it was given.
+    A request it was about to send from another of the person's addresses is taken back, so they
+    are asked. Anything the person approved stays as it is. Safe to call again. Returns the
+    companies it held."""
+    conn = profile.conn
+    held = []
+    for case in all_cases(conn):
+        if queued_it(profile, case):
+            transition(conn, case, Status.DRAFT, reason="Autopilot was switched off")
+            held.append(case.broker_name)
+    rows = conn.execute(
+        "SELECT case_id, address FROM sender_request WHERE state = 'queued'"
+    ).fetchall()
+    for row in rows:
+        asked = [
+            e
+            for e in events.for_case(conn, row["case_id"])
+            if e["type"] == "sender_request_queued"
+            and row["address"] in e["payload"].get("addresses", [])
+        ]
+        if asked and asked[-1]["actor"] == ACTOR:
+            conn.execute(
+                "DELETE FROM sender_request WHERE case_id = ? AND address = ? AND state = 'queued'",
+                (row["case_id"], row["address"]),
+            )
+            held.append(get_case(conn, row["case_id"]).broker_name)
+    return held
 
 
 def record(profile: Profile, case: Case, what: str, detail: str = "", **extra: Any) -> None:

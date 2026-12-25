@@ -55,15 +55,129 @@ virtual environment is `stealth-in-app-updates\.venv` (run with `PYTHONPATH=src`
 
 Limits: made-up data only, no real sending, no paid credits, never the real profile.
 
-**Done so far.** Local `main` brought up to 0.5.0. Reviewers and the survey started.
+**Done so far.** Local `main` brought up to 0.5.0. Baseline suite green on the laptop.
+Backup test made exact (queue 27, c4e919a). `ci.yml` upgrade job now starts from 0.5.0
+(f941394; checksum read from the published `SHA256SUMS`).
 
-**Next steps, in order.** (1) Act on the two reviews; (2) build Part 2 on `busy-051`;
-(3) merge both into `release-0.5.1`, fresh review of each; (4) queue 27 and quick items;
-(5) version 0.5.1, release notes, `ci.yml` upgrade job on to 0.5.0; (6) push, draft pull
-request, wait for Windows, Linux and the `upgrade` job; read the `upgrade-check` artifact;
+**The second safety review (two fresh reviewers, 24 December): none of the four features
+was ready, and some link faults are live in 0.5.0.** Their proofs are tests that fail on
+54e9523; I reran the link ones and they hold. The probe files are in
+`stealth-051-rev-attacker\tests\test_attack_*.py` and
+`stealth-051-rev-safety\tests\test_safety_probe*.py` (copies in `probes\` of the two fix
+worktrees, not committed).
+
+- Links, serious: thread or reference alone counted as a proven sender (anyone who saw a
+  letter could forge it); "will be processed" and pages still showing a button read as
+  confirmed; account and newsletter confirmation emails were followed; the button press
+  ignored what the page and form said (cancel, subscribe, pay were all pressed); a forged
+  email (SPF and DMARC failing) put a clickable link on the company page
+  (`views.py` `suggestion.link`, `case.html`), live in 0.5.0.
+- Links, moderate or minor: a forged Authentication-Results believed where the provider
+  adds none; a quadratic regex (`verify.TAGS`) freezes the program on a big page;
+  customers' pages on shared hosts; a relay's own second hop refused; a crash mid-visit
+  hides the reply; a reminder's link visited twice.
+- Forms, serious: typing can send the form before the person says yes, and again each
+  day; sent twice if the person also presses the page's button; changes after the picture
+  not noticed; pre-chosen marketing or "access" options posted; any page with "gdpr" in it
+  taken for the removal form; details can reach other hosts (redirected background post,
+  worker socket, all of google.com behind a robot check, a form in a frame); "sent"
+  reported as not sent (5 s wait, `document.body` null: this is queue 28's flaky test);
+  wrong receipts counted towards the three approvals.
+- Forms, moderate: private addresses reachable; a box named `action` stops every daily
+  check; a looping page hangs the worker; auto forms ignore Autopilot's limits and the
+  daily limit; address parts in the wrong boxes; the scan's listing page opened instead of
+  the form.
+
+**Decisions taken from the review.**
+
+- Any link is opened only when the mail provider's own Authentication-Results vouches for
+  the company's domain (Gmail: `mx.google.com`; other providers only where the id is
+  known) AND the email is tied to the request (thread or reference, or a web form done or
+  tried in the last 14 days, which is what lets 192.com work).
+- A link from an email is clickable on the company page only for a vouched, tied email.
+- The form window goes out only through a local proxy Stealth owns ("the gate"): company
+  hosts on checked public addresses; closed from the first typed character until Send;
+  then one POST whose body must match what was approved.
+- **"Fill them in and send" (automatic forms) stays off in 0.5.1** whatever the re-review
+  says: it needs hand-checked form addresses first, as nobody is there to notice a wrong
+  form.
+- Relays and pressing are switched on only if a fresh review of the fixes passes.
+  Otherwise that part stays off and the rest is released.
+- **Web forms stay off in 0.5.1 altogether** (decided 25 December, after the survey below).
+  The safety fixes carry on in `forms-051` for a later release.
+
+**The survey of real form pages (25 December; opened only, nothing typed or sent).** 451 of
+the 585 listed companies with a form address were opened (all 184 core, 267 of 401
+extended; 134 extended not reached). **The form reader could complete none of them.**
+Of the core 184: 75 opened and were read, 50 were blocked by the site (403 or a robot
+wall; the survey browser was headless, so this may be overstated), 29 have a form address
+that isn't on the company's approved domains (15 are `suppression.peopleconnect.us`), 13
+are gone (404), 4 redirect off the site, 13 failed. Of the 75 read, 30 have no form on the
+page and 21 only a search box: **most listed addresses are privacy policies or home pages,
+not forms.** So the list needs hand-checked form addresses before the feature is of any
+use, and the reader has faults of its own (ordinary analytics trip "left the approved
+site"; a robot check's frame can never load; false robot checks from the Roboto font;
+`novalidate` forms, pages with a search box as well, and "Delete my information" not
+recognised). Tool: `stealth-051-survey\tools\forms_survey.py` (not committed; it cannot
+type or send by construction). Results: `stealth-051-survey\survey-results\results.jsonl`.
+
+**Link fixes merged (cd3166b, 25 December).** `links-051` is in `release-0.5.1`: all twelve
+link faults, with tests; ruff, format and mypy pass. Checked by reading `follow`, `_visit`,
+`_check_page` and by running the link, lifecycle, tasks and held-back tests: one failure,
+`tests/test_reply_types.py::test_a_very_long_reply_is_read_quickly`, a 2-second wall-clock
+limit on code the change didn't touch, on a machine at full load (it passed in the quiet
+baseline run: run it again when quiet before believing either way). Things to know:
+only a Gmail mailbox (`mx.google.com`) has confirmation links opened now, any other
+mailbox's go to the person, and README, getting-started and the Autopilot text say so; a
+page saying "will be deleted when you press the button" is now unfinished, and is pressed
+only if every press rule holds. The three switches are still `False`. A second review of
+the merged code by two fresh reviewers is running in `stealth-051-rev2-attacker` and
+`stealth-051-rev2-safety` (probe files `tests/test_attack2_*.py`, `tests/test_safety2_*.py`).
+Not yet done from the queue: item 25 (`&amp;` in the form link).
+
+**Query reduction built (42c9560 on `speed-052`, 25 December; not merged).** Every page
+now asks a fixed 18 to 29 questions of the database whatever the number of companies
+(Data brokers 1090 to 19 at 150 companies, Dashboard 816 to 29); I re-measured the counts
+at 50 companies and ran `tests/test_query_growth.py` (in the normal suite now, about 30
+seconds). How: bulk loaders in the engine beside the one-case functions, and one
+per-request `stealth_app/snapshot.py` shared by the page and the sidebar count; `changing`
+and `start_job` use the new `dashboard.opened_afresh`. 1,625 pages compared byte for byte
+with the old code at 150 companies: no differences (`tools/page_saver.py`). **When merging
+with `busy-051`: its new `saving` and `the_profile` must call `opened_afresh`, not
+`opened`**, or a save could act on remembered data; git will not flag one of them. Still
+grows only with `flow.AVAILABLE` or `tasks.LINK_BUTTON` patched on (`events.for_case` in
+`tasks.py`): load those in bulk before either is switched on. No timings yet: the machine
+has been busy; run `tools/page_timer.py <profile> --out <file>` when it is quiet. Needs a
+fresh review before it is merged. Then: the page-change work (item 7 of the plan in the
+worker's report: fetch and swap `main`, snapshots for Back in memory only; and the
+250 ms of lost clicks from `::view-transition-group(root)`).
+
+**Speed groundwork done (e43c956 on `speed-052`).** `tools/big_profile.py`,
+`tools/page_timer.py`, `tests/test_query_growth.py`; counts checked at 50 companies. The
+query reduction is being built on the same branch (read paths only, pages byte for byte
+the same). Page-change work in `app.js` waits for `busy-051` to be merged.
+
+**In progress (background workers on the laptop; Claude, as Codex is out until 27 Dec).**
+
+| Worktree | Branch | For |
+|----------|--------|-----|
+| `stealth-051-links` | `links-051` | The link fixes above |
+| `stealth-051-forms` | `forms-051` | The form fixes above (the gate first) |
+| `stealth-051-busy` | `busy-051` | Part 2: no "Stealth is busy" page |
+| `stealth-052-speed` | `speed-052` | Speed groundwork: `tools/big_profile.py`, `tools/page_timer.py`, findings, plan (no `src/` changes yet) |
+| `stealth-051-survey` | detached | `tools/forms_survey.py`: opens real form pages only |
+
+**Next steps, in order.** (1) Read each worker's diff, run its tests and the linters;
+(2) merge links, busy and forms into `release-0.5.1`, resolving `processor.py`,
+`tasks.py`, `flow.py` overlaps by hand; (3) two fresh reviewers again on the merged
+result (one as attacker); fix and repeat once; (4) flip only the switches that passed:
+`verify.RELAYS_ALLOWED`, `verify.PRESS_ALLOWED`, `flow.AVAILABLE`; rewrite
+`tests/test_held_back.py`, the Settings text and CLAUDE.md's held-back section to match;
+(5) version 0.5.1 (`pyproject.toml`, `src/stealth/__init__.py`, `site/index.html`),
+`packaging/release-notes.md`; (6) whole suite, ruff, format, mypy; push the branch, draft
+pull request, wait for Windows, Linux and `upgrade`; read the `upgrade-check` artifact;
 (7) merge, tag `v0.5.1`, check the draft release's installer, checksums and signature,
-publish; (8) speed work as above.
-
+publish; (8) speed work for 0.5.2 from `speed-052`.
 
 ## 0.5.0 is live: 24 December 2026
 

@@ -7,6 +7,7 @@ from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases, transition
 from stealth.core import clock
 from stealth.core.errors import StealthError
+from stealth.core.watch import Watch
 from stealth.db import events
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
@@ -79,9 +80,20 @@ def _try_email(
     return False
 
 
-def run(profile: Profile, brokers: dict[str, Broker], lookups: addresses.Lookups) -> Report:
+def run(
+    profile: Profile,
+    brokers: dict[str, Broker],
+    lookups: addresses.Lookups,
+    watch: Watch | None = None,
+) -> Report:
     report = Report()
-    for case in due(profile):
+    watch = watch or Watch()
+    for listed in due(profile):
+        if not watch.step():
+            break
+        case = next((c for c in due(profile) if c.id == listed.id), None)
+        if case is None:
+            continue  # the person has dealt with it since the list was made
         if _try_email(profile, case, brokers, lookups):
             report.switched.append(case.broker_name)
         else:

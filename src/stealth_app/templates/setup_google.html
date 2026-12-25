@@ -22,7 +22,7 @@
   Choose <strong>Advanced</strong>, then <strong>Go to Stealth</strong> to carry on.</p>
   <p class="muted small">No browser window? <a href="{{ url }}" target="_blank" rel="noopener noreferrer">Open Google's sign-in page</a>.</p>
 </section>
-<form method="post" action="{{ cancel_url }}" class="button-row">
+<form method="post" action="{{ cancel_url }}" class="button-row" data-anytime>
   {{ csrf_field(csrf) }}
   <button class="button secondary" type="submit">{{ cancel_label }}</button>
 </form>

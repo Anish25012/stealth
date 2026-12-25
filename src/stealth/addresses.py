@@ -29,6 +29,7 @@ from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError, StealthError
+from stealth.core.watch import Watch
 from stealth.custom import autosend
 from stealth.custom import store as custom
 from stealth.custom.blocklist import Blocklist
@@ -339,20 +340,40 @@ def _log(profile: Profile, case: Case, event_type: str, **payload: object) -> No
 # The daily check ------------------------------------------------------------------------------
 
 
-def run(profile: Profile, brokers: dict[str, Broker], lookups: Lookups) -> Report:
+def run(
+    profile: Profile, brokers: dict[str, Broker], lookups: Lookups, watch: Watch | None = None
+) -> Report:
     """Both kinds, for today's check. Only on Autopilot, from its start date."""
     report = Report()
-    settings = profile.settings()
-    today = clock.local_date(engine.jurisdiction_of(profile).tz)
-    if not autopilot.sends_letters(settings, today):
+    watch = watch or Watch()
+
+    def allowed() -> bool:
+        today = clock.local_date(engine.jurisdiction_of(profile).tz)
+        return autopilot.sends_letters(profile.settings(), today)
+
+    if not allowed():
         return report
-    for case in bounced_due(profile):
+    # The person may deal with a company between one and the next, so each is looked at again.
+    for listed in bounced_due(profile):
+        if not watch.step() or not allowed():
+            return report
+        case = next((c for c in bounced_due(profile) if c.id == listed.id), None)
+        if case is None:
+            continue
         verdict = readdress(profile, case, brokers, lookups)
         if verdict is not None and verdict.send:
             report.readdressed.append(case.broker_name)
         else:
             report.held.append(case.broker_name)
-    for case, domain in controllers_due(profile, brokers):
+    for listed, domain in controllers_due(profile, brokers):
+        if not watch.step() or not allowed():
+            return report
+        case = next(
+            (c for c, d in controllers_due(profile, brokers) if (c.id, d) == (listed.id, domain)),
+            None,
+        )
+        if case is None:
+            continue
         try:
             new_case = redirect(profile, case, domain, brokers, lookups)
         except ProfileError:

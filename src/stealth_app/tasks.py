@@ -106,6 +106,42 @@ def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) 
     return links[0] if parts.scheme == "https" and parts.hostname else None
 
 
+def _asked_to_confirm(profile: Profile, case: Case) -> bool:
+    """A "click to confirm" email has come since the case began waiting for its web form."""
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        if event["type"] == "status_changed":
+            return False
+        reading = event["payload"].get("reading")
+        if event["type"] == "reply_received" and reading == classifier.VERIFY_LINK:
+            return True
+    return False
+
+
+def _confirm_form(profile: Profile, case: Case, why: list[str]) -> Task:
+    """The web-form task once such an email is waiting. It never carries the email's link."""
+    name, reading = case.broker_name, responses.latest_reading(profile, case)
+    latest = reading if reading and reading.kind == classifier.VERIFY_LINK else None
+    if latest and latest.trusted:
+        text = f"{name} emailed you a link to confirm its web form. Read the email and decide."
+    else:
+        text = (
+            f"An email that says it's from {name} asks you to confirm its web form with a link. "
+            "Read it before you do anything."
+        )
+        why = [*why, "Stealth couldn't confirm who sent the email."]
+    return Task(
+        f"form-{case.id}",
+        name,
+        DECISION,
+        text,
+        2,
+        "Read the email",
+        f"{_case_url(case)}/messages/{latest.message_id}" if latest else _case_url(case),
+        more=_case_url(case),
+        why=why,
+    )
+
+
 def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
     lines = [f"Status: {row.info.label}.", row.explanation]
     if reading is not None:
@@ -259,6 +295,8 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
             why=plain,
         )
     if status is Status.AWAITING_FORM:
+        if _asked_to_confirm(profile, case):
+            return _confirm_form(profile, case, plain)
         reason = unlikely(case) if unlikely else None
         if reason:
             return Task(

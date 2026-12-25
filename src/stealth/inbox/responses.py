@@ -55,6 +55,7 @@ class Reading:
     scores: dict[str, float] = field(default_factory=dict)
     documents: bool = True  # unknown (stored before this was kept) counts as "asks for documents"
     proven: bool = False  # it provably answers our letter
+    trusted: bool = False  # the mail provider vouches for the sender, and it's about the request
     phone_format: bool = False  # they asked for the phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words
     # Those given where the reply says who controls the data. Empty for a reply read before
@@ -116,6 +117,7 @@ def _reading(row: Any) -> Reading | None:
         scores={str(k): float(v) for k, v in data.get("scores", {}).items()},
         documents=bool(data.get("documents", True)),
         proven=bool(data.get("proven", False)),
+        trusted=bool(data.get("trusted", False)),
         expects_link=bool(data.get("expects_link", False)),
         marketing_only=bool(data.get("marketing_only", False)),
         phone_format=bool(data.get("phone_format", False)),

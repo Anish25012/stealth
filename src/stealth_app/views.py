@@ -411,7 +411,10 @@ class Suggestion:
     confident: bool
     outcome: str | None  # the answer to preselect, if it's one of the choices
     advice: str
-    link: str | None  # a web-form link, only when it's on the company's own website
+    # A web form's address, only when it's on the company's own website. `link` can be opened;
+    # `address` is only shown, because nothing proves who sent the email it came from.
+    link: str | None
+    address: str | None = None
 
 
 def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | None:
@@ -429,7 +432,9 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
     # The same test the inbox makes before it opens a link itself: plain HTTPS on the
     # company's own name, with no sign-in part, odd port or backslash. A browser reads
     # "https://elsewhere.test\\@company.example/" as elsewhere.test.
-    link = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
+    found = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
+    if reading.kind != classifier.FORM_REQUIRED:
+        found = None
     return Suggestion(
         kind=reading.kind,
         label=reading.label,
@@ -440,7 +445,8 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
         else ADVICE.get(reading.kind, ""),
-        link=link if reading.kind == classifier.FORM_REQUIRED else None,
+        link=found if reading.trusted else None,
+        address=None if reading.trusted else found,
     )
 
 
@@ -491,6 +497,8 @@ EVENT_TEXT = {
     "sender_request_queued": "A request from your other address is waiting to go",
     "sender_request_sent": "Stealth wrote again from your other address",
     "sender_request_skipped": "You chose not to write from your other address",
+    "link_opening": "Autopilot went to open their confirmation link",
+    "link_repeated": "They sent a confirmation link that Autopilot had already opened",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",

@@ -20,6 +20,7 @@ from stealth.cases import engine
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
 from stealth.core.errors import MailSendError, ProfileError, StealthError
+from stealth.core.watch import SEND_SECONDS, Watch
 from stealth.db import events
 from stealth.inbox.responses import latest_reading
 from stealth.mail.base import Transport, compose
@@ -481,8 +482,9 @@ def _ready(profile: Profile, case_id: int) -> tuple[Case, list[str]]:
 
 
 def send_queued(
-    profile: Profile, transport: Transport, sleep: engine.Sleep
+    profile: Profile, transport: Transport, sleep: engine.Sleep, watch: Watch | None = None
 ) -> tuple[list[str], list[str], int]:
+    watch = watch or Watch(sleep)
     conn = profile.conn
     sent: list[str] = []
     failed: list[str] = []
@@ -496,10 +498,13 @@ def send_queued(
         return engine.sent_today(profile, jurisdiction) < settings.daily_send_limit
 
     attempted = False
-    for item in waiting:
-        if attempted and room():
-            sleep(settings.send_delay_seconds)
-            attempted = False
+    delay = settings.send_delay_seconds
+    for number, item in enumerate(waiting):
+        watch.progress(number, len(waiting), delay + SEND_SECONDS)
+        wait = attempted and room()
+        if not watch.step(delay if wait else None):
+            break
+        attempted = attempted and not wait
         with conn:
             conn.execute("BEGIN IMMEDIATE")
             case, addresses = _ready(profile, item.case.id)

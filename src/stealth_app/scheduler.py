@@ -24,10 +24,11 @@ from stealth.breaches.provider import BreachKeyError, BreachProvider
 from stealth.core import clock
 from stealth.core.errors import MailAuthError, MailConnectionError, StealthError
 from stealth.core.logging_scrub import add_known_values
+from stealth.core.watch import READING, Stopped
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth_app import monthly, tasks, updates, views
-from stealth_app.workspace import Workspace
+from stealth_app.workspace import BACKUP_PATIENCE, Workspace, watch_for
 
 log = logging.getLogger("stealth.scheduler")
 
@@ -147,12 +148,14 @@ class Scheduler:
         """The weekly encrypted backup to Google Drive. A failure says so once, then retries."""
         if self.backups is None:
             return
-        if not self.workspace.lock.acquire(blocking=False):
+        hold = self.workspace.lock.take(patience=BACKUP_PATIENCE)
+        if hold is None:
             return  # busy: the next tick will do it
         try:
-            with self.workspace.store.open(profile_id) as profile:
+            with hold, self.workspace.store.open(profile_id) as profile:
                 if not backup.due(profile, now):
                     return
+                hold.say("Backing up to Google Drive")
                 try:
                     backup.back_up(profile, self.backups(profile))
                 except MailAuthError as exc:
@@ -169,19 +172,19 @@ class Scheduler:
                     log.info("backup didn't finish: %s", exc.message)
         except Exception:  # a backup must never stop the daily checks
             log.exception("backup failed")
-        finally:
-            self.workspace.lock.release()
 
     def _check_breaches(self, profile_id: str, now: datetime) -> None:
         """Check Have I Been Pwned when it's due. New breaches become alerts for the tray."""
         if self.breach_provider is None or now < self._breach_retry_at.get(profile_id, now):
             return
-        if not self.workspace.lock.acquire(blocking=False):
+        hold = self.workspace.lock.take()
+        if hold is None:
             return  # busy: the next tick will do it
         try:
-            with self.workspace.store.open(profile_id) as profile:
+            with hold, self.workspace.store.open(profile_id) as profile:
                 if not breach_store.due(profile, now):
                     return
+                hold.say("Checking for data breaches")
                 key = breach_store.api_key(profile)
                 assert key is not None  # due() checked
                 provider = self.breach_provider(key)
@@ -207,15 +210,14 @@ class Scheduler:
                     self._breach_retry_at.pop(profile_id, None)
         except Exception:  # a breach check must never stop the daily checks
             log.exception("breach check failed")
-        finally:
-            self.workspace.lock.release()
 
     def _announce_alerts(self, profile_id: str) -> None:
         """Raise reminders that are due, and show each new alert in the tray once."""
-        if not self.workspace.lock.acquire(blocking=False):
+        hold = self.workspace.lock.take()
+        if hold is None:
             return  # busy: the next tick will do it
         try:
-            with self.workspace.store.open(profile_id) as profile:
+            with hold, self.workspace.store.open(profile_id) as profile:
                 alerts.raise_due(profile, views.today_for(profile))
                 new = alerts.to_notify(profile)
                 alerts.mark_notified(profile, [a.id for a in new])
@@ -223,8 +225,6 @@ class Scheduler:
         except Exception:  # a reminder must never stop the daily checks
             log.exception("couldn't check reminders")
             return
-        finally:
-            self.workspace.lock.release()
         if len(new) == 1:
             self.notify(f"Stealth: {name}", f"{new[0].title}. {new[0].message}")
         elif new:
@@ -258,10 +258,11 @@ class Scheduler:
 
     def _announce_report(self, profile_id: str) -> None:
         """Once a month, say that last month's report is ready. Only once, even across restarts."""
-        if not self.workspace.lock.acquire(blocking=False):
+        hold = self.workspace.lock.take()
+        if hold is None:
             return  # busy: the next tick will do it
         try:
-            with self.workspace.store.open(profile_id) as profile:
+            with hold, self.workspace.store.open(profile_id) as profile:
                 month = monthly.last_finished(profile)
                 if month is None or profile.settings().last_report_month == month.key:
                     return
@@ -270,63 +271,75 @@ class Scheduler:
         except Exception:  # a report notice must never stop the daily checks
             log.exception("couldn't check for a monthly report")
             return
-        finally:
-            self.workspace.lock.release()
         self.notify(
             f"Stealth: {name}",
             f"Your {month.label} report is ready. Open Stealth and go to Reports to read it.",
         )
 
     def _check(self, profile_id: str, now: datetime, *, force: bool) -> Outcome:
-        if not self.workspace.lock.acquire(blocking=False):
+        # Not in a gap in something else: that would be two lots of letters at once.
+        hold = self.workspace.lock.take(alone=True)
+        if hold is None:
             return Outcome(profile_id, "", False, "Busy with something else; trying again soon.")
-        try:
-            with self.workspace.store.open(profile_id) as profile:
-                person = profile.person()
-                add_known_values([*person.names, *person.addresses, person.display_name])
-                settings = profile.settings()
-                if not force and not is_due(settings, now):
-                    return Outcome(profile_id, person.display_name, False, "Not due.")
-                if profile.mail_account() is None:
-                    return Outcome(profile_id, person.display_name, False, "No email connected.")
-                try:
-                    transport, mailbox = self.workspace.mail(profile)
-                    report = cycle.run_cycle(
-                        profile,
-                        self.workspace.brokers(),
-                        transport,
-                        mailbox,
-                        sleep=self.workspace.sleep,
-                        hold_for_approval=True,
-                        make_window=self.workspace.form_window,
-                        mail_for=self.workspace.mail_for,
-                        lookups=addresses.Lookups(
-                            fetch=self.workspace.fetch, blocklist=self.workspace.blocklist()
-                        ),
-                    )
-                except MailConnectionError as exc:
-                    # Often just no internet yet. Don't use up today's check; try again later.
-                    self._retry_at[profile_id] = now + RETRY_AFTER
-                    log.info("scheduled check couldn't connect: %s", exc.message)
-                    return Outcome(profile_id, person.display_name, False, exc.message)
-                except MailAuthError as exc:
-                    # Retrying won't help until the person fixes the password: say so once a day.
-                    result = f"Couldn't sign in to your email. {exc.hint or exc.message}"
-                    profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
-                    return Outcome(profile_id, person.display_name, True, result, notify=True)
-                except StealthError as exc:
-                    result = f"Couldn't finish today's check: {exc.message}"
-                    profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
-                    return Outcome(profile_id, person.display_name, True, result, notify=True)
-                needs = tasks.count(tasks.for_profile(profile, brokers=self.workspace.brokers()))
-                result = summary_line(report, needs)
+        with hold, self.workspace.store.open(profile_id) as profile:
+            person = profile.person()
+            add_known_values([*person.names, *person.addresses, person.display_name])
+            name = person.display_name
+            settings = profile.settings()
+            if not force and not is_due(settings, now):
+                return Outcome(profile_id, name, False, "Not due.")
+            if profile.mail_account() is None:
+                return Outcome(profile_id, name, False, "No email connected.")
+            hold.say(READING)
+            try:
+                transport, mailbox = self.workspace.mail(profile)
+                report = cycle.run_cycle(
+                    profile,
+                    self.workspace.brokers(),
+                    transport,
+                    mailbox,
+                    sleep=self.workspace.sleep,
+                    hold_for_approval=True,
+                    make_window=self.workspace.form_window,
+                    mail_for=self.workspace.mail_for,
+                    lookups=addresses.Lookups(
+                        fetch=self.workspace.fetch, blocklist=self.workspace.blocklist()
+                    ),
+                    watch=watch_for(self.workspace, hold, profile),
+                )
+                hold.check()  # before anything about it is saved
+            except Stopped as exc:
+                # It got stuck and was let go of. Don't use up today's check; try again later.
+                self._retry_at[profile_id] = now + RETRY_AFTER
+                log.warning("scheduled check was let go of")
+                return Outcome(profile_id, name, False, exc.message)
+            except MailConnectionError as exc:
+                # Often just no internet yet. Don't use up today's check; try again later.
+                self._retry_at[profile_id] = now + RETRY_AFTER
+                log.info("scheduled check couldn't connect: %s", exc.message)
+                return Outcome(profile_id, name, False, exc.message)
+            except MailAuthError as exc:
+                # Retrying won't help until the person fixes the password: say so once a day.
+                result = f"Couldn't sign in to your email. {exc.hint or exc.message}"
                 profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
-                self._retry_at.pop(profile_id, None)
-                inbox = report.inbox
-                news = bool(inbox.replies or inbox.resolved or inbox.bounces or report.ico_ready)
-                return Outcome(profile_id, person.display_name, True, result, needs, news)
-        finally:
-            self.workspace.lock.release()
+                return Outcome(profile_id, name, True, result, notify=True)
+            except StealthError as exc:
+                if hold.stuck:  # it failed after being let go of: nothing to say about today
+                    self._retry_at[profile_id] = now + RETRY_AFTER
+                    return Outcome(profile_id, name, False, exc.message)
+                result = f"Couldn't finish today's check: {exc.message}"
+                profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
+                return Outcome(profile_id, name, True, result, notify=True)
+            needs = tasks.count(tasks.for_profile(profile, brokers=self.workspace.brokers()))
+            result = summary_line(report, needs)
+            self._retry_at.pop(profile_id, None)
+            inbox = report.inbox
+            news = bool(inbox.replies or inbox.resolved or inbox.bounces or report.ico_ready)
+            if report.stopped:
+                # Today's check isn't done: the next look runs an ordinary one, as things are now.
+                return Outcome(profile_id, name, True, f"{report.stopped} {result}", needs, news)
+            profile.save_settings(last_auto_run=now.isoformat(), last_auto_result=result)
+            return Outcome(profile_id, name, True, result, needs, news)
 
 
 def summary_line(report: cycle.CycleReport, needs_you: int) -> str:

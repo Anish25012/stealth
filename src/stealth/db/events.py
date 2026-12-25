@@ -32,24 +32,35 @@ def append(
     actor: str = "stealth",
     **payload: Any,
 ) -> None:
-    """Record something that happened."""
-    row = conn.execute("SELECT hash FROM event ORDER BY id DESC LIMIT 1").fetchone()
-    prev_hash = row["hash"] if row else GENESIS
+    """Record something that happened. Reading the last hash and adding to it are one step, so
+    two connections writing at the same moment can't both follow the same event."""
     at = clock.now().isoformat()
     body = json.dumps(payload, sort_keys=True, default=str)
-    conn.execute(
-        "INSERT INTO event (case_id, type, at, actor, payload, prev_hash, hash) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            case_id,
-            type_,
-            at,
-            actor,
-            body,
-            prev_hash,
-            _digest(prev_hash, case_id, type_, at, actor, body),
-        ),
-    )
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        row = conn.execute("SELECT hash FROM event ORDER BY id DESC LIMIT 1").fetchone()
+        prev_hash = row["hash"] if row else GENESIS
+        conn.execute(
+            "INSERT INTO event (case_id, type, at, actor, payload, prev_hash, hash) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                case_id,
+                type_,
+                at,
+                actor,
+                body,
+                prev_hash,
+                _digest(prev_hash, case_id, type_, at, actor, body),
+            ),
+        )
+        if own:
+            conn.execute("COMMIT")
+    except Exception:
+        if own and conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
 
 
 def verify_chain(conn: Connection) -> bool:

@@ -96,7 +96,8 @@ def test_saving_a_setting_says_so(page):  # noqa: F811
 def test_a_slip_has_a_way_back_to_the_form(page):  # noqa: F811
     page.goto(page.base + "/details")
     page.fill("#add-phone", "abc")
-    page.click('form:has(#add-phone) button[type="submit"]')
+    with page.expect_navigation():  # a form asks whether it's its turn before it goes
+        page.click('form:has(#add-phone) button[type="submit"]')
     assert "doesn't look like a phone number" in page.inner_text("main")
     page.click("[data-back]")
     page.wait_for_url("**/details")

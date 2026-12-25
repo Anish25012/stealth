@@ -173,13 +173,16 @@ class Profile:
             or not all(isinstance(item, str) for item in excluded)
         ):
             raise ProfileError("Check your form settings.")
-        for key, value in changes.items():
+        for key in changes:
             if key not in DEFAULT_SETTINGS:
                 raise ProfileError(f"Unknown setting: {key}")
+        # One statement, so they are all saved or none is, whatever else is being written.
+        rows = [part for key, value in changes.items() for part in (key, json.dumps(value))]
+        if rows:
             self.conn.execute(
-                "INSERT INTO setting (key, value) VALUES (?, ?) "
+                f"INSERT INTO setting (key, value) VALUES {', '.join(['(?, ?)'] * len(changes))} "  # noqa: S608 - only question marks
                 "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                (key, json.dumps(value)),
+                rows,
             )
 
     # Mail account ---------------------------------------------------------------------------
