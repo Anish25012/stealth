@@ -306,10 +306,12 @@ def test_a_mailbox_that_is_not_working_is_tried_no_more_than_the_day_has_room_fo
         mailbox = Failing(error)
         sent, failed = followups.send_due(profile, mailbox, NO_SLEEP)
         assert sent == []
-        assert len(mailbox.asked) == 2
-        # A line that drops says nothing about whether the email went, so it is asked about.
-        assert len(failed) == (0 if error is MailConnectionError else 2)
-        assert len(unsure.on_its_way(profile)) == 2 - len(failed)
+        # A line that drops says nothing about whether the email went, so it is asked about. One
+        # question is enough: the rest wait for a line that works.
+        dropped = error is MailConnectionError
+        assert len(mailbox.asked) == (1 if dropped else 2)
+        assert len(failed) == (0 if dropped else 2)
+        assert len(unsure.on_its_way(profile)) == (1 if dropped else 0)
 
 
 def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeypatch):
@@ -328,8 +330,9 @@ def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeyp
             raise smtplib.SMTPServerDisconnected("The line dropped.")
 
         monkeypatch.setattr(smtplib.SMTP, "data", send_then_lose_the_line)
-        sent, failed = followups.send_due(profile, w.transport, NO_SLEEP)
-        assert sent == [] and len(failed) == 0 and len(unsure.on_its_way(profile)) == 2
+        for _ in range(3):  # each check ends its answers at the first that may have gone
+            assert followups.send_due(profile, w.transport, NO_SLEEP) == ([], [])
+        assert len(unsure.on_its_way(profile)) == 2
         assert len(smtp.delivered) - before == 2
 
 
