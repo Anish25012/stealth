@@ -15,7 +15,7 @@ from stealth.cases.state import Status, find_case
 from stealth.core import clock
 from stealth.core.watch import Stopped
 from stealth.devmail.servers import _Mail, reply_to
-from stealth.inbox import parsing, processor, responses
+from stealth.inbox import parsing, processor, responses, sender
 from stealth.inbox.processor import InboxReport, Matcher, handle
 from stealth.mail.base import IncomingMail
 from stealth_app import tasks
@@ -105,6 +105,18 @@ def test_an_odd_email_from_a_company_goes_to_the_person_once(world, name):  # no
     assert read(world).replies == []
 
 
+@pytest.mark.parametrize("checks", ["pass", "fail"])
+def test_an_odd_email_with_only_our_id_in_its_headers_is_matched(world, checks):  # noqa: F811
+    """Nothing in what it says can be read, so its headers are all there is to go by."""
+    ours = str(world.sent_to("privacy@acme.example").message["Message-ID"]).encode()
+    raw = STRANGER + REST + b"In-Reply-To: " + ours + b"\r\nContent-Type: text/html\r\n\r\n<![1"
+    arrives(world, checked_by_gmail(raw, "evil.example", checks))
+    assert read(world).replies == ["acme Ltd"]
+    origin = responses.latest_reading(world.profile, world.case()).origin
+    assert origin.proven and not origin.counts
+    assert (origin.sender == sender.FAILED) is (checks == "fail")
+
+
 def test_brackets_in_from_are_only_that_email(world):  # noqa: F811
     arrives(world, b"From: x@evil.example " + b"(" * 500 + b")" * 500 + b"\r\n" + REST + b"\r\nhi")
     answers(world, DELETED)
@@ -182,7 +194,7 @@ def test_an_email_that_comes_to_nothing_is_read_only_once(world, monkeypatch, ra
         (b"Content-Type: a/b; c=" + b"d" * 2_000 + b"\r\n\r\n", "description"),
         (b"Content-Type: a/b" + b";" * 41 + b"\r\n\r\n", "description"),
         (b"Content-Type: a/b; c=" + b'"' * 81 + b"\r\n\r\n", "description"),
-        (b"\r\n" + (b"Content-Type: a/b; c=" + b"d" * 1_900 + b"\r\n") * 3, "description"),
+        ((b"Content-Type: a/b; c=" + b"d" * 1_900 + b"\r\n") * 3, "description"),
         (nested(13), "too deep"),
         (
             b"Content-Type: multipart/mixed; boundary=b\r\n\r\n" + b"--b\r\n\r\nhi\r\n" * 201,
