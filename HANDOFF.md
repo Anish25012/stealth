@@ -217,6 +217,32 @@ paragraph; push the branch, draft PR, GitHub's builds and the 0.5.0 -> 0.5.1 upd
 check (`packaging/upgrade_check/compare.py` should still pass: on its non-Gmail mailbox
 the relay link is still "held" with "another website" in the reason), read its artifact.
 
+**Third attacker review of the links (25 December, at ddafd9b): NOT YET, both states.**
+"Vouched" could not be forged (120,000 generated values, header smuggling, From tricks).
+What broke, proofs in `stealth-051-rev3-attacker\tests\test_attack3_*.py` (copies in
+`stealth-051-links\probes4\`; I reran the dos and forms files: they fail as reported):
+S1 one tiny email from anyone (`Content-Type: text/plain; a*`, deep brackets or nesting)
+raises inside Python's parser BEFORE the per-message catch in `processor.handle`, so the
+daily check stops every day (0.5.0 has it); S1b a reply dated the year 9999 does the
+same; S2 a header full of `;` or many HTML parts freezes the check past the stuck limit;
+S3 in the 14 days after a web form, a vouched email from that company about anything
+(the attacker's own confirmation with `Cc:` added; a newsletter opt-in; a subject access
+confirmation) gets its link opened. Moderate: a late bounce of the old letter kills the
+new address; a forged From with no reference stops the automatic complaint (M2) and
+hides a real question (M3); a forged "deleted" becomes a one-click "Yes, that's right";
+an odd To header makes the company's page a 500; pages and addresses that pass the word
+lists.
+
+**DECISION: all three link switches stay off in 0.5.1** (`RELAYS_ALLOWED` too: three
+reviews, not passed), and no link is followed on the web-form tie alone
+(`verify.FORM_TIE_ALLOWED = False`, to be added): a link is opened by itself only for an
+email that is proven (threaded to our letter or quoting its reference), vouched by Gmail
+and addressed to the person. Round four on `links-051` (from 5f41bc5) fixes S1, S1b, S2,
+S3 and the small moderates; M2 and M3 are left for 0.5.2 (they need a design change and
+are in 0.5.0 too). After it: merge, whole suite, one more focused review of the all-off
+state, then release. The release notes must be changed to match (form confirmations are
+always left to the person; relays stay off).
+
 **Web-form safety fixes built (`forms-051`, 5a72a41..38bbae9, 25 December; NOT merged,
 NOT in 0.5.1, not reviewed).** `forms/gate.py` (a CONNECT-only proxy: the form window's
 only way out; shut from the first typed character until Send, then one connection for
