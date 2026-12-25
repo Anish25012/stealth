@@ -111,6 +111,13 @@ def test_an_ordinary_page_is_still_read_as_yes(visit, extra):  # noqa: F811
     assert result.done, result.why
 
 
+def test_a_heading_filled_with_a_pattern_of_colours_is_in_sight(visit):  # noqa: F811
+    style = "color:transparent;background:linear-gradient(red,blue);-webkit-background-clip:text"
+    said = "Your removal request has been confirmed."
+    assert judge(visit, f'<h1 style="{style}">{said}</h1>').done
+    assert not judge(visit, f'<h1 style="color:transparent;background:red">{said}</h1>').done
+
+
 # Pages that say it's done -------------------------------------------------------------------------
 
 SAID = {

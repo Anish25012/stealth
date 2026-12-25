@@ -72,6 +72,26 @@ def test_an_email_an_older_version_read_is_not_read_again(world, name, whole):  
     assert "acme Ltd" not in {t.company for t in tasks.for_profile(world.profile)}
 
 
+def test_one_with_an_id_nobody_could_use_is_not_read_again_either(world):  # noqa: F811
+    """Its ID isn't kept at all, so another mailbox's copy is known by what it says."""
+    raw = arrives(world, CALL, b"<a b@acme.example>")
+    read(world)
+    assert world.profile.conn.execute(
+        "SELECT 1 FROM message WHERE direction = 'in' AND rfc_message_id IS NULL"
+    ).fetchone()
+    world.imap.state.mail.append(_Mail(b"Received: from elsewhere.example\r\n" + raw, at(START)))
+    assert read(world).replies == [] and filed(world) == 1
+
+
+def test_one_is_known_by_its_fingerprint_though_its_file_has_gone(world):  # noqa: F811
+    raw = arrives(world, CALL, IDS["two @"])
+    read(world)
+    as_an_older_version_left_it(world, raw)
+    (row,) = world.profile.conn.execute("SELECT path FROM message WHERE direction = 'in'")
+    (world.profile.folder / row["path"]).unlink()
+    assert read(world).replies == [] and filed(world) == 1
+
+
 def asked_again(world):  # noqa: F811
     """The second round's letter has gone, 60 days after the first round's "deleted"."""
     for day in (91, 92):
@@ -98,7 +118,8 @@ def test_an_answer_to_the_last_letter_never_settles_this_one(world, pages, text,
     if status is Status.REPLIED:
         assert "before your latest letter" in text_of(pages.get("/cases/acme"))
         reading = responses.latest_reading(world.profile, world.case())
-        assert reading.origin.earlier and not reading.origin.counts
+        assert reading.origin.earlier
+        assert not (reading.origin.counts or reading.origin.trusted)
         reread.reread(world.profile, live=True)
         assert world.case().status is Status.REPLIED
 
