@@ -12,7 +12,98 @@ available, use it. If not, use fresh Claude reviewers that didn't work on the ch
 carry on. Codex can look at it afterwards. This replaces every "wait until 27 December"
 below.
 
-## 0.5.1 in progress: 24 December 2026 (newest; read this first)
+## 0.5.1 is live: 26 December 2026 (newest; read this first)
+
+**What happened.** Pull request #46 (`release-0.5.1`, tip 27f88f2) was merged into `main`
+(merge commit 2ca9dca, the same tree as 27f88f2), tagged `v0.5.1`, built by GitHub and
+published on 26 December 2026 at 04:03 UTC, on the maintainer's yes of 24 December ("if
+everything passes"). Codex was in cooldown throughout (until 27 December 00:38 UTC), so
+every review was by fresh Claude reviewers; **Codex is to look at 0.5.1 afterwards**.
+
+**What 0.5.1 is.** Part 2 of the brief in full (no "Stealth is busy" page, Autopilot off
+at once, an email never sent twice), much stricter reading of email (who sent it,
+bounces, notices from mail systems, a full mailbox, one bad email), and the quick queue
+items. **Part 1 was not delivered:** all six held-back switches are still `False`
+(`flow.AVAILABLE`, `flow.AUTO_ALLOWED`, `verify.RELAYS_ALLOWED`, `verify.PRESS_ALLOWED`,
+`verify.FORM_TIE_ALLOWED`, `tasks.LINK_BUTTON`): the second review passed none of them,
+192.com's HubSpot link is still left for the person, and the form reader handled none of
+the listed companies' real pages. The reasons are in the sections below. The speed work is
+0.5.2 (below).
+
+**What was checked before publishing.**
+
+- Reviews, each by a fresh reviewer who hadn't worked on the change: links, six rounds
+  and three narrow checks; busy, four rounds and a narrow check. The last verdicts: busy
+  round four YES (at a5215c0); the final commits YES (at 430575b). What each found and
+  what was left for 0.5.2 is in the sections below.
+- Whole suite, ruff, ruff format and mypy on the laptop at 430575b: exit 0. At 27f88f2
+  (two more one-line fixes and tests): one test with a made-up reading failed and was
+  fixed; the files concerned then passed, and GitHub ran the whole suite.
+- GitHub at 27f88f2, on the pull request, on `main` and on the tag: Windows, Linux and
+  macOS tests green, all three packages built.
+- The update from 0.5.0 with the real installers (the `upgrade` job), on the pull request
+  (twice: 430575b and 27f88f2) and on the tag, the same each time: database 11 to 16,
+  every case, event, letter and reply still there, checksums valid. First day, mail
+  servers on the test machine only: three months of history, 4 emails with 0.5.0 and the
+  same 4 with 0.5.1 (one formal complaint that was due, one new request after a "deleted"
+  reply, two "email first" requests to web-form companies); one month of history, the
+  same 31 with both (29 first formal complaints due that day, the same two requests).
+  Nothing only one version sent; no company left in a different state; no form touched;
+  the HubSpot link not opened and its reply under Needs you; no button under Needs you
+  opens a link from an email; a second start the same day sent nothing more. The report
+  and every email: the `upgrade-check` artifact of run 51888363638 (kept 30 days).
+- The release's files, checked with 0.5.0's own code and update key: the signature on
+  `SHA256SUMS` is accepted, the Windows installer (60,993,923 bytes, sha256
+  `236f84647fb57d5234295b5d67b648d6a4b09e1228873a002f2a425a5053c349`), the Linux archive
+  and the macOS image match it, a changed list and a changed installer are refused, and
+  `gh attestation verify` passes. The published installer is byte for byte the one the
+  update check installed.
+- After publishing: 0.5.0's `updates.check` says "Stealth 0.5.1 is available" and its
+  `app_update.download` fetches and accepts the public installer; the website says
+  0.5.1; `releases/latest` is v0.5.1.
+
+**Waiting for the maintainer (none of it holds anything up).**
+
+1. After the deadline, "I've confirmed it myself" keeps the old deadline, so the next
+   check may send the complaint. Should it give the company more time?
+2. Should a later version make 0.5.0 refuse a profile that 0.5.1 has opened? For now the
+   release notes say "Don't go back to 0.5.0".
+3. After Autopilot is turned off, a daily check that was stopped can start again within
+   minutes; approved letters then go from that check, within the daily limit.
+4. "push to sync/wip?" has not been asked yet for this session.
+
+**Next, in order.**
+
+1. Codex (from 27 December): review 0.5.1 (`git diff v0.5.0 v0.5.1`).
+2. 0.5.2, the speed work: hand-merge `main` into `speed-052` (worktree
+   `stealth-052-speed`, tip 333501e; conflicts in `autopilot.py`, `db/connection.py`,
+   `inbox/responses.py`, `senders.py`, `stealth_app/dashboard.py`, `monthly.py`,
+   `tasks.py`, `views.py`) and then `nav-052` (worktree `stealth-052-nav`, tip 82fdd24;
+   also `static/app.js`); move `FROM_VERSION` to 0.5.1 and `FROM_SHA256` to
+   `236f84647fb57d5234295b5d67b648d6a4b09e1228873a002f2a425a5053c349` in
+   `.github/workflows/ci.yml`; run `tests/test_query_growth.py` and the page comparisons;
+   time every page in the real window (`bash C:/Users/anish/projects/stealth-052-nav-timing.sh`;
+   target under 100 ms typical, 200 ms worst, idle and during a check); then a normal
+   user, a designer and a speed reviewer as fresh agents, dark and light, two rounds at
+   most; release as 0.5.2 if every check passes (the maintainer's yes covers it).
+3. The items "left for 0.5.2" in the sections below, most useful first: a spam folder
+   that never opens holds every chase and complaint; a second mailbox that keeps dropping
+   the line delays the main mailbox's emails; the retry of set-aside emails should
+   shuffle by day; one new unsaveable email a day holds everybody's complaints; an
+   unreadable reply from a domain learnt later isn't read again; a notice sent as
+   "Mail Delivery Subsystem <noreply@company>" still settles; Off can miss an email
+   accepted in the instant after the press.
+4. Forms and links: the work is on `forms-051` (worktree `stealth-051-forms`, 38bbae9),
+   not merged. Nothing is switched on without a review that passes.
+5. Tidy up: the review worktrees `stealth-051-rev*`, `stealth-051-links`, `-busy`,
+   `-survey` hold only reviewers' probe tests and can be removed once Codex has looked.
+   Slips to know of: a few `stealth-tests-*` folders may be left in the Windows Temp
+   folder from reviewers' stopped runs.
+
+## 0.5.1 as it was built: 24 to 26 December 2026
+
+The sections below were written as the work went, newest findings among them.
+
 
 **Where the work is (the laptop).** Worktrees under `C:\Users\anish\projects\`; the one
 virtual environment is `stealth-in-app-updates\.venv` (run with `PYTHONPATH=src`).
