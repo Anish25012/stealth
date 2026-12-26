@@ -83,6 +83,7 @@ class CycleReport:
     send: engine.SendReport = field(default_factory=engine.SendReport)
     may_have_gone: list[str] = field(default_factory=list)  # nobody can say: the person is asked
     stopped: str | None = None  # why it ended before doing everything, in words to show
+    in_doubt: bool = False  # it ended at an email that may have gone: the rest is still due
     unfinished_steps: list[str] = field(default_factory=list)  # something unforeseen happened
     not_opened: list[str] = field(default_factory=list)  # the addresses of `extra_mailboxes_failed`
     asked_again: list[str] = field(default_factory=list)  # written to from another address
@@ -480,7 +481,9 @@ def run_cycle(
     in between emails, and waits the way the app does, not with `sleep`. If Autopilot is
     switched off part-way, nothing more is sent, of any kind: what Autopilot had lined up goes
     back to the person, what the person approved goes at the next check, and
-    `CycleReport.stopped` says so.
+    `CycleReport.stopped` says so. An email that may have gone ends the check too, so one outage
+    asks one question: a letter or a complaint raises `MayHaveGoneError`, and after any other
+    kind `CycleReport.in_doubt` is set. What was due stays due.
     """
     report = CycleReport()
     watch = watch or Watch(sleep)
@@ -509,6 +512,7 @@ def run_cycle(
     report.may_have_gone = [
         case.broker_name for case in unsure.everywhere(profile) if case.id not in already
     ]
+    report.in_doubt = guard.in_doubt
     if guard.stopped:
         report.stopped = guard.stopped
         if guard.stopped == AUTOPILOT_OFF:

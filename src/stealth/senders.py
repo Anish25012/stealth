@@ -283,6 +283,7 @@ def send_queued(
         except deliveries.CalledOffError:
             continue  # it goes back to the person
         except MayHaveGoneError:
+            watch.in_doubt = True
             break
         except StealthError:
             failed.append(case.broker_name)

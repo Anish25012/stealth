@@ -182,8 +182,8 @@ def save_message(
 
 def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
     """How many of the day's places are taken. An email that may have gone has taken one, and
-    keeps it whatever the person says: "It went" files its copy as of when it was sent, and
-    "Send it again anyway" leaves the first try in the history."""
+    keeps it whatever the person says: "It went" files its copy as of when it was sent, "Send it
+    again anyway" leaves the first try in the history, and so does an outcome they record."""
     conn, today = profile.conn, clock.local_date(jurisdiction.tz)
     rows = conn.execute(
         "SELECT occurred_at FROM message WHERE direction = 'out' "
@@ -193,7 +193,9 @@ def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
         "UNION ALL SELECT sent_at FROM email_followup WHERE state = 'sending' "
         "GROUP BY case_id, sent_at "
         "UNION ALL SELECT json_extract(payload, '$.tried_at') FROM event "
-        "WHERE type = 'delivery_again'"
+        "WHERE type IN ('delivery_again', 'delivery_unsettled') AND NOT EXISTS ("
+        # It was still on its way as its case moved on, and then it went.
+        "SELECT 1 FROM message WHERE rfc_message_id = json_extract(payload, '$.message_id'))"
     )
     return sum(
         clock.to_local_date(datetime.fromisoformat(at), jurisdiction.tz) == today
@@ -365,14 +367,14 @@ def file_copy(profile: Profile, case: Case, kind: str, raw: bytes, at: datetime)
         )
 
 
-def written_to_since(profile: Profile, last_message: int) -> list[str]:
+def written_to_since(profile: Profile, last_message: int) -> list[Case]:
     """The companies an email has gone to since the message with this id was filed."""
     rows = profile.conn.execute(
-        "SELECT c.broker_name FROM message m JOIN cases c ON c.id = m.case_id "
-        "WHERE m.id > ? AND m.direction = 'out' ORDER BY m.id",
+        "SELECT case_id FROM message WHERE id > ? AND direction = 'out' AND case_id IS NOT NULL "
+        "ORDER BY id",
         (last_message,),
-    )
-    return list(dict.fromkeys(name for (name,) in rows))
+    ).fetchall()
+    return [get_case(profile.conn, id_) for id_ in dict.fromkeys(id_ for (id_,) in rows)]
 
 
 def last_message(profile: Profile) -> int:

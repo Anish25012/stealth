@@ -95,7 +95,7 @@ def _already(profile: Profile, case: Case, kind: str) -> bool:
             continue
         if event["type"] == deliveries.UNSETTLED and payload.get("by") == autopilot.ACTOR:
             asked = payload.get("what")
-            if asked == deliveries.COMPLAINT:
+            if asked in (deliveries.REQUEST, deliveries.COMPLAINT):
                 continue
         elif event["type"] == autopilot.EVENT and payload.get("what") in ("response", "chase"):
             asked = payload.get("asked")
@@ -355,9 +355,12 @@ def send_due(
             raise
         except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
             continue  # somebody else got to it first, or Autopilot is off since the last look
-        except (MayHaveGoneError, deliveries.DayFullError):
+        except deliveries.DayFullError:
+            break
+        except MayHaveGoneError:
             # Counted by its note, and the person is asked. Whatever is wrong with the line would
             # only make the same question of the next company: it goes at the next check.
+            watch.in_doubt = True
             break
         except StealthError:
             failed.append(item.case.broker_name)

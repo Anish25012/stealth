@@ -54,6 +54,7 @@ class Watch:
     emails is the same between the last of one kind and the first of the next."""
 
     _just_sent = False  # an email went, or was tried, and nothing has waited since
+    in_doubt = False  # one may have gone, and nobody can say: nothing more goes in this check
 
     def __init__(self, sleep: Callable[[float], None] | None = None) -> None:
         self._sleep = sleep

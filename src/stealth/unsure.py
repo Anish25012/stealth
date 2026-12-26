@@ -25,7 +25,7 @@ from stealth.cases.state import Case, Status, get_case, transition
 from stealth.core import clock
 from stealth.db import events
 from stealth.db.connection import one_step
-from stealth.inbox import responses
+from stealth.inbox import parsing, responses, sender
 from stealth.profiles.store import Profile
 
 if TYPE_CHECKING:
@@ -155,13 +155,21 @@ def it_went(profile: Profile, unsure: Unsure) -> None:
 
 def shown_to_have_gone(profile: Profile, matcher: Matcher, raw: bytes, sender: str) -> None:
     """An email has arrived. If it carries the Message-ID of one that may have gone, that one
-    went: only somebody it reached could know it. Settled before the new email is dealt with,
-    so a reply finds the case waiting for one. (Not our own copy: that is only on its way.)"""
+    went: only somebody it reached could know it. So it did if it quotes the reference of a
+    company that has been sent nothing but that one letter. (After that a reference shows only
+    that something reached them.) Settled before the new email is dealt with, so a reply finds
+    the case waiting for one. (Not our own copy: that is only on its way.)"""
     account = profile.mail_account()
     if account is not None and sender == account.address.lower():
         return
     for delivery in deliveries.under_way(profile.conn):
-        if delivery.message_id.encode() not in raw:
+        case = get_case(profile.conn, delivery.case_id)
+        if delivery.message_id.encode() not in raw and not (
+            delivery.what == REQUEST
+            and case.last_request_on is None
+            and sender not in {address.lower() for address in profile.person().emails}
+            and _quotes(raw, case.ref)
+        ):
             continue
         with one_step(profile.conn):
             case = get_case(profile.conn, delivery.case_id)
@@ -174,6 +182,11 @@ def shown_to_have_gone(profile: Profile, matcher: Matcher, raw: bytes, sender: s
                 actor="stealth",
             )
         matcher.sent_ids[delivery.message_id] = delivery.case_id
+
+
+def _quotes(raw: bytes, ref: str) -> bool:
+    """Whether an email carries this reference: in its subject, or as plain text in the rest."""
+    return ref.encode() in raw or ref in sender.subject(parsing.parse(raw))
 
 
 def _went(profile: Profile, case: Case, delivery: deliveries.Delivery, *, actor: str) -> None:

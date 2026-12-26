@@ -31,6 +31,7 @@ log = logging.getLogger("stealth.app.turn")
 STUCK_AFTER = 300.0  # seconds with nothing heard before a holder counts as stuck
 WANT_LASTS = 3.0  # how long a holder that has given way keeps out for a page that asked
 WANT_AT_MOST = 30.0  # and in all, however often pages ask: the work has to get on too
+STOPPING = "Stopping"
 SLICE = 0.25  # sleeping and waiting are done in pieces this long
 
 
@@ -76,6 +77,7 @@ class Hold:
         self.what = what
         self.whose: str | None = None  # the profile it sends emails for: a check, or a job
         self.patience = patience
+        self.stopping = False  # told to stop: it does nothing more but end
         self.gone = False  # let go of, by the turn or by itself
         self.stuck = False  # let go of by the turn, because nothing had been heard
         now = turn.now()
@@ -275,6 +277,8 @@ class Turn:
             busy = now is not None or (alone and bool(self.aside))
             if named is None:
                 return Status(busy=busy)
+            if named.stopping:
+                return Status(busy=busy, doing=STOPPING)
             return Status(busy=busy, doing=named.what, left=named.left())
 
     def sending_for(self, profile_id: str) -> bool:
@@ -282,6 +286,13 @@ class Turn:
         they have approved. Between two emails counts."""
         with self.changed:
             return any(h and h.whose == profile_id for h in (self.holder, *self.aside))
+
+    def stopping(self, profile_id: str) -> None:
+        """Whatever sends emails for this person has been told to stop, and the pages say so."""
+        with self.changed:
+            for hold in (self.holder, *self.aside):
+                if hold and hold.whose == profile_id:
+                    hold.stopping = True
 
     # Like a lock's, for a turn taken and let go of on the same thread -----------------------------
 

@@ -2,7 +2,7 @@
 
 The person can switch Autopilot off, or change the mailbox letters come from, while a check waits
 between two emails, or connects for the next one. Either ends the work there and then, emails
-that the person approved included: those stay approved, and go at the next check. This can only
+that the person approved included: those stay approved, and go from the next check. This can only
 ever stop something going: it never allows anything the work wouldn't have done.
 """
 
@@ -15,7 +15,7 @@ from stealth.profiles.store import Profile
 AUTOPILOT_OFF = "Autopilot was switched off, so Stealth stopped before sending anything else."
 MAILBOX_CHANGED = (
     "The mailbox your letters come from was changed, so Stealth stopped before sending anything "
-    "else. The rest go at the next check."
+    "else. The rest go from the next check."
 )
 
 
@@ -60,4 +60,4 @@ class Guard(Watch):
             elif self._profile.mail_account() != self._account:
                 # The connection in hand belongs to the old mailbox.
                 self.stopped = MAILBOX_CHANGED
-        return self.stopped is None
+        return self.stopped is None and not self.in_doubt
