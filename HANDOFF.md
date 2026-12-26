@@ -12,7 +12,73 @@ available, use it. If not, use fresh Claude reviewers that didn't work on the ch
 carry on. Codex can look at it afterwards. This replaces every "wait until 27 December"
 below.
 
-## 0.5.1 is live: 26 December 2026 (newest; read this first)
+## 0.5.2 in progress: 26 December 2026 (newest; read this first)
+
+**What it is.** The speed work, and nothing else: no change to what Stealth sends or how
+it reads replies. Branch `release-0.5.2`, worktree `C:\Users\anish\projects\stealth-052`,
+made from `main` after 0.5.1 (a8a7aaf). Not pushed yet.
+
+**Done.**
+
+- `speed-052` and `nav-052` merged by hand onto 0.5.1 by a fresh Claude worker (16a0768,
+  85e3d86; Codex was in cooldown). Behaviour is 0.5.1's everywhere; the way data is read
+  is the speed branch's. New in the merge: `cases/waiting.Mail` (the replies and events of
+  many cases in a few queries) and a `newest.py` that no longer assumes every minute with
+  activity shows a step. The worker drew every page with released 0.5.1 and with the
+  first merge on three made-up profiles in six variants: 3,802 pages, 0 differences.
+  The fixed limit in `tests/test_query_growth.py` went from 40 to 70 queries a page
+  (0.5.1 asks more fixed questions; a company's page needs 62); the growth check itself is
+  as strict as before. No test from `main` was changed except four waits in
+  `tests/test_polish.py` for pages that now change in place.
+- My checks of the merge: ruff, ruff format, mypy and the whole suite, exit 0.
+- Your details read every sent letter at each visit (222 ms with 150 companies); the
+  answer for each letter is now kept (`emails._names`, dropped when a person is deleted):
+  44 ms. Test: `tests/test_emails.py::test_a_letter_on_file_is_read_once...`.
+- Version 0.5.2, its release notes, the site, and the `upgrade` job now starts from 0.5.1
+  (`FROM_SHA256` `236f8464...c349`, from that release's signed `SHA256SUMS`).
+
+**Measured in the real window on the laptop** (150 made-up companies with four months of
+history, `tools/big_profile.py`; ms from the pointer going down to the first frame of the
+new page; typical then worst of 10; script
+`C:\Users\anish\AppData\Local\Temp\claude\s\103895546114\scratchpad\timing-052.sh`):
+
+| Page | 0.5.1 idle | 0.5.2 idle | 0.5.1 in a check | 0.5.2 in a check |
+|------|-----------|-----------|------------------|------------------|
+| Dashboard | 512 / 567 | 87 / 105 | 535 / 548 | 102 / 230 |
+| Requests | 535 / 561 | 104 / 136 | 550 / 703 | 115 / 131 |
+| Data brokers | 1402 / 1419 | 101 / 113 | 1844 / 2467 | 112 / 147 |
+| Exposure | 461 / 477 | 69 / 75 | 488 / 629 | 76 / 126 |
+| Protect yourself | 411 / 418 | 68 / 71 | 418 / 499 | 70 / 101 |
+| Needs you | 447 / 454 | 68 / 80 | 453 / 522 | 72 / 81 |
+| Reports | 553 / 567 | 99 / 131 | 608 / 933 | 104 / 147 |
+| Settings | 433 / 469 | 73 / 92 | 443 / 595 | 90 / 130 |
+| Help | 398 / 421 | 49 / 54 | 404 / 484 | 50 / 91 |
+| Requests to a company | 468 / 471 | 67 / 77 | 490 / 607 | 92 / 141 |
+| Back to Requests | 524 / 541 | 41 / 64 | 540 / 752 | 38 / 49 |
+| A company to a message | 404 / 417 | 51 / 63 | 395 / 459 | 44 / 65 |
+| Needs you to one by one | 433 / 454 | 47 / 48 | 432 / 583 | 48 / 55 |
+| Reports to a month | 456 / 473 | 93 / 133 | 468 / 489 | 99 / 142 |
+| Settings to Your details | 594 / 599 | 241 / 245 | 678 / 744 | 312 / 467 |
+
+(Your details was measured before its fix; to be timed again.) Against the target (under
+100 ms typical, under 200 ms at worst, also in a check): most pages meet it; Requests,
+Data brokers and, in a check, the Dashboard and Reports are a few ms over 100 typical, and
+the Dashboard's worst in a check was 230.
+
+**In progress.** Three fresh testers on the big profile, dark and light (a normal user, a
+designer, a speed reviewer), through
+`C:\Users\anish\AppData\Local\Temp\claude\s\103895546114\scratchpad\lab052\big_lab.py`.
+Two rounds at most.
+
+**Next, in order.** Fix what the testers find, worst first; second round with fresh
+testers if the first found anything a person would notice; time every page again on a
+quiet machine; whole suite; push `release-0.5.2`, open the pull request, read the
+`upgrade-check` report (0.5.1 to 0.5.2 with the real installers: the two versions must
+send exactly the same emails); if every check passes, merge, tag `v0.5.2`, check the
+release's files with 0.5.1's code and key, publish (the maintainer's yes of 24 December
+covers 0.5.2). Then move `FROM_VERSION` on again.
+
+## 0.5.1 is live: 26 December 2026
 
 **What happened.** Pull request #46 (`release-0.5.1`, tip 27f88f2) was merged into `main`
 (merge commit 2ca9dca, the same tree as 27f88f2), tagged `v0.5.1`, built by GitHub and
