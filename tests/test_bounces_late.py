@@ -359,7 +359,7 @@ def test_the_monthly_report_lists_the_question(world):  # noqa: F811
 def test_no_follow_up_goes_while_the_question_waits(world, monkeypatch):  # noqa: F811
     forge(world)
     world.cycle()
-    reading = Mock(origin=Mock(counts=True))
+    reading = Mock(origin=Mock(counts=True), notice=False)
     monkeypatch.setattr(responses, "latest_reading", lambda *_a: reading)
     monkeypatch.setattr(followups, "_kind", lambda *_a: "info")
     monkeypatch.setattr(followups, "_phone", lambda *_a: False)
