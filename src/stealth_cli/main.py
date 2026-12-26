@@ -19,7 +19,7 @@ import typer
 from stealth import __version__, autopilot, backup, checklist, cycle, emails, unsure
 from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
-from stealth.cases.state import Case, Status, all_cases
+from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import paths
 from stealth.core.errors import StealthError
 from stealth.core.jurisdictions import for_country
@@ -462,14 +462,27 @@ def send(
 
 @app.command()
 @guarded
-def inbox(profile_id: ProfileOption = None) -> None:
+def inbox(
+    looked: Annotated[
+        bool,
+        typer.Option(
+            "--looked", help="You have looked yourself at the emails Stealth couldn't read."
+        ),
+    ] = False,
+    profile_id: ProfileOption = None,
+) -> None:
     """Check your mailbox for replies. Your mailbox is only ever read, never changed."""
-    from stealth.inbox.processor import MORE_MAIL, process_inbox
+    from stealth.inbox import stuck
+    from stealth.inbox.processor import MORE_MAIL, SPAM_UNREAD, process_inbox
 
     with _profile(profile_id) as profile:
+        if looked:
+            stuck.looked(profile, [n for mail in stuck.to_look_at(profile) for n in mail.ids])
         _, mailbox = open_mail(profile)
         report = process_inbox(profile, mailbox, _brokers())
-        ids = {case.broker_name: case.broker_id for case in all_cases(profile.conn)}
+        cases = {case.broker_name: case for case in all_cases(profile.conn)}
+        names = {case.id: name for name, case in cases.items()}
+        couldnt = [m.said(names.get(m.case_id or 0, "")) for m in stuck.to_look_at(profile)]
     # Every reply Stealth matched counts, including the ones it settled by itself: printing only
     # those left for a person said "0 replies" right after a case was closed as removed.
     total = len(report.resolved) + len(report.acknowledged) + len(report.replies)
@@ -479,14 +492,23 @@ def inbox(profile_id: ProfileOption = None) -> None:
     for name in report.acknowledged:
         typer.echo(f"  {name}: acknowledged your request. The deadline still stands.")
     for name in report.replies:
-        typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
+        case = cases.get(name)
+        if (
+            case
+            and case.status is not Status.BOUNCED
+            and Status.REMOVED not in TRANSITIONS[case.status]
+        ):
+            # Settled, or not written to yet: `confirm` has nothing to record.
+            typer.echo(f"  Reply from {name}: read it in your mailbox. There's nothing to confirm.")
+        else:
+            typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
     for name in report.bounces:
         typer.secho(f"  {name}: the address bounced.", fg=typer.colors.YELLOW)
     for name in report.doubtful:
         typer.echo(
             f"  An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
             "to your letter. Nothing more goes to them until you say whether it's right: "
-            f"`stealth bounce {ids[name]} --yes` or `--no`."
+            f"`stealth bounce {cases[name].broker_id} --yes` or `--no`."
         )
     if report.unreadable:
         typer.secho(
@@ -500,8 +522,14 @@ def inbox(profile_id: ProfileOption = None) -> None:
             "again next time.",
             fg=typer.colors.YELLOW,
         )
+    for said in couldnt:
+        typer.secho(said, fg=typer.colors.YELLOW)
+    if couldnt:
+        typer.echo("When you have looked, run `stealth inbox --looked`.")
     if report.left:
         typer.secho(MORE_MAIL, fg=typer.colors.YELLOW)
+    if report.spam_unread:
+        typer.secho(SPAM_UNREAD, fg=typer.colors.YELLOW)
 
 
 @app.command()

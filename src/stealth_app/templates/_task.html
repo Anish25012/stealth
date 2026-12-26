@@ -13,7 +13,7 @@
     <form method="post" action="{{ task.href }}">
       {{ csrf_field(csrf) }}
       {% for name, value in task.post.items() %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
-      {% if task.other %}<input type="hidden" name="from" value="{{ origin }}">{% endif %}
+      {% if task.other or task.href == "/needs/looked" %}<input type="hidden" name="from" value="{{ origin }}">{% endif %}
       <button class="{{ style }}" type="submit">{{ task.button }}</button>
     </form>
     {% if task.other %}

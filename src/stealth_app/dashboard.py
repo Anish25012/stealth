@@ -39,7 +39,7 @@ from stealth.db import events
 from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
 from stealth.guard import Guard
-from stealth.inbox import responses
+from stealth.inbox import responses, stuck
 from stealth.inbox.processor import answer_bounce
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
@@ -216,7 +216,9 @@ def render(
         jurisdiction=jurisdiction,
         **context,
     )
-    return HTMLResponse(views.regulator_wording(page, jurisdiction), status_code=status_code)
+    # Half a letter, in something an email or a website said, mustn't cost the person the page.
+    shown = views.regulator_wording(page, jurisdiction).encode("utf-8", "replace")
+    return HTMLResponse(shown, status_code=status_code)
 
 
 # The sidebar's pages, for before there's a profile: say why they're empty instead of bouncing
@@ -1331,6 +1333,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             answer_bounce(profile, _case(profile, broker_id).broker_id, bounced=answer == "yes")
         return redirect(after(form, broker_id))
 
+    @app.post("/needs/looked")
+    async def looked_at(request: Request) -> Response:
+        """The person has looked, in their own mailbox, at emails that Stealth couldn't read."""
+        form = await read_form(request)
+        with changing(state) as profile:
+            stuck.looked(profile, [int(n) for n in first(form, "emails").split() if n.isdecimal()])
+        return redirect(back_to(first(form, "from")) or "/needs")
+
     @app.post("/cases/{broker_id}/read")
     async def read_later(request: Request, broker_id: str) -> Response:
         """Open an email that came after a company was settled, and stop saying that it's there."""
@@ -1563,8 +1573,8 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
             f"{_names(report.inbox.acknowledged)} confirmed they got your letter. "
             "Their time limit keeps running."
         )
-    if report.inbox.replies:
-        lines.append(f"Replies from: {_names(report.inbox.replies)}. They're under Needs you.")
+    if report.to_read:
+        lines.append(f"Replies from: {_names(report.to_read)}. They're under Needs you.")
     if report.inbox.bounces:
         lines.append(f"Emails that didn't arrive: {_names(report.inbox.bounces)}.")
     if report.inbox.doubtful:

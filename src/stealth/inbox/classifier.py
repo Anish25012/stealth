@@ -57,6 +57,7 @@ LABELS = {
     AUTO_REPLY: "An automatic reply",
     UNKNOWN: "Not sure",
 }
+MARKETING_STOPPED = "They've stopped marketing emails"  # all that some "removed" replies say
 
 STRONG = 2.0
 OUTSTANDING_FIRST = [
@@ -1214,7 +1215,7 @@ def _controllers(words: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _list_only(sentence: str) -> bool:
+def list_only(sentence: str) -> bool:
     """ "We have removed you from our mailing list": removal from a list, with no word of data
     being deleted in the same sentence ("but have not deleted your data" is no such word)."""
     if not MARKETING_LIST.search(sentence):
@@ -1351,7 +1352,7 @@ def classify(
         confident = False
     if kind == ID_REQUESTED and NO_ID_WANTED.search(either):
         confident = False
-    if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
+    if kind == REMOVED and erasures and all(list_only(sentence) for sentence in erasures):
         confident = False  # off a mailing list, and nothing else: that isn't erasure
     if kind == VERIFY_LINK:
         urls = tuple(dict.fromkeys(links)) or urls
@@ -1386,7 +1387,7 @@ def classify(
         cut=cut,
         marketing_only=kind == REMOVED
         and not cut
-        and all(_list_only(sentence) for sentence in erasures)
+        and all(list_only(sentence) for sentence in erasures)
         and (bool(erasures) or best.get(REMOVED, (0.0, ""))[0] < STRONG)
         # Nothing else in the reply is about the data, whatever it says: deleted in other
         # words, begun, refused, not yet, finished. All of that is for the person to read.

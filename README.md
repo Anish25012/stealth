@@ -243,7 +243,7 @@ through the rest.
 |---|---|
 | `stealth cycle --live` | Does everything due. This is the one to schedule |
 | `stealth status` | Shows every case. Add `--csv` to export |
-| `stealth inbox` | Checks for replies |
+| `stealth inbox` | Checks for replies (`--looked`: you have looked at the emails it couldn't read) |
 | `stealth confirm <company> removed` | Records what a reply meant |
 | `stealth bounce <company> --yes` | Says whether an email is right that your letter didn't arrive. `--no` ignores it |
 | `stealth forms` | Lists companies that need a web form |
@@ -295,7 +295,9 @@ check, anything else Stealth won't do or isn't sure about, and every such link i
 isn't Gmail. Stealth shows you the link's address only when it's sure the company wrote the email.
 If more email has arrived than it can read in one go, it reads the rest at the next check, and until
 then sends no complaint, chaser or repeat request. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits for you,
-unless it only says they got your letter: that is filed. Once per request, it
+unless it only says they got your letter: that is filed, except when the email fails its sender
+checks. An email that Stealth can't read at three daily checks is yours to look at, under **Needs
+you**, and holds nothing up from then on except letters to the company it seems to be from. Once per request, it
 pushes back politely on an ID request that names no documents, sends your details when a company
 asks for more, and chases a reply that only says you've been unsubscribed. It never sends ID
 documents: a request for a passport, licence or bill comes to you. You can give it a start date,

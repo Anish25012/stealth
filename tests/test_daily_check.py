@@ -14,7 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from stealth import addresses, cycle, emails, followups, reach
+from stealth import addresses, cycle, emails, followups, reach, senders
 from stealth.cases import engine
 from stealth.cases.fence import keep_to
 from stealth.cases.state import MovedOnError, Status, transition
@@ -27,6 +27,7 @@ from stealth.inbox import processor, responses
 from stealth.inbox.processor import MORE_MAIL, InboxReport, Matcher, handle
 from stealth.mail import gmail_api
 from stealth.mail.base import LETTERS, thread_under
+from stealth.profiles.models import PROVIDERS, provider_account
 from stealth_app.scheduler import summary_line
 from tests.helpers import checked_by_gmail, email_broker, registry
 from tests.test_email_notes import pages, text_of  # noqa: F401
@@ -412,6 +413,81 @@ def test_no_answer_goes_while_mail_is_left(bombed):
     assert bombed.cycle().followups == ["acme Ltd"]
 
 
+ONLY_THIS = (
+    "We have not found any data associated with the email address you sent this message from. We "
+    "can only process requests for the email address the request was sent from."
+)
+OTHER = "other.person@icloud.com"
+
+
+def with_another_address(two):
+    """The person's second address, its mailbox connected. Returns the check to run."""
+    main = two.profile.mail_account().address
+    two.profile.save_person(replace(two.profile.person(), emails=[main, OTHER]))
+    account = provider_account(PROVIDERS["icloud"], OTHER, is_own_mailbox=True)
+    senders.connect(two.profile, account, "made up")
+    box = Mock()
+    box.fetch_since.return_value = []
+
+    def check(mailbox):
+        return cycle.run_cycle(
+            two.profile,
+            two.brokers,
+            two.transport,
+            mailbox,
+            sleep=lambda _seconds: None,
+            mail_for=lambda _profile, _account: (two.transport, box),
+        )
+
+    return check, box
+
+
+def answered(two, text=ONLY_THIS, who=ACME):
+    return reply_to(two.sent_to(who).data, who, text, day=at(START))
+
+
+def test_no_letter_from_another_address_goes_while_mail_is_left(bombed):
+    """Their next reply, still unread, may ask for something else."""
+    go_to(START + timedelta(days=2))
+    check, _ = with_another_address(bombed)
+    bombed.mailbox.session.mail = [answered(bombed), *map(junk, range(7))]
+    report = check(bombed.mailbox)
+    assert report.inbox.left and bombed.case("acme").status is Status.REPLIED
+    assert report.email_followups == []
+    assert not bombed.profile.conn.execute("SELECT 1 FROM sender_request").fetchone()
+    assert check(bombed.mailbox).email_followups == ["acme Ltd"]
+
+
+def test_a_second_mailbox_that_wont_open_holds_only_its_own_companies(two):
+    two.profile.save_settings(autopilot=True)
+    two.cycle()
+    check, box = with_another_address(two)
+    two.imap.add(answered(two))
+    go_to(START + timedelta(days=1))
+    report = check(two.mailbox)
+    assert report.email_followups == ["acme Ltd"] == report.inbox.replies
+    assert report.to_read == []  # it has been answered: there is nothing to look for
+    box.fetch_since.side_effect = OSError("no answer")
+    go_to(two.case().deadline_on + timedelta(days=2))
+    report = check(two.mailbox)
+    assert report.complaints == ["beta Ltd"] and two.case("acme").status is Status.SENT
+    assert report.not_opened == [OTHER]
+    box.fetch_since.side_effect = None
+    assert check(two.mailbox).complaints == ["acme Ltd"]
+
+
+def test_an_email_already_on_file_is_downloaded_once_more_at_most(world):  # noqa: F811
+    """As after an update from a version that kept no list of the emails it had read."""
+    raw = checked_by_gmail(answered(world, "Can you call us?"), "acme.example")
+    google = Gmail([raw])
+    world.mailbox = gmail_api.GmailApiMailbox(google)
+    assert read(world).replies == ["acme Ltd"]
+    world.profile.conn.execute("DELETE FROM unreadable_mail")
+    for _ in range(3):
+        assert read(world) == InboxReport()
+    assert google.fetched == ["m0", "m0"]
+
+
 def test_an_email_gone_from_the_mailbox_is_forgotten(bombed):
     bombed.cycle()
     count = "SELECT count(*) FROM unreadable_mail WHERE mailbox_id != ''"
@@ -461,6 +537,19 @@ def test_the_same_email_in_two_folders_is_one(world):  # noqa: F811
     world.imap.add(checked_by_gmail(raw, "acme.example"))
     world.imap.add(checked_by_gmail(raw, "acme.example") + b"\r\n")  # not the same to the byte
     assert read(world).replies == ["acme Ltd"]
+
+
+@pytest.mark.parametrize("proves", [True, False])
+def test_a_copy_that_shows_who_sent_it_is_still_read(world, proves):  # noqa: F811
+    """The first copy, forwarded say, carries nothing from Gmail about its sender."""
+    raw = answered(world, DELETED)
+    world.imap.add(raw)
+    assert read(world).replies == ["acme Ltd"]
+    assert world.case().status is Status.REPLIED
+    world.imap.add(checked_by_gmail(raw, "acme.example") if proves else b"X-Again: 1\r\n" + raw)
+    report = read(world)
+    assert [name for name, _meaning in report.resolved] == (["acme Ltd"] if proves else [])
+    assert world.case().status is (Status.REMOVED if proves else Status.REPLIED)
 
 
 def test_whether_a_form_was_sent_isnt_looked_up_for_each_email(world, monkeypatch):  # noqa: F811

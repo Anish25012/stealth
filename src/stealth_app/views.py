@@ -27,6 +27,7 @@ from stealth import __version__, autopilot, score, unsure
 from stealth.cases import deliveries, waiting
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import clock
+from stealth.core.charsets import decoded
 from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
@@ -171,7 +172,8 @@ def overdue(case: Case, today: date) -> bool:
 def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
     """The badge and list for a case. A missed deadline needs the person, unless complaints
     go automatically; on Autopilot, core drafts and refusals don't need them either."""
-    if can_complain(case, today) and not autopilot.complaints_automatic(settings):
+    late = overdue(case, today) and can_complain(case, today)
+    if late and not autopilot.complaints_automatic(settings):
         return COMPLAINT_WAITING
     if autopilot.handles_draft(settings, case):
         return AUTOPILOT_SENDS
@@ -477,7 +479,9 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
     if reading is None or reading.kind == classifier.UNKNOWN:
         return None
     choices = {value for value, _label in outcomes_for(case)}
-    outcome = SUGGESTED_OUTCOME.get(reading.kind)
+    # A reply that only stops marketing emails is an opt-out, whatever word it uses.
+    kind = classifier.OPT_OUT_ONLY if reading.only_marketing else reading.kind
+    outcome = SUGGESTED_OUTCOME.get(kind)
     link = None
     if reading.kind == classifier.FORM_REQUIRED:
         own = _own_domains(case, domains)
@@ -491,7 +495,7 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         advice=MAY_NEED_YOU
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
-        else ADVICE.get(reading.kind, ""),
+        else ADVICE.get(kind, ""),
         link=link,
         theirs=reading.origin.counts,
     )
@@ -727,11 +731,10 @@ def _words(message: EmailMessage) -> str:
     part = message.get_body(preferencelist=("plain", "html"))
     if part is None:
         return ""
-    try:
-        content = part.get_content()
-    except (LookupError, ValueError):  # letters in a set nobody has heard of
-        payload = part.get_payload(decode=True)
-        content = payload.decode(errors="replace") if isinstance(payload, bytes) else ""
+    payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        return ""
+    content = decoded(payload, part.get_content_charset())
     if len(content) > classifier.MAX_HTML:
         content = content[: classifier.MAX_HTML] + "\n(Only the start is shown.)"
     return html_to_text(content) if part.get_content_type() == "text/html" else content

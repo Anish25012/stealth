@@ -72,7 +72,23 @@ class Reading:
     cut: bool = False
 
     @property
+    def only_marketing(self) -> bool:
+        """ "Removed", but what decided it only stops marketing emails: never called a deletion.
+        Goes by the sentence itself too, for a reply read before `marketing_only` was kept."""
+        return (
+            self.kind == classifier.REMOVED
+            and not self.confident
+            and (
+                self.marketing_only
+                or self.scores.get(self.kind, classifier.STRONG) < classifier.STRONG
+                or classifier.list_only(self.quote.lower())
+            )
+        )
+
+    @property
     def label(self) -> str:
+        if self.only_marketing:
+            return classifier.MARKETING_STOPPED
         return classifier.LABELS.get(self.kind, classifier.LABELS[classifier.UNKNOWN])
 
 

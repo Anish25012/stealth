@@ -206,10 +206,11 @@ class ImapMailbox:
         The first time an email is fetched, Stealth signs in again, and stays until `close`."""
         try:
             with self._signed_in() as server:
-                ids = self._names(server, self.folder, since) + self._junk(server, since)
+                ids = self._names(server, self.folder, since)
+                junk = self._junk(server, since)
         finally:
             self.close()
-        return Arrivals(ids, self._fetch, close=self.close)
+        return Arrivals(ids + (junk or []), self._fetch, close=self.close, spam_unread=junk is None)
 
     def close(self) -> None:
         server, self._server, self._open = self._server, None, None
@@ -252,19 +253,30 @@ class ImapMailbox:
             self._open = (folder, valid.decode("ascii", "replace") if valid else "")
         return self._open[1]
 
-    def _junk(self, server: imaplib.IMAP4, since: date) -> list[str]:
-        """Mail in the folder the server marks as junk. Best effort: not every server has one."""
+    def _junk(self, server: imaplib.IMAP4, since: date) -> list[str] | None:
+        """Mail in the folder the server marks as junk, if it has one. None if it couldn't be
+        looked in: a reply may be there. The other mail is still read."""
         try:
-            name = junk_folder(server.list()[1])
+            status, listing = server.list()
+            if status != "OK":
+                return None
+            name = junk_folder(listing)
             return self._names(server, f'"{name}"', since) if name else []
-        except (imaplib.IMAP4.error, OSError, ValueError, MailConnectionError):
+        except (imaplib.IMAP4.abort, OSError, MailConnectionError):
+            return None
+        except imaplib.IMAP4.error:  # it doesn't list its folders, and never will
             return []
 
     def _names(self, server: imaplib.IMAP4, folder: str, since: date) -> list[str]:
         """The emails in a folder, oldest first, each as "UIDVALIDITY/number/folder"."""
         valid = self._go_to(server, folder)
         stamp = f"{since.day}-{since.strftime('%b-%Y')}"
-        _, data = server.uid("SEARCH", "SINCE", stamp)
+        status, data = server.uid("SEARCH", "SINCE", stamp)
+        if status != "OK":
+            raise MailConnectionError(
+                f"Your email provider wouldn't list the {folder} folder.",
+                hint="Stealth will try again at the next check.",
+            )
         numbers = sorted(int(n) for n in (data[0] or b"").split())
         return [f"{valid}/{number}/{folder}" for number in numbers]
 
@@ -277,7 +289,9 @@ class ImapMailbox:
                     f"The {folder} folder changed while Stealth was reading it.",
                     hint="Stealth will read it again at the next check.",
                 )
-            _, parts = server.uid("FETCH", number, "(BODY.PEEK[])")
+            status, parts = server.uid("FETCH", number, "(BODY.PEEK[])")
+        if status != "OK":  # it is there, but not to be had just now: not the same as gone
+            raise LookupError("the server wouldn't give it")
         for part in parts:
             if isinstance(part, tuple):
                 return IncomingMail(raw=part[1], mailbox_id=name if valid else "")
