@@ -452,6 +452,7 @@ def _failed(matcher: Matcher, raw: bytes, name: str, box: str) -> stuck.Failed:
 
 
 LONGEST = 600.0  # seconds on one mailbox in one check
+AGAIN_AT_MOST = 20  # emails set aside that one check tries once more
 
 
 def _to_read(
@@ -470,7 +471,9 @@ def _to_read(
 
     After those come the ones that were about no company, if what they could be matched against
     (`Matcher.known_by`) has changed: the ones looked at longest ago first, so that each has its
-    turn. One of them may be a company's reply, so they count as left until then."""
+    turn. One of them may be a company's reply, so they count as left until then.
+
+    Last come a few of those set aside (`stuck`), which count for nothing either way."""
     if not isinstance(arrived, Arrivals):
         for item in arrived:
             yield item, item.mailbox_id
@@ -511,6 +514,23 @@ def _to_read(
         if mail is not None:
             yield mail, name if mail.mailbox_id else ""
     report.left = 0
+    # Set aside, and still in the mailbox: tried once more at every check, in case whatever was
+    # wrong has passed (a mailbox that said "later" for three days). They don't count as unread,
+    # and failing again counts for nothing.
+    for name in [n for n in names if n in aside and n not in known][:AGAIN_AT_MOST]:
+        if time.monotonic() - began > LONGEST:
+            return
+        try:
+            mail = arrived.fetch(names[name])
+        except Stopped:
+            raise
+        except Exception as exc:
+            if is_locked(exc):
+                raise
+            log.warning("An email set aside still can't be fetched: %s", type(exc).__name__)
+            continue
+        if mail is not None:
+            yield mail, name if mail.mailbox_id else ""
 
 
 # The check being stopped, or the profile's own files being out of reach: the email itself may be
@@ -774,6 +794,11 @@ def _read(
         return found
     links = _html_links(message)
     reading = classify(message, text, links)
+    if BOUNCE_SENDERS.match(found.sender):
+        # From an address that mail systems write from. It may be the company's own answer, and
+        # it may be a notice in words nobody listed ("this account has been deleted"), which
+        # must never settle a request by itself: the person reads it.
+        reading = replace(reading, confident=False)
     words, below = "", ""
     anchors: list[tuple[str, str]] = []
     if reading.kind == classifier.VERIFY_LINK:

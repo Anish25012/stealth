@@ -9,6 +9,7 @@ from typer.testing import CliRunner
 
 from stealth.cases.state import Status
 from stealth.core import clock
+from stealth.devmail import servers
 from stealth.devmail.servers import reply_to
 from stealth.inbox import processor, stuck
 from stealth.mail import gmail_api
@@ -20,6 +21,7 @@ from tests.helpers import checked_by_gmail
 from tests.test_daily_check import ACME, ME, Gmail, junk, two  # noqa: F401
 from tests.test_dashboard import post
 from tests.test_email_notes import pages, text_of  # noqa: F401
+from tests.test_inbox_safety import DELETED, answers
 from tests.test_lifecycle import START, at, go_to
 from tests.test_verify_relay import world  # noqa: F401
 
@@ -94,7 +96,9 @@ def test_one_that_is_never_handed_over_is_the_persons_after_three_checks(late):
     )
     google.fetched.clear()
     again = another_day(late)
-    assert google.fetched == [] and again.inbox.set_aside == 0  # not tried, nor said, again
+    # Tried once more, in case the mailbox hands it over now, but it counts for nothing:
+    assert google.fetched == ["m1"] and len(asked(late)) == 1
+    assert (again.inbox.unfinished, again.inbox.set_aside, again.inbox.all_read) == (0, 0, True)
 
 
 def test_the_others_are_read_when_one_cant_be_fetched(late):
@@ -201,3 +205,23 @@ def test_the_command_line_asks_too(late, monkeypatch):
     assert "Stealth couldn't read one email." in said and "stealth inbox --looked" in said
     said = CliRunner().invoke(main.app, ["inbox", "--looked"]).output
     assert "couldn't read" not in said and asked(late) == []
+
+
+def test_an_email_set_aside_is_read_once_the_mailbox_hands_it_over(world, monkeypatch):  # noqa: F811
+    """A quiet mailbox says "later" to every fetch at the checks of three days, so the company's
+    answer is set aside. When the mailbox works again the answer is read after all: being set
+    aside only stops an email from holding the others up."""
+    answers(world, DELETED)
+    works = servers._ImapSession._fetch
+
+    def later(self, tag, args):
+        self._line(f"{tag} NO [UNAVAILABLE] try again later")
+
+    monkeypatch.setattr(servers._ImapSession, "_fetch", later)
+    for _ in range(3):
+        another_day(world)
+    assert stuck.to_look_at(world.profile)
+    monkeypatch.setattr(servers._ImapSession, "_fetch", works)
+    another_day(world)
+    assert world.case().status is Status.REMOVED
+    assert stuck.to_look_at(world.profile) == []
