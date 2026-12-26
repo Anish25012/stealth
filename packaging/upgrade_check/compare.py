@@ -85,8 +85,12 @@ def the_profile(check: Checks, b: Any, r: Any, o: Any, n: Any, today: str) -> No
         same = same and r["settings"] == b["settings"]
         check(same, "the new version started from the history exactly as it was left")
     schemas = f"schema {b['schema_as_left']} to {n['schema_as_left']}"
-    updated = n["schema_as_left"] > b["schema_as_left"]
-    check(updated, "the installed app updated the database", schemas)
+    if n["schema_now"] > b["schema_as_left"]:
+        updated = n["schema_as_left"] > b["schema_as_left"]
+        check(updated, "the installed app updated the database", schemas)
+    else:  # a version that changes nothing in the database
+        same = n["schema_as_left"] == b["schema_as_left"]
+        check(same, "the database needed no update, and the installed app made none", schemas)
     check(n["schema_as_left"] == n["schema_now"], "and left nothing for a later opening to update")
     check(n["chain_ok"], "the history's checksums still add up")
     before, after = by_broker(b), by_broker(n)
@@ -166,6 +170,17 @@ def the_emails(
         if e["type"] in FORM_EVENTS
     ]
     check(not forms, "no web form filled in or sent", forms or "")
+    # Both versions sending the same proves little if neither read the day's replies.
+    earlier = {identity(m) for m in b["messages"]}
+    answered = {broker for role, broker in person["roles"].items() if role.startswith("d1_")}
+    for whose, day in ((version, n), (was_version, o)):
+        read = {
+            m["broker"]
+            for m in day["messages"]
+            if m["direction"] == "in" and identity(m) not in earlier
+        }
+        unread = sorted(answered - read)
+        check(not unread, f"{whose} read every reply that came on the first day", unread)
     relay = after[person["roles"]["d1_relay"]]
     happened = new_events(relay, today)
     opened = [

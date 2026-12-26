@@ -123,6 +123,19 @@ page is asked for when the button comes up, so a person feels that much more.
   and Sent automatically have no back link; a row marked new could rise again on Back
   (now cleared); jargon in places ("tamper-evident log", "SHA-256", "09:00 UTC").
 
+**The update check itself was at fault, and is put right** (pull request #48, second run).
+With a history made by 0.5.1 neither version read the first day's replies: the day's mail
+servers numbered their emails from 1 again, and from 0.5.1 Stealth knows what it has read by
+the mailbox's own numbers, so six new replies passed for six old ones and both versions sent
+complaints where a reply had come. A real mailbox never reuses a number. Now `seed.py` keeps
+what each mailbox held and `serve.py` puts it back first; `compare.py` fails if either
+version leaves a first-day reply unread, and no longer expects every version to change the
+database (0.5.2 doesn't: schema 16). A dry run from source passes: the same emails from
+both, every reply read, the link through another site held back. Left for later, in 0.5.1
+too: a person whose mailbox is replaced by another at the same address could have new
+replies taken for old ones if the new one's numbers and UIDVALIDITY repeat the old one's
+(`inbox/processor._to_read` goes by name alone). Rare; not seen.
+
 **Next, in order.** Push `release-0.5.2`, open the pull request, read the `upgrade-check`
 report (0.5.1 to 0.5.2 with the real installers: the two versions must send exactly the
 same emails); if every check passes, merge, tag `v0.5.2`, check the release's files with
