@@ -70,6 +70,7 @@ class Reading:
     marketing_only: bool = False  # a reply read before this was kept goes to the person
     unreadable: bool = False
     cut: bool = False
+    notice: bool = False  # from an address mail systems write from
 
     @property
     def only_marketing(self) -> bool:
@@ -162,6 +163,7 @@ def reading_of(row: Any) -> Reading:
         marketing_only=bool(data.get("marketing_only", False)),
         unreadable=bool(data.get("unreadable", False)),
         cut=bool(data.get("cut", False)),
+        notice=bool(data.get("notice", False)),
         phone_format=bool(data.get("phone_format", False)),
         addresses=tuple(str(a) for a in data.get("addresses", ())),
         controllers=tuple(str(a) for a in data.get("controllers", ())),

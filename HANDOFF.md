@@ -483,6 +483,31 @@ notices (listed in the reviewer's report: only name sent emails if Autopilot was
 "Stopping" only for this person's work, `written_to_since` counts only outgoing
 emails, and others).
 
+**A last fresh review of those small fixes (26 December, at 2cad9bd;
+`stealth-051-rev7-last\tests\test_rev7_probe_diff.py`): NOT YET, one blocker**, fixed
+by me: `stealth reread --live` read a stored notice with `processor.classify`, which
+didn't have the new rule, and settled it. The rule now lives in `processor.classify`
+(the sender from the email's own From header), so both routes have it, and the reading
+is marked `notice` (kept with the reading). Also from that review, done: the sender
+pattern takes `postmaster+tag@`, `mailerdaemon@` and a bare `MAILER-DAEMON`
+(`BOUNCE_SENDERS`; bounce tests pass); Needs you offers no one-click "Yes, that's
+right" for a `notice` reading (`tasks.py`); the retry of set-aside emails stops at
+once when the mailbox itself refuses (`StealthError`), stops after three failures at
+one check (`AGAIN_MISSES`), and starts with different ones each day so each has its
+turn; the Needs you wording no longer says "It won't try again"; `keepTyped` matches
+`^autopilot$` and `^outcome$` only, so the Autopilot start date is still kept. Tests:
+`tests/test_notices.py` (reread, one click, sender spellings), `tests/test_stuck_mail.py`
+(`test_only_a_few_set_aside_are_tried...`, `test_a_mailbox_that_refuses...`). Left for
+0.5.2 from it: a notice sent as "Mail Delivery Subsystem <noreply@company>" still
+settles (as in 0.5.0); on an IMAP server with no UIDVALIDITY the "look at it yourself"
+item stays after the email is read; an email the person marked "I've looked" is still
+retried, so a late read could answer what they answered by hand; on Python 3.12.16
+and later a broken `<![` hides the words after it instead of sending the email to the
+person (as `<!x` always did; a stricter `plain_text(strict=True)` would raise when the
+parser has text left unread). The reviewer found nothing in these changes that makes
+Autopilot send an email it didn't send before; an acknowledgement from `postmaster@`
+now goes to the person, so that company's automatic complaint waits for them.
+
 **GitHub's first run on pull request #46 (c4cc48f): Windows and macOS passed, Linux
 failed four tests**, so the `upgrade` job was skipped. The four
 (`test_inbox_safety::test_an_email_nobody_can_read_goes_to_the_person_once[True-...]`,

@@ -1039,6 +1039,7 @@ class Classification:
 
     expects_link: bool = False
     cut: bool = False  # too long to read to the end, so never sure
+    notice: bool = False  # from an address mail systems write from, so never sure
     unreadable: bool = False  # something in it stopped Stealth reading it at all
     # "Removed", but every word of it is about marketing: a mailing list, "unsubscribed".
     marketing_only: bool = False

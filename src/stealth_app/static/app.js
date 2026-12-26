@@ -212,7 +212,7 @@ function keepTyped(going) {
   const typed = [...document.querySelectorAll(`main form :is(${boxes})`)].filter(
     (box) =>
       box.form && box.form !== going && changed(box) && !box.closest("dialog") &&
-      !/passw|secret|token|code|key|pin|confirm|autopilot|outcome/i.test(box.name),
+      !/passw|secret|token|code|key|pin|confirm|^autopilot$|^outcome$/i.test(box.name),
   );
   if (typed.length === 0) return;
   const kept = typed.map((box) => [nameOf(box), ticks(box) ? box.checked : box.value]);

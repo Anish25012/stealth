@@ -242,7 +242,8 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
     if reading and reading.kind in READINGS and reading.kind != classifier.REFUSED:
         says, outcome = READINGS[reading.kind]
         allowed = {value for value, _label in views.outcomes_for(case)}
-        sure = reading.confident or reading.kind == classifier.REMOVED
+        # Nor to one from an address mail systems write from: it may be about something else.
+        sure = (reading.confident or reading.kind == classifier.REMOVED) and not reading.notice
         # One click is too easy an answer to an email that may not be from them.
         if outcome in allowed and sure and reading.origin.counts:
             return Task(
@@ -541,7 +542,10 @@ def _look_at(profile: Profile, mail: stuck.ToLookAt) -> Task:
     """Emails that couldn't be fetched or kept, however often Stealth tried."""
     case = get_case(profile.conn, mail.case_id) if mail.case_id is not None else None
     n = len(mail.ids)
-    why = [f"Stealth tried on {stuck.TRIES} different days. It won't try again."]
+    why = [
+        f"Stealth tried on {stuck.TRIES} different days. It tries again at each check, and this "
+        "goes away if it can read the email."
+    ]
     if n > 1:
         shown = [f"One {known}." for known in mail.each[:10]]
         why += [*shown, *([f"And {n - len(shown)} more."] if n > len(shown) else [])]

@@ -74,7 +74,10 @@ from stealth.registry.loader import Broker
 log = logging.getLogger(__name__)
 
 REF_RE = re.compile(r"STL-[0-9A-F]{8}")
-BOUNCE_SENDERS = re.compile(r"^(mailer-daemon|postmaster|mail-daemon)@", re.IGNORECASE)
+# With or without a tag ("postmaster+bounces@"), and with no domain at all, as some write it.
+BOUNCE_SENDERS = re.compile(
+    r"^(mailer-?daemon|postmaster|mail-daemon)(\+[^@]*)?(@|$)", re.IGNORECASE
+)
 # A DSN status of 5.x.x is permanent. 4.x.x is "still trying", which is not a dead contact.
 # "Action: failed" is final whatever the status: Gmail gives up after days of 4.x.x.
 PERMANENT_STATUS = re.compile(
@@ -453,6 +456,7 @@ def _failed(matcher: Matcher, raw: bytes, name: str, box: str) -> stuck.Failed:
 
 LONGEST = 600.0  # seconds on one mailbox in one check
 AGAIN_AT_MOST = 20  # emails set aside that one check tries once more
+AGAIN_MISSES = 3  # of those, how many may fail before it stops trying at this check
 
 
 def _to_read(
@@ -516,18 +520,26 @@ def _to_read(
     report.left = 0
     # Set aside, and still in the mailbox: tried once more at every check, in case whatever was
     # wrong has passed (a mailbox that said "later" for three days). They don't count as unread,
-    # and failing again counts for nothing.
-    for name in [n for n in names if n in aside and n not in known][:AGAIN_AT_MOST]:
-        if time.monotonic() - began > LONGEST:
+    # and failing again counts for nothing. A few at a time, starting with different ones each
+    # day, and no further once the mailbox itself says no or a few have failed: a mailbox in
+    # trouble isn't asked twenty times over.
+    again = [n for n in names if n in aside and n not in known]
+    start = clock.now().toordinal() * AGAIN_MISSES % len(again) if again else 0
+    misses = 0
+    for name in (again[start:] + again[:start])[:AGAIN_AT_MOST]:
+        if time.monotonic() - began > LONGEST or misses >= AGAIN_MISSES:
             return
         try:
             mail = arrived.fetch(names[name])
         except Stopped:
             raise
+        except StealthError:
+            return  # sign-in refused, no connection: the next check says so if it lasts
         except Exception as exc:
             if is_locked(exc):
                 raise
             log.warning("An email set aside still can't be fetched: %s", type(exc).__name__)
+            misses += 1
             continue
         if mail is not None:
             yield mail, name if mail.mailbox_id else ""
@@ -769,10 +781,16 @@ def _handle(
 
 
 def classify(message: EmailMessage, text: str, links: list[str]) -> Classification:
-    """What an email says, never sure of one that could only be read in part."""
+    """What an email says, never sure of one that could only be read in part, or of one from an
+    address that mail systems write from. That one may be the company's own answer, and it may
+    be a notice in words nobody listed ("this account has been deleted"), which must never
+    settle a request by itself, when it arrives or when it is read again: the person reads it."""
     reading = classifier.classify(senders.subject(message), text, message, links)
     if getattr(message, "left_out", False):
-        return replace(reading, confident=False, cut=True)
+        reading = replace(reading, confident=False, cut=True)
+    sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1]
+    if BOUNCE_SENDERS.match(sender):
+        reading = replace(reading, confident=False, notice=True)
     return reading
 
 
@@ -794,11 +812,6 @@ def _read(
         return found
     links = _html_links(message)
     reading = classify(message, text, links)
-    if BOUNCE_SENDERS.match(found.sender):
-        # From an address that mail systems write from. It may be the company's own answer, and
-        # it may be a notice in words nobody listed ("this account has been deleted"), which
-        # must never settle a request by itself: the person reads it.
-        reading = replace(reading, confident=False)
     words, below = "", ""
     anchors: list[tuple[str, str]] = []
     if reading.kind == classifier.VERIFY_LINK:
@@ -1414,6 +1427,7 @@ def _stored(reading: Classification, origin: Origin) -> dict[str, object]:
         "expects_link": reading.expects_link,
         "marketing_only": reading.marketing_only,
         "cut": reading.cut,
+        "notice": reading.notice,
         "unreadable": reading.unreadable,
         **origin.stored(),
     }

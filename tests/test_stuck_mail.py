@@ -9,10 +9,12 @@ from typer.testing import CliRunner
 
 from stealth.cases.state import Status
 from stealth.core import clock
+from stealth.core.errors import MailAuthError
 from stealth.devmail import servers
 from stealth.devmail.servers import reply_to
 from stealth.inbox import processor, stuck
 from stealth.mail import gmail_api
+from stealth.mail.base import Arrivals
 from stealth_app import tasks
 from stealth_app.dashboard import _cycle_summary
 from stealth_app.scheduler import summary_line
@@ -225,3 +227,38 @@ def test_an_email_set_aside_is_read_once_the_mailbox_hands_it_over(world, monkey
     another_day(world)
     assert world.case().status is Status.REMOVED
     assert stuck.to_look_at(world.profile) == []
+
+
+def many_set_aside(late, mail=30):
+    google = never_fetched(late, mail=mail)
+    google.broken = tuple(f"m{n}" for n in range(1, mail))
+    for _ in range(3):
+        google.mail.append(junk(len(google.mail)))  # one good new email a day
+        another_day(late)
+    assert len(stuck.passed_by(late.profile.conn)) == mail - 1
+    return google
+
+
+def test_only_a_few_set_aside_are_tried_at_a_check_and_each_has_its_turn(late):
+    google = many_set_aside(late)
+    tried: set[str] = set()
+    for _ in range(10):
+        google.fetched.clear()
+        another_day(late)
+        assert len(google.fetched) == processor.AGAIN_MISSES
+        tried |= set(google.fetched)
+    assert tried == set(google.broken)
+
+
+def test_a_mailbox_that_refuses_isnt_asked_again_for_each_one_set_aside(late):
+    many_set_aside(late)
+    tries = []
+
+    def refused(name):
+        tries.append(name)
+        raise MailAuthError("Your mailbox refused the sign-in.", hint="Sign in again.")
+
+    listed = late.mailbox.fetch_since(START)
+    late.mailbox.fetch_since = lambda _since: Arrivals(listed.ids, refused)
+    report = late.cycle()
+    assert len(tries) == 1 and report.inbox.all_read
