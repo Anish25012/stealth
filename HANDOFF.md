@@ -12,7 +12,29 @@ available, use it. If not, use fresh Claude reviewers that didn't work on the ch
 carry on. Codex can look at it afterwards. This replaces every "wait until 27 December"
 below.
 
-## 0.5.2 in progress: 26 December 2026 (newest; read this first)
+## 0.5.2 is live: 26 December 2026 (newest; read this first)
+
+**Published 26 December 2026, 10:28 UTC**: pull request #48 merged as 3baab75 (its tree is
+the tested tip 346deaf's), tag `v0.5.2` on that commit, release marked latest. Windows
+installer `Stealth-0.5.2-windows-setup.exe`, 61,019,612 bytes, SHA-256
+`c0212651b89732119fde345bacfbdd45a1ac6fa20c534beadb8ecd6c00d41363`.
+
+Checked before publishing: GitHub's runs on the pull request, on `main` and on the tag all
+green on Windows, macOS and Ubuntu, each with the 0.5.1 to 0.5.2 update by the real
+installers (the same emails from both versions: 4 for one made-up person, 31 for the other;
+every first-day reply read by both; no form touched, no link opened, no link on a button;
+database unchanged at schema 16). The draft release's files were checked with released
+0.5.1's own code and built-in update key (signature accepted; a changed list, a list for
+another version and a changed installer each refused); the build attestation verifies; the
+installer is byte for byte the tag run's. After publishing, released 0.5.1 code in a
+throwaway home was offered 0.5.2 and fetched and accepted the public installer; the website
+shows 0.5.2. The six held-back switches are still `False`.
+
+**Next.** Codex is to look at 0.5.1 and 0.5.2 when it is back (cooldown until 27 December
+00:38 UTC). The maintainer's open questions are under "0.5.1 is live" below. The lists
+under "Left for later" here are the candidates for 0.5.3. Worktrees and branches from this
+work (`stealth-051*`, `stealth-052*`, `forms-051`) are still there; `forms-051` holds the
+unmerged web-forms work.
 
 **What it is.** The speed work, and nothing else: no change to what Stealth sends or how
 it reads replies. Branch `release-0.5.2`, worktree `C:\Users\anish\projects\stealth-052`,
@@ -136,11 +158,14 @@ too: a person whose mailbox is replaced by another at the same address could hav
 replies taken for old ones if the new one's numbers and UIDVALIDITY repeat the old one's
 (`inbox/processor._to_read` goes by name alone). Rare; not seen.
 
-**Next, in order.** Push `release-0.5.2`, open the pull request, read the `upgrade-check`
-report (0.5.1 to 0.5.2 with the real installers: the two versions must send exactly the
-same emails); if every check passes, merge, tag `v0.5.2`, check the release's files with
-0.5.1's code and key, publish (the maintainer's yes of 24 December covers 0.5.2). Then
-move `FROM_VERSION` on again. Codex is to look at 0.5.1 and 0.5.2 afterwards.
+**How it was released.** As 0.5.1 was (below): pull request, GitHub's runs, the
+`upgrade-check` report read, merge, tag, the draft's files checked with the last release's
+code and key, publish, the after-publish check.
+
+**For whoever starts 0.5.3:** in the change that sets the version to 0.5.3, move
+`FROM_VERSION` to 0.5.2 and `FROM_SHA256` to the hash above in `.github/workflows/ci.yml`.
+Not before: while `main` is still 0.5.2 the check stops with "still 0.5.2 after the update"
+(tried on pull request #49, and taken out again).
 
 ## 0.5.1 is live: 26 December 2026
 

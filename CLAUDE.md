@@ -296,7 +296,7 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   signing key each for updates and the broker list (both above); v0.4.0 is the redesign of
   the desktop app (navy and blue, a progress dashboard, Requests, Data brokers, Exposure and
   Reports; UI and read-only queries only, PR #34); v0.4.1 puts back a change of recovery code
-  that stops half-way (PR #43). v0.3.4, v0.3.5, v0.4.0, v0.4.1, v0.5.0 and v0.5.1 are published; v0.3.1 to
+  that stops half-way (PR #43). v0.3.4, v0.3.5, v0.4.0, v0.4.1 and v0.5.0 to v0.5.2 are published; v0.3.1 to
   v0.3.3 are still drafts; older drafts were deleted, their git tags kept. v0.5.0 (published
   24 December 2026, PR #44) has several emails and Your details, Needs you as a to-do list,
   stricter reply reading, no email sent twice, an all-or-nothing delete of a person and the
@@ -305,8 +305,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   emails, or waits on the same page), makes Autopilot off work at once, asks "Did this email
   go?" for any email in doubt, and tightens who an email is taken to be from, what a bounce
   may change and how a mailbox is read (above). Don't go back to 0.5.0 once 0.5.1 has run.
-  The speed work (fewer queries a page, app-like page changes) is built on `speed-052` and
-  `nav-052` for 0.5.2, not merged. Each release's notes are written in
+  v0.5.2 (published 26 December 2026, PR #48) is the speed work and nothing else: a fixed
+  number of queries a page however many companies (`tests/test_query_growth.py`), and page
+  changes in place (`static/app.js`: the sidebar stays, Back is instant). Speed is measured
+  on the 150-company made-up profile (`tools/big_profile.py`, `tools/page_timer.py`), not
+  the small demo. Each release's notes are written in
   `packaging/release-notes.md` before tagging.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the
