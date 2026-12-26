@@ -416,6 +416,38 @@ letter already queued to a new address still goes while mail is unread), H (9 of
 waiting). Round six starts from `busy-051` 05ce2b8 on `links-051`. The fifth
 ordinary-use review is still running.
 
+**Link fixes round six and busy fixes round four (26 December): merged, release tip
+a5215c0; two narrow fresh checks started; draft pull request next.** The session was
+restarted while both workers were finishing, so neither reported; their work was
+committed and the trees clean, and I checked it myself. `links-051` 05ce2b8..b8e9c9b (15
+commits): bytes are read only as a charset in real use (`core/charsets.py`; fixes the
+500 and the slow page), an unmatched email is read again when what it could match
+changes (migration `0015_unmatched_mail.sql`), a reply from a company's postmaster
+address is a reply, an IMAP `NO` is not silence, a non-delivery notice is never "an
+answer after a bounce", an email that can't be fetched or kept is set aside after three
+checks on three days and put to the person (`inbox/stuck.py`, migration
+`0016_stuck_mail.sql`), and the ordinary-use reviewer's wording items. `busy-051`
+05ce2b8..6803b6b (7 commits): Off names an email accepted while Off is being saved; a
+lapsed question keeps its place in the day's limit; an email that may have gone ends
+all sending in that check; a reply quoting the reference shows a FIRST letter in doubt
+went; ticks and choices are put back as well as text. My checks: ruff, format, mypy
+clean on both and on the merge; the fifth attacker's probes pass except those left for
+0.5.2 (H: 9 confirmation wordings; E: the flood; G: a queued letter while mail is
+unread) and one that expected a timeout the fix removes; the ordinary-use proofs all
+pass; the fourth busy reviewer's probes pass except "an outage that lasts a day asks
+once each half hour" (left as it is) and one that expects a reply quoting the reference
+to prove a complaint went (the rule covers first letters only; the release notes say
+so). **Whole suite on the merge (19a1858): one failure**,
+`test_busy_more::test_what_came_meanwhile_is_read_again_once_the_person_says_it_went`,
+a test the busy worker's last rule made out of date (its reply quoted the reference,
+against its own description); corrected in a5215c0, and `test_busy*.py` exit 0. The
+update check's dry run from source at a5215c0: same 31 emails with both versions, "All
+checks passed". Narrow fresh checks of just these two change sets run at a5215c0 in
+`stealth-051-rev6-links` (`tests/test_links6_probe_*.py`) and `stealth-051-rev5-busy`
+(`tests/test_busy5_probe_*.py`). Left for 0.5.2 from these rounds: E, G, H above;
+complaints and answers sent with a button have no daily-limit check (same in 0.5.0);
+at "Ready for the ICO" a reply that asks something shows only as an Optional item.
+
 **Fourth review of the busy fixes (25 December, at dbe0b8f): NOT YET, one small
 blocker; round four started.** Probes in `stealth-051-rev4-busy\tests\
 test_busy4_probe_*.py` (copied to `stealth-051-busy\probes11\`); I reran them: 8 fail,
