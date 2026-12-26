@@ -15,6 +15,7 @@ What the API does, per https://haveibeenpwned.com/API/v3 (read 22 November 2026)
 
 from __future__ import annotations
 
+import http.client
 import json
 import time
 import urllib.error
@@ -27,10 +28,12 @@ from urllib.parse import quote
 
 from stealth.breaches.provider import Breach, BreachCheckError, BreachKeyError, html_to_text
 from stealth.core import tls
+from stealth.core.within import within
 from stealth.custom.policy_fetch import USER_AGENT
 
 API = "https://haveibeenpwned.com/api/v3/breachedaccount/"
 TIMEOUT = 20
+WHOLE_ANSWER = 60
 MAX_BYTES = 5_000_000
 RETRIES = 2  # after a "too many requests" answer
 MAX_WAIT = 60  # seconds, however long HIBP asks for
@@ -42,17 +45,29 @@ Opener = Callable[[urllib.request.Request], Response]
 
 
 def _urlopen(request: urllib.request.Request) -> Response:
-    """One HTTPS request. Tests replace this so nothing reaches HIBP."""
+    """One HTTPS request, answered in full within `WHOLE_ANSWER` seconds. Tests replace this so
+    nothing reaches HIBP."""
+    try:
+        return within(WHOLE_ANSWER, lambda: _ask(request))
+    except TimeoutError as exc:
+        raise _unreachable() from exc
+
+
+def _unreachable() -> BreachCheckError:
+    return BreachCheckError(
+        "Couldn't reach Have I Been Pwned.",
+        hint="Check your internet connection. Stealth will try again on its next check.",
+    )
+
+
+def _ask(request: urllib.request.Request) -> Response:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT, context=tls.context()) as reply:  # noqa: S310 - https only
             return reply.status, dict(reply.headers.items()), reply.read(MAX_BYTES)
     except urllib.error.HTTPError as exc:
         return exc.code, dict(exc.headers.items()) if exc.headers else {}, b""
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise BreachCheckError(
-            "Couldn't reach Have I Been Pwned.",
-            hint="Check your internet connection. Stealth will try again on its next check.",
-        ) from exc
+    except (http.client.HTTPException, ValueError, OSError) as exc:
+        raise _unreachable() from exc
 
 
 def _opener() -> Opener:

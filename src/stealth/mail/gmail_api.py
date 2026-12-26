@@ -16,17 +16,28 @@ from datetime import date, timedelta
 from email.message import EmailMessage
 from typing import Any
 
-from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    MayHaveGoneError,
+    NotReachedError,
+)
+from stealth.core.watch import still_working
 from stealth.mail import google_oauth
-from stealth.mail.base import IncomingMail
+from stealth.mail.base import Arrivals, IncomingMail
 
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
-PAGE_SIZE = 100
-MAX_MESSAGES = 2000  # far more than any day's replies; stops a runaway on a huge inbox
+PAGE_SIZE = 500  # the most Gmail gives at a time
+MAX_MESSAGES = 2_000  # downloaded in one check: far more than any day's replies
 # Reading a lot at once (rebuilding a profile) can go past Gmail's per-minute limit. Google then
 # asks for a pause, so reads wait and try again, longer each time: about four minutes in all.
 BACKOFF_SECONDS = (5, 10, 20, 40, 60, 60, 60)
 _RATE_WORDS = ("rate limit", "ratelimitexceeded", "quota exceeded", "too many requests")
+
+
+class _NotThereError(MailConnectionError):
+    """Gmail has no such message (any more)."""
 
 
 class GmailSession:
@@ -55,28 +66,26 @@ class GmailSession:
         """The token was refused: fetch a fresh one next time."""
         self._access = None
 
-    def call(self, method: str, path: str, body: dict[str, object] | None = None) -> dict[str, Any]:
+    def call(self, method: str, path: str) -> dict[str, Any]:
+        """Read something. Asked again when Google says to wait, so never for sending: that is
+        `GmailApiTransport.send`, which asks once."""
+        assert method == "GET", method
         refreshed = False
-        waits = iter(BACKOFF_SECONDS if method == "GET" else ())
+        waits = iter(BACKOFF_SECONDS)
         while True:
+            still_working()
             headers = {"Authorization": f"Bearer {self.access_token()}"}
-            data = None
-            if body is not None:
-                headers["Content-Type"] = "application/json"
-                data = json.dumps(body).encode()
-            status, raw = self.http(method, f"{API}/{path}", headers, data)
+            status, raw = self.http(method, f"{API}/{path}", headers, None)
             if status == 401 and not refreshed:
                 self._access = None  # expired since we fetched it: refresh once and retry
                 refreshed = True
                 continue
             if _rate_limited(status, raw):
-                # Only reads wait: a send over the limit is Gmail's daily cap (see _result).
                 pause = next(waits, None)
-                if pause is not None:
-                    self.sleep(pause)
-                    continue
-                if method == "GET":
+                if pause is None:
                     raise _slow_down()
+                self.sleep(pause)
+                continue
             return self._result(status, raw)
 
     @staticmethod
@@ -102,7 +111,8 @@ class GmailSession:
                 "Gmail says Stealth is sending too much today.",
                 hint="Stealth will try the rest tomorrow.",
             )
-        raise MailConnectionError(
+        kind = _NotThereError if status == 404 else MailConnectionError
+        raise kind(
             "Gmail had a problem.", hint=f"Try again later. Google said: {reason or status}."
         )
 
@@ -135,9 +145,44 @@ class GmailApiTransport:
     def __init__(self, session: GmailSession) -> None:
         self.session = session
 
+    def connect(self) -> None:
+        """An access token, so that nothing but the sending itself is left to do."""
+        try:
+            self.session.access_token()
+        except MailConnectionError as exc:
+            raise NotReachedError(exc.message, exc.hint) from exc
+
+    def close(self) -> None:
+        """Nothing is held open between requests."""
+
     def send(self, message: EmailMessage, bcc: str | None = None) -> None:
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode("ascii")
-        self.session.call("POST", "messages/send", {"raw": raw})
+        body = json.dumps({"raw": raw}).encode()
+        for last in (False, True):
+            self.connect()
+            headers = {
+                "Authorization": f"Bearer {self.session.access_token()}",
+                "Content-Type": "application/json",
+            }
+            still_working()
+            try:
+                status, answer = self.session.http("POST", f"{API}/messages/send", headers, body)
+            except NotReachedError:
+                raise
+            except Exception as exc:  # Google has the message, or may have: nobody can say
+                raise MayHaveGoneError from exc
+            if status == 401 and not last:
+                self.session.expired()  # turned away at the door: once more, with a fresh token
+                continue
+            break
+        if 200 <= status < 300:
+            return
+        if not 400 <= status < 500 or status == 408:  # "I had a problem" isn't "no"
+            raise MayHaveGoneError
+        try:
+            self.session._result(status, answer)
+        except MailConnectionError as exc:  # turned away, in Google's words: it didn't go
+            raise NotReachedError(exc.message, exc.hint) from exc
 
 
 class GmailApiMailbox:
@@ -149,25 +194,34 @@ class GmailApiMailbox:
     def check(self) -> None:
         self.session.address()
 
-    def fetch_since(self, since: date) -> list[IncomingMail]:
+    def fetch_since(self, since: date) -> Arrivals:
         # Gmail's `after:` is exclusive and by day, so ask from the day before. Inbox and spam,
         # matching what IMAP's INBOX would hold plus replies Gmail misfiled.
         after = (since - timedelta(days=1)).strftime("%Y/%m/%d")
-        return self.search(f"after:{after} -in:sent -in:drafts -in:trash", spam=True)
+        ids = self._list(f"after:{after} -in:sent -in:drafts -in:trash", spam=True)
+        return Arrivals(ids, self._fetch, at_most=MAX_MESSAGES)
 
     def sent_letters(self) -> list[IncomingMail]:
         """Every letter Stealth sent from this account: they all carry "[Ref STL-...]".
 
-        From the account itself, so a sent copy (Google sign-in) or a BCC copy (app password)
-        both count. Callers check the reference properly; this only narrows the search.
+        Gmail keeps a sent copy however the letter went, by Google sign-in or an app password.
+        Only those count (`IncomingMail.sent`): anyone can send an email that says it's from the
+        person. Callers check the reference properly; this only narrows the search.
         """
-        return self.search('from:me subject:"Ref STL" -in:drafts -in:trash', spam=False)
+        query = 'in:sent from:me subject:"Ref STL" -in:drafts -in:trash'
+        return [mail for mail in self.search(query, spam=False) if mail.sent]
 
     def search(self, query: str, *, spam: bool) -> list[IncomingMail]:
-        """Every message matching a Gmail search, up to MAX_MESSAGES, never from the bin."""
-        found: list[IncomingMail] = []
-        page = ""
-        while len(found) < MAX_MESSAGES:
+        """Every message matching a Gmail search, oldest first, never from the bin."""
+        return list(Arrivals(self._list(query, spam=spam), self._fetch))
+
+    def _list(self, query: str, *, spam: bool) -> list[str]:
+        """Gmail's names for every message matching a search, oldest first. Only the names, so
+        however many there are, all of them are known of."""
+        ids: dict[str, None] = {}
+        page, pages = "", set()
+        while page not in pages:
+            pages.add(page)
             params = {"q": query, "maxResults": str(PAGE_SIZE)}
             if spam:
                 params["includeSpamTrash"] = "true"
@@ -175,23 +229,29 @@ class GmailApiMailbox:
                 params["pageToken"] = page
             listing = self.session.call("GET", f"messages?{urllib.parse.urlencode(params)}")
             for item in listing.get("messages", []):
-                if "TRASH" in item.get("labelIds", []):
-                    continue
-                mail = self._fetch(str(item["id"]))
-                if mail is not None:
-                    found.append(mail)
+                if "TRASH" not in item.get("labelIds", []):
+                    ids[str(item["id"])] = None
             page = str(listing.get("nextPageToken", ""))
             if not page:
                 break
-        return found
+        return list(reversed(ids))  # Gmail lists the newest first
 
     def _fetch(self, message_id: str) -> IncomingMail | None:
-        """One message, whole, or None if it's in the bin."""
-        message = self.session.call("GET", f"messages/{message_id}?format=raw")
-        if "TRASH" in message.get("labelIds", []):
+        """One message, whole, or None if it's in the bin, or was deleted since it was listed."""
+        try:
+            message = self.session.call("GET", f"messages/{message_id}?format=raw")
+        except _NotThereError:
+            return None
+        labels = message.get("labelIds", [])
+        if "TRASH" in labels:
             return None
         raw = base64.urlsafe_b64decode(message["raw"] + "==")
-        return IncomingMail(raw=raw, thread_id=str(message.get("threadId", "")))
+        return IncomingMail(
+            raw=raw,
+            thread_id=str(message.get("threadId", "")),
+            mailbox_id=str(message.get("id", "")),
+            sent="SENT" in labels,
+        )
 
     # Rebuilding a lost profile (stealth.rebuild) ------------------------------------------------
 

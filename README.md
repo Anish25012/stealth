@@ -159,7 +159,10 @@ and does more of the work for you.
   excessive under Article 12(5), so the intervals can be changed.
 - **Your data does leave your computer when you choose to send it.** Each letter goes to the company
   it's addressed to, through your email provider.
-- **Some contacts will be out of date.** Bounces are flagged so they can be fixed.
+- **Some contacts will be out of date.** When a letter bounces, Autopilot looks once for a new
+  address on the company's own website and writes again if it's surely theirs. If Stealth can't tell
+  whether an email about a bounce is real, it asks you, and writes nothing to that company until you
+  answer. If the company answers your letter after all, Stealth carries on from its answer.
 - **The scan is assisted, not automatic.** People-search sites forbid programs from searching
   them, so you do the searching and Stealth keeps the evidence. Only you can say a listing is
   you, because many people share a name.
@@ -240,11 +243,13 @@ through the rest.
 |---|---|
 | `stealth cycle --live` | Does everything due. This is the one to schedule |
 | `stealth status` | Shows every case. Add `--csv` to export |
-| `stealth inbox` | Checks for replies |
+| `stealth inbox` | Checks for replies (`--looked`: you have looked at the emails it couldn't read) |
 | `stealth confirm <company> removed` | Records what a reply meant |
+| `stealth bounce <company> --yes` | Says whether an email is right that your letter didn't arrive. `--no` ignores it |
 | `stealth forms` | Lists companies that need a web form |
 | `stealth forms --done <company>` | Starts the clock once you've sent a form |
 | `stealth complain <company>` | Sends a formal complaint now, after a refusal or a missed deadline. `stealth cycle` lists the ones waiting |
+| `stealth unsure [company]` | Lists emails that may or may not have gone because sending stopped partway. Say `--went`, or `--again` to have it sent again |
 | `stealth ico <company>` | Drafts an ICO complaint |
 | `stealth checklist` | Lists the UK steps only you can do |
 | `stealth details` | Shows the details your letters use. `--name`, `--email`, `--address` and `--phone` replace that list (repeat for more); `--clear phones` empties one |
@@ -255,8 +260,9 @@ Stealth reads each reply with fixed, testable rules (no AI service, nothing leav
 It records the outcome itself only when the reply is clear **and** provably answers its letter:
 threaded to it, or quoting the case reference. A reply matched only by its sender's domain is never
 acted on, because anyone can fake a From address. Everything else is marked `replied`, and
-`stealth confirm` records whether that reply was `removed`, `no_data`, `refused`, `id_requested` or `extended`. When
-you send the ID a company reasonably asked for, use `info_supplied`: UK law restarts the time limit
+`stealth confirm` records whether that reply was `removed`, `no_data`, `refused`, `id_requested` or
+`extended`, or `link_confirmed` once you've used a link they sent to confirm your request. When you
+send the ID a company reasonably asked for, use `info_supplied`: UK law restarts the time limit
 from that point, and Stealth moves the date to match.
 
 ### Testing safely
@@ -282,8 +288,16 @@ You can change the repeat intervals and the ICO wait.
 new replies, spam included. With **Autopilot** on (the default for new profiles), it also sends
 first letters to the companies on your list in daily batches, repeat requests, and formal
 complaints to companies that miss their deadline or refuse. It opens a company's "click to
-confirm your request" link too, but only when the email is really theirs and the link is on their
-own website; one that asks for a CAPTCHA or a button press comes to you. Once per request, it
+confirm your request" link too, but only when Gmail confirms the email is really theirs, it answers
+Stealth's letter, it's addressed to you, and the link leads straight to their own website. A
+confirmation email for a web form you filled in yourself is always left for you. So is a robot
+check, anything else Stealth won't do or isn't sure about, and every such link if your mailbox
+isn't Gmail. Stealth shows you the link's address only when it's sure the company wrote the email.
+If more email has arrived than it can read in one go, it reads the rest at the next check, and until
+then sends no complaint, chaser or repeat request. In a Gmail mailbox, a reply whose sender Gmail doesn't confirm also waits for you,
+unless it only says they got your letter: that is filed, except when the email fails its sender
+checks. An email that Stealth can't read at three daily checks is yours to look at, under **Needs
+you**, and holds nothing up from then on except letters to the company it seems to be from. Once per request, it
 pushes back politely on an ID request that names no documents, sends your details when a company
 asks for more, and chases a reply that only says you've been unsubscribed. It never sends ID
 documents: a request for a passport, licence or bill comes to you. You can give it a start date,
@@ -292,7 +306,9 @@ straight away, with your name and email only, if Stealth found a privacy address
 privacy page and the site isn't on a public scam list; otherwise it waits for you. All of it is
 listed under **Sent automatically**. With Autopilot off, it sends only letters you've approved, and complaints wait for
 your OK unless you turn on **Send complaints automatically**. Either way, ID documents, web forms,
-ICO complaints and replies it can't read stay with you. If the computer was off, it catches up
+ICO complaints and replies it can't read stay with you. Switching Autopilot off in the middle of
+a check stops it before the next email, letters you approved included: those go from the next
+check, within your daily limit. If the computer was off, it catches up
 shortly after it's next on, and the tray tells you when something needs you. Turn on **Start with
 Windows** in Settings and it runs even if you never open it.
 

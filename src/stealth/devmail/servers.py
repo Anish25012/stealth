@@ -139,7 +139,15 @@ class _ImapSession(socketserver.StreamRequestHandler):
                 self._line(f"{tag} OK logged in" if good else f"{tag} NO [AUTH] LOGIN failed")
             elif verb in ("SELECT", "EXAMINE"):
                 self._line(f"* {len(state.mail)} EXISTS")
+                self._line("* OK [UIDVALIDITY 1] the numbers last")
                 self._line(f"{tag} OK [READ-ONLY] selected")
+            elif verb == "UID" and args.upper().startswith("SEARCH "):
+                self._search(tag, args)
+            elif verb == "UID" and args.upper().startswith("FETCH "):
+                self._fetch(tag, args.partition(" ")[2])
+            # Stealth up to 0.5.0 asked by an email's place in the mailbox, not by its UID.
+            # Here the two are the same number, and the update check has both versions read
+            # from these servers (packaging/upgrade_check/serve.py).
             elif verb == "SEARCH":
                 self._search(tag, args)
             elif verb == "FETCH":
@@ -161,7 +169,8 @@ class _ImapSession(socketserver.StreamRequestHandler):
     def _fetch(self, tag: str, args: str) -> None:
         number = int(args.split()[0])
         raw = self.server.state.mail[number - 1].raw
-        self.wfile.write(f"* {number} FETCH (BODY[] {{{len(raw)}}}\r\n".encode())
+        top = f"* {number} FETCH (UID {number} BODY[] {{{len(raw)}}}\r\n"
+        self.wfile.write(top.encode())
         self.wfile.write(raw)
         self._line(")")
         self._line(f"{tag} OK done")
@@ -225,6 +234,8 @@ def bounce_of(original: bytes, recipient: str, *, day: datetime) -> bytes:
         "Subject: Delivery Status Notification (Failure)",
         f"Date: {email.utils.format_datetime(day)}",
         f"Message-ID: {email.utils.make_msgid(domain='mail.example.test')}",
+        f"In-Reply-To: {source['Message-ID']}",
+        f"References: {source['Message-ID']}",
         "MIME-Version: 1.0",
         f'Content-Type: multipart/report; report-type=delivery-status; boundary="{boundary}"',
         "",

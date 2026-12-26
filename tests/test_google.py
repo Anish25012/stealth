@@ -9,7 +9,13 @@ from datetime import date
 
 import pytest
 
-from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError, ProfileError
+from stealth.core.errors import (
+    MailAuthError,
+    MailConnectionError,
+    MailSendError,
+    NotReachedError,
+    ProfileError,
+)
 from stealth.mail import gmail_api, google_oauth
 from stealth.mail.base import compose
 from stealth.mail.factory import open_mail
@@ -280,12 +286,17 @@ def _queries(google):
 def test_sent_letters_are_found_by_their_reference_and_carry_their_thread():
     google = FakeGoogle()
     google.inbox["s1"] = (b"Subject: Erasure request [Ref STL-0000ABCD]\r\n\r\nx", ["SENT"])
+    # Gmail's search shouldn't find this one, so the label is looked at as well.
+    google.inbox["r1"] = (b"Subject: Erasure request [Ref STL-0000EEEE]\r\n\r\nx", ["INBOX"])
     google.threads["s1"] = "t1"
     mailbox = gmail_api.GmailApiMailbox(gmail_api.GmailSession(CLIENT, "refresh-1", google))
     [found] = mailbox.sent_letters()
+    assert found.sent
     assert found.thread_id == "t1"
     [query] = _queries(google)
-    assert "from:me" in query and '"Ref STL"' in query and "-in:trash" in query
+    assert (
+        "in:sent" in query and "from:me" in query and '"Ref STL"' in query and "-in:trash" in query
+    )
 
 
 def test_a_thread_is_read_whole():
@@ -358,8 +369,8 @@ def test_a_send_over_the_limit_doesnt_wait():
     waited = []
     google = _busy_for(99)
     session = gmail_api.GmailSession(CLIENT, "r", google, sleep=waited.append)
-    with pytest.raises(MailConnectionError):
-        session.call("POST", "messages/send", {"raw": ""})
+    with pytest.raises(NotReachedError, match="slow down"):  # turned away, so it didn't go
+        gmail_api.GmailApiTransport(session).send(compose(_letter(), "a@gmail.com", "b@x.test"))
     assert waited == []
 
 

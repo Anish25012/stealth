@@ -10,7 +10,7 @@
   </div>
 </div>
 {{ error_summary(errors) }}
-<form method="post" action="/setup/recovery" class="card">
+<form method="post" action="/setup/recovery" class="card" data-anytime>
   {{ csrf_field(csrf) }}
   <div class="recovery">
     <span class="glyph l tone-accent">{{ icon("lock", "l") }}</span>

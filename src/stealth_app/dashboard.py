@@ -8,8 +8,11 @@ a batch of sends) runs as a background job with a progress page that refreshes i
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
+import threading
+import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,29 +20,94 @@ from datetime import date
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
 from importlib import resources
-from typing import Any
-from urllib.parse import parse_qs, quote
+from typing import Annotated, Any
+from urllib.parse import parse_qs, quote, urlencode
 
-from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
+import sqlcipher3
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.responses import Response
 
-from stealth import __version__, addresses, alerts, autopilot, backup, cycle
-from stealth.cases import engine
-from stealth.cases.state import Case, Status, find_case
+from stealth import __version__, addresses, alerts, autopilot, backup, cycle, emails, unsure
+from stealth.cases import deliveries, engine, waiting
+from stealth.cases.fence import keep_to
+from stealth.cases.state import Case, Status, all_cases, find_case
 from stealth.core.errors import ProfileError, StealthError
 from stealth.core.logging_scrub import add_known_values
+from stealth.db import events
+from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
-from stealth.inbox import responses
+from stealth.guard import Guard
+from stealth.inbox import responses, stuck
+from stealth.inbox.processor import answer_bounce
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
 from stealth_app import app_update, appearance, autostart, insights, monthly, tasks, updates, views
-from stealth_app.workspace import DemoWorkspace, Job, Jobs, RealWorkspace, Workspace
+from stealth_app.turn import STUCK_AFTER, BusyError, Turn
+from stealth_app.turn import Status as Doing
+from stealth_app.workspace import (
+    BACKUP_PATIENCE,
+    DemoWorkspace,
+    Job,
+    Jobs,
+    RealWorkspace,
+    Workspace,
+    watch_for,
+)
+
+log = logging.getLogger("stealth.app.dashboard")
+
+# What can't be undone: a letter sent, someone deleted, a company skipped. While Stealth is busy
+# these wait only where the person can see them waiting (app.js), and never go by themselves from
+# the "one moment" page. app.js has the same list. By path, with what the button there says, or
+# what it says for each of its choices.
+FINAL: dict[str, str | tuple[str, dict[str, str]]] = {
+    "/approve": ("action", {"approve": "Approve and send", "skip": "Skip them"}),
+    "/cycle": "Check now",
+    "/people/delete": "Delete for good",
+    "/setup/restore": "Restore",
+    "/updates/install": "Install now",
+    "/details/remove": "Remove",
+    "/details/follow-up": (
+        "choice",
+        {"send": "Send to the ticked companies", "skip": "Don't send a follow-up"},
+    ),
+    "/details/follow-up/again": "Send it again anyway",
+    "/companies/add": "Find their privacy address",  # on Autopilot, a letter can follow
+    "/companies/add/[^/]+": "Add this company",
+    "/companies/add/[^/]+/forget": "Don't add them",
+    "/cases/[^/]+/complain": "Send formal complaint",
+    "/cases/[^/]+/respond": "Send this reply",
+    "/cases/[^/]+/skip": "Skip this company",
+    "/cases/[^/]+/outcome": "Save answer",
+    "/cases/[^/]+/form-done": "I've filled in their form",
+    "/cases/[^/]+/unsure": ("went", {"yes": "It went", "no": "It didn't go: send it again"}),
+    "/forms/[^/]+/send": "Send the form",
+    "/forms/[^/]+/sent": "I've sent the form myself",
+    "/old-accounts/[^/]+/delete": "Delete my data",
+    "/recovery/[^/]+/delete": "Delete this log",
+    "/recovery/[^/]+/log/[^/]+/delete": "Delete this entry",
+    "/protect/cifas/forget": "Stop tracking it",
+    "/protect/breaches/key/forget": "Remove key",
+}
+
+
+def final_action(path: str, form: dict[str, list[str]]) -> str:
+    """What the button says for something that can't be undone, or "" for anything else."""
+    for pattern, label in FINAL.items():
+        if re.fullmatch(pattern, path):
+            if isinstance(label, str):
+                return label
+            field, choices = label
+            return choices.get(first(form, field), next(iter(choices.values())))
+    return ""
+
 
 CSRF_FIELD = "csrf"
+STAND_DOWN_TRIES = 20
 
 TEMPLATES = Environment(
     loader=PackageLoader("stealth_app", "templates"),
@@ -143,11 +211,14 @@ def render(
         ask_for_update=state.updates_pending() or offered_update(state) is not None,
         version=__version__,
         theme=appearance.theme(),
+        working=state.workspace.lock.status().doing,
         path=request.url.path,
         jurisdiction=jurisdiction,
         **context,
     )
-    return HTMLResponse(views.regulator_wording(page, jurisdiction), status_code=status_code)
+    # Half a letter, in something an email or a website said, mustn't cost the person the page.
+    shown = views.regulator_wording(page, jurisdiction).encode("utf-8", "replace")
+    return HTMLResponse(shown, status_code=status_code)
 
 
 # The sidebar's pages, for before there's a profile: say why they're empty instead of bouncing
@@ -221,7 +292,8 @@ def redirect(url: str) -> RedirectResponse:
 
 
 async def read_form(request: Request) -> dict[str, list[str]]:
-    """Parse a posted form and check its CSRF token. Every state-changing route calls this."""
+    """Parse a posted form and check its CSRF token. Every state-changing route calls this, or
+    asks for it with `Posted`."""
     state: State = request.app.state.dashboard
     form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
     sent = form.get(CSRF_FIELD, [""])[0]
@@ -230,21 +302,36 @@ async def read_form(request: Request) -> dict[str, list[str]]:
             "This page was out of date, so nothing was changed.",
             hint="Go back, refresh the page and try again.",
         )
+    request.state.form = form  # so nothing typed is lost if it isn't this form's turn (busy.html)
     return form
+
+
+# The posted form, for a route that may take a while: a mail server, Google, a lot of files. Such a
+# route is a plain `def`, so it gets a thread to itself. An `async def` that waited would stop
+# every other page, and Autopilot's Off button with them.
+Posted = Annotated[dict[str, list[str]], Depends(read_form)]
 
 
 def first(form: dict[str, list[str]], name: str, default: str = "") -> str:
     return form.get(name, [default])[0]
 
 
+PAGE_WAITS = 250  # milliseconds a page may wait for the database: it holds up every other page
+
+
 @contextmanager
-def opened(state: State) -> Iterator[Profile | None]:
-    """The active profile of the current workspace, or None if there isn't one yet."""
+def opened(state: State, *, page: bool = True) -> Iterator[Profile | None]:
+    """The active profile of the current workspace, or None if there isn't one yet.
+
+    For a `page`, writing gives up quickly if something else is writing to the database, and
+    the page says so calmly (`server.error_page`). Work in the background waits longer."""
     store = state.workspace.store
     if not store.list_ids():
         yield None
         return
     with store.open() as profile:
+        if page:
+            profile.conn.execute(f"PRAGMA busy_timeout = {PAGE_WAITS}")
         person = profile.person()
         # Anything about this person that reaches a log or a copied error report gets redacted.
         add_known_values([*person.names, *person.addresses, person.display_name])
@@ -252,40 +339,267 @@ def opened(state: State) -> Iterator[Profile | None]:
 
 
 @contextmanager
-def changing(state: State) -> Iterator[Profile]:
-    """A profile opened for a change, with the workspace lock held."""
-    if not state.workspace.lock.acquire(blocking=False):
-        raise StealthError(
-            "Stealth is busy with something else right now.",
-            hint="Wait for it to finish, then try again.",
-        )
+def changing(
+    state: State, *, alone: bool = False, patience: float | None = STUCK_AFTER
+) -> Iterator[Profile]:
+    """A profile opened for a change that must not collide with a check, in its own turn.
+
+    `BusyError` if something else has the turn. It never waits: most forms are served one at a time,
+    so waiting here would stop them all. The page's script does the waiting."""
+    with (
+        state.workspace.lock.claim(patience=patience, alone=alone),
+        the_profile(state) as profile,
+    ):
+        can_write(profile, alone=alone)
+        yield profile
+
+
+def can_write(profile: Profile, *, alone: bool = False) -> None:
+    """`BusyError` if something else is writing to the database: found out before anything is
+    changed, so a form that has to go again hasn't already half happened."""
     try:
-        with opened(state) as profile:
-            if profile is None:
-                raise ProfileError("There's no profile yet.")
+        with one_step(profile.conn):
+            pass
+    except sqlcipher3.OperationalError as exc:
+        if not is_locked(exc):
+            raise
+        raise BusyError(Doing(busy=True), alone=alone) from exc
+
+
+@contextmanager
+def saving(state: State) -> Iterator[Profile]:
+    """A profile opened to save a setting, whatever else is going on.
+
+    A setting is written in one go, and a check reads the settings again before each thing they
+    decide, so there's nothing to collide with. If the database is being written to for longer
+    than a moment, that is a `BusyError` like any other."""
+    try:
+        with the_profile(state) as profile:
             yield profile
-    finally:
-        state.workspace.lock.release()
+    except sqlcipher3.OperationalError as exc:
+        if not is_locked(exc):
+            raise
+        raise BusyError(Doing(busy=True)) from exc
+
+
+@contextmanager
+def the_profile(state: State, *, page: bool = True) -> Iterator[Profile]:
+    with opened(state, page=page) as profile:
+        if profile is None:
+            raise ProfileError("There's no profile yet.")
+        yield profile
+
+
+def set_autopilot(state: State, on: bool, **others: Any) -> str:
+    """Save Autopilot on or off. Off works at once, always: whatever is being sent for them
+    stops before its next email, whether or not the setting can be saved this instant, and it
+    stays off if Stealth is closed the next moment. That goes for emails the person approved
+    too: they stay approved, and go from the next check. Returns what there is to say about it,
+    for `stopped_note`: something is stopping, or an email had already left."""
+    ws = state.workspace
+    profile_id = ws.store.active_id()
+
+    def save() -> None:
+        with saving(state) as profile:
+            profile.save_settings(autopilot=on, **others)
+
+    if on:
+        with ws.switched_off.switching_on(profile_id):
+            save()
+        return ""
+    sending = ws.lock.sending_for(profile_id)
+    ws.switched_off.press(profile_id)
+
+    durable, was_on, last = _hold_off(state)
+    if was_on:
+        ws.switched_off.stop_work(profile_id)
+        ws.lock.stopping(profile_id)
+
+    def save_this_one() -> None:  # the person on show may have changed by the time it runs
+        with ws.store.open(profile_id) as profile:
+            if others:
+                profile.save_settings(**others)
+            if durable:
+                profile.settle_autopilot_off()
+            elif profile_id in ws.switched_off:
+                profile.save_settings(autopilot=False)
+
+    try:
+        save()
+    except BusyError:
+        ws.switched_off.save_later(save_this_one, profile_id)
+        if not durable:  # not off for good yet, so don't say that it is
+            raise
+    else:
+        ws.switched_off.saved(profile_id)
+    # Looked at once the work has been told to stop: every email is noted as going first, and
+    # only then asks whether it still may (`engine._go`), so one that isn't noted by now doesn't go.
+    with ws.store.open(profile_id) as profile:
+        going = unsure.on_its_way(profile) if was_on else []
+        if was_on:  # and any that the mail server has said yes to since: they had left too
+            going += engine.written_to_since(profile, last)
+    _stand_down(ws, profile_id)
+    if going:
+        to = dict.fromkeys(case.broker_id for case in going)
+        return urlencode([("autopilot", "going"), *(("to", each) for each in to)])
+    return "autopilot=stopped" if was_on and sending else ""
+
+
+def stopped_note(profile: Profile, request: Request) -> str:
+    """What to say after Autopilot was switched off part-way through something."""
+    said = request.query_params.get("autopilot", "")
+    waiting = approved_and_waiting(profile)
+    if said == "stopped":
+        return f"{STOPPED} {waiting}".strip()
+    chosen = request.query_params.getlist("to")
+    names = [c.broker_name for c in all_cases(profile.conn) if c.broker_id in chosen]
+    if said != "going" or not names:
+        return ""
+    if len(names) == 1:
+        going = f"Autopilot is off. One email to {names[0]} was already on its way."
+    else:
+        them = f"{_names(names[:-1])} and {names[-1]}"
+        going = f"Autopilot is off. Emails to {them} were already on their way."
+    return f"{going} {waiting}".strip()
+
+
+def approved_and_waiting(profile: Profile) -> str:
+    """The emails the person has approved themselves, which switching Autopilot off only puts
+    off: how many there are, and when they go."""
+    letters, requests = autopilot.lined_up(profile)
+    not_theirs = {c.id for c in letters} | {d.case_id for d in deliveries.under_way(profile.conn)}
+    theirs = [
+        c for c in all_cases(profile.conn) if c.status is Status.QUEUED and c.id not in not_theirs
+    ]
+    others = profile.conn.execute(
+        "SELECT COUNT(*) FROM sender_request WHERE state = 'queued'"
+    ).fetchone()[0] - len(requests)
+    n = len(theirs) + len(emails.queued(profile)) + others
+    if not n:
+        return ""
+    them = "email you approved yourself is" if n == 1 else "emails you approved yourself are"
+    return f"{n} {them} still waiting, to go from the next check, within your daily limit."
+
+
+def _hold_off(state: State) -> tuple[bool, bool, int]:
+    """Autopilot is off on the disk from now on (False if the disk wouldn't take even that),
+    whether it was on until then, and the last email on file before any of it."""
+    with the_profile(state) as profile:
+        last = engine.last_message(profile)
+        was_on = autopilot.is_on(profile.settings())
+        try:
+            profile.hold_autopilot_off()
+        except OSError:
+            log.exception("couldn't note that Autopilot is off")
+            return False, was_on, last
+    return True, was_on, last
+
+
+def _stand_down(ws: Workspace, profile_id: str) -> None:
+    """What Autopilot had lined up waits for the person instead: now if nothing is part-way
+    through, otherwise once that's done. A check that is stopping does it itself, and says so."""
+
+    def hand_back(*, wait: int) -> bool:
+        with ws.store.open(profile_id) as profile:
+            profile.conn.execute(f"PRAGMA busy_timeout = {wait}")
+            if not autopilot.is_on(profile.settings()):  # it may be on again by now
+                autopilot.stand_down(profile)
+        return True
+
+    hold = None if ws.lock.sending_for(profile_id) else ws.lock.take()
+    if hold is not None:
+        with hold:
+            try:
+                hand_back(wait=PAGE_WAITS)
+                return
+            except sqlcipher3.OperationalError:
+                pass  # something else is writing: a moment later will do
+
+    def later() -> None:
+        try:
+            for _ in range(STAND_DOWN_TRIES):
+                while ws.lock.sending_for(profile_id):
+                    time.sleep(ws.switched_off.RETRY)
+                with ws.store.open(profile_id) as profile:
+                    if not any(autopilot.lined_up(profile)):
+                        return  # the check did it: nothing is left to take a turn for
+                with ws.lock:
+                    try:
+                        hand_back(wait=1000)
+                        return
+                    except sqlcipher3.OperationalError:
+                        pass
+                time.sleep(ws.switched_off.RETRY)
+        except Exception:  # the next check does it before anything else
+            log.exception("couldn't hand Autopilot's letters back")
+
+    threading.Thread(target=later, name="stealth-stand-down", daemon=True).start()
 
 
 def raise_due_alerts(state: State, profile: Profile) -> None:
-    """Turn reminders that have come due into alerts. Skipped if something else holds the lock."""
-    if not state.workspace.lock.acquire(blocking=False):
-        return
-    try:
-        alerts.raise_due(profile, views.today_for(profile))
-    finally:
-        state.workspace.lock.release()
+    """Turn reminders that have come due into alerts. Skipped if it isn't a good moment: the
+    page is shown without them, and the next one that opens tries again."""
+    hold = state.workspace.lock.take()
+    if hold is not None:
+        with hold:
+            try:
+                alerts.raise_due(profile, views.today_for(profile))
+            except sqlcipher3.OperationalError as exc:
+                if not is_locked(exc):
+                    raise
 
 
-def start_job(state: State, title: str, work: Callable[[Profile, Job], None], next_url: str) -> Job:
+def start_job(
+    state: State,
+    title: str,
+    work: Callable[[Profile, Job], None],
+    next_url: str,
+    *,
+    alone: bool = False,
+    first: Callable[[Profile], object] | None = None,
+) -> Job:
+    """Run `work` in the background. `first` and `alone`: see `Jobs.start`."""
+
     def run(job: Job) -> None:
-        with opened(state) as profile:
-            if profile is None:
-                raise ProfileError("There's no profile yet.")
+        with the_profile(state, page=False) as profile:
             work(profile, job)
 
-    return state.jobs.start(state.workspace, title, run, next_url=next_url)
+    def before() -> None:
+        if first is not None:
+            with the_profile(state) as profile:
+                can_write(profile, alone=alone)
+                first(profile)
+
+    return state.jobs.start(
+        state.workspace, title, run, next_url=next_url, alone=alone, first=before
+    )
+
+
+def letters_watch(state: State, profile: Profile, job: Job) -> Guard:
+    """For a job that sends emails: it gives way between them, and stops if Autopilot is
+    switched off meanwhile, though the person asked for these."""
+    assert job.hold is not None
+    return Guard(watch_for(state.workspace, job.hold, profile), profile, on_autopilot=False)
+
+
+@contextmanager
+def saying_who_was_written_to(profile: Profile, job: Job) -> Iterator[None]:
+    """If the work breaks off, its page still says which emails had gone by then."""
+    last = engine.last_message(profile)
+    already = {case.id for case in unsure.everywhere(profile)}
+    try:
+        yield
+    except Exception:
+        try:
+            if gone := engine.written_to_since(profile, last):
+                job.lines.append(
+                    f"Before it stopped, emails went to: {_names([c.broker_name for c in gone])}."
+                )
+            if doubt := [c.broker_name for c in unsure.everywhere(profile) if c.id not in already]:
+                job.lines.append(MAY_HAVE_GONE_TO.format(_names(doubt)))
+        except sqlcipher3.Error:
+            log.warning("couldn't look up which emails had gone")
+        raise
 
 
 def back_to(origin: str | None) -> str:
@@ -321,7 +635,17 @@ def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage 
             grievance=grievance,
             details=engine.details_for(profile, case),
         )
-    except StealthError:
+    except Exception as exc:  # the page is still wanted without it
+        keep_to(exc, "a complaint couldn't be written")
+        return None
+
+
+def _answer_draft(profile: Profile, case: Case, asked: str) -> EmailMessage | None:
+    """Stealth's answer to what they asked, to read before sending it."""
+    try:
+        return responses.response_message(profile, case, asked)
+    except Exception as exc:
+        keep_to(exc, "an answer couldn't be written")
         return None
 
 
@@ -364,6 +688,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 settings=profile.settings(),
                 autopilot_suggest=_suggested_start(profile, groups),
                 last_run=views.last_run(profile.settings()),
+                note=stopped_note(profile, request),
                 score=views.exposure(profile),
                 alerts=alerts.open_alerts(profile),
             )
@@ -419,11 +744,16 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 return redirect("/")
             case = _case(profile, broker_id)
             broker = state.workspace.brokers().get(case.broker_id)
+            going = deliveries.find(profile.conn, case.id)
+            stopped_partway = unsure.for_case(profile, case)
             asked = views.can_respond(profile, case)
-            draft = responses.response_message(profile, case, asked) if asked else None
+            draft = _answer_draft(profile, case, asked) if asked else None
             today = views.today_for(profile)
             settings = profile.settings()
             origin = request.query_params.get("from")
+            arrived_unsure = waiting.unsure_bounce(profile.conn, case) is not None
+            heard = case.id in waiting.later_replies(profile.conn)
+            link = responses.link_to_confirm(profile, case) is not None
             confirmed = state.form_confirmation == (profile.id, broker_id)
             if confirmed:
                 state.form_confirmation = None
@@ -436,15 +766,34 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 back=back_to(origin),
                 complaint=_complaint_draft(profile, case, today),
                 case=case,
-                info=views.status_info(case, today, settings),
-                explanation=views.explain(case, today, settings),
+                info=views.MAY_NOT_HAVE_ARRIVED
+                if arrived_unsure
+                else views.IN_DOUBT
+                if views.in_doubt(stopped_partway)
+                else views.status_info(case, today, settings),
+                arrived_unsure=arrived_unsure,
+                arrived=waiting.bounces(profile.conn, case).answered,
+                explanation=(
+                    views.MAY_NOT_HAVE_ARRIVED_TEXT
+                    if arrived_unsure
+                    else MAY_HAVE_GONE
+                    if stopped_partway
+                    else SENDING_NOW
+                    if case.id in deliveries.handing_over(profile.id)
+                    else WILL_ASK
+                    if going
+                    else views.explain(case, today, settings)
+                ),
+                sending=going is not None,
+                unsure=stopped_partway,
+                goes_again=stopped_partway and unsure.goes_again(profile, stopped_partway),
                 story=views.story(profile, case),
                 journey=views.JOURNEY,
                 stage=views.stage(case),
                 record=insights.record(profile, case),
                 risk=insights.risk(broker.category if broker else None),
                 kind=views.KINDS.get(broker.category) if broker else None,
-                outcomes=views.outcomes_for(case),
+                outcomes=views.outcomes_for(case, link=link, heard=heard),
                 reply=views.latest_reply(profile, case),
                 suggestion=views.suggestion(
                     profile, case, set(broker.all_domains) if broker else set()
@@ -452,7 +801,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 asked=asked,
                 draft=draft,
                 can_skip=views.can_skip(case),
-                can_complain=views.can_complain(case, today),
+                can_complain=going is None
+                and not arrived_unsure
+                and views.can_complain(case, today),
                 late=views.overdue(case, today),
                 can_ico=case.status in (Status.ICO_READY, Status.ESCALATED),
                 form_url=case.custom_url
@@ -527,6 +878,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 came_from=origin if back_to(origin) else "",
                 back=back_to(origin),
                 started=bool(start),
+                gone=_gone_already(profile, request.query_params.getlist("gone")),
                 account=profile.mail_account(),
                 daily_limit=settings.daily_send_limit,
                 settings=settings,
@@ -537,8 +889,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         job = state.jobs.get(job_id)
         if job is None:
             return redirect("/")
+        state.jobs.running()  # lets go of one that nothing has been heard from for too long
         title = {"running": job.title, "done": f"Finished: {job.title}"}.get(
-            job.state, f"Didn't finish: {job.title}"
+            job.state,
+            f"Taking too long: {job.title}" if job.late else f"Didn't finish: {job.title}",
         )
         if job.state == "running":
             return render(request, "job.html", title=title, job=job)
@@ -675,6 +1029,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Settings",
                 saved=request.query_params.get("saved", ""),
+                saved_more=stopped_note(profile, request)
+                or SAVED_MORE.get(request.query_params.get("then", ""), ""),
                 person=profile.person(),
                 account=profile.mail_account(),
                 settings=profile.settings(),
@@ -705,8 +1061,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         return redirect("/settings?saved=updates#updates-h")
 
     @app.post("/updates/check")
-    async def check_now(request: Request) -> Response:
-        await read_form(request)
+    def check_now(form: Posted) -> Response:
         result = updates.check()
         if result.list_updated:
             state.real.forget_brokers()
@@ -750,8 +1105,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
         # The job holds the real profiles' lock until the installer closes, so Stealth can't be
         # in the middle of a check or a send when the installer asks it to quit.
+        # However long that takes: the installer may be waiting for the person.
         job = state.jobs.start(
-            state.real, f"Updating to Stealth {version}", work, next_url="/settings#updates-h"
+            state.real,
+            f"Updating to Stealth {version}",
+            work,
+            next_url="/settings#updates-h",
+            patience=None,
+            alone=True,
         )
         return redirect(f"/jobs/{job.id}")
 
@@ -765,36 +1126,37 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         hour = first(form, "hour", "9")
         if not hour.isdigit() or not 0 <= int(hour) <= 23:
             raise ProfileError("Choose a time from the list.")
-        with changing(state) as profile:
+        with saving(state) as profile:
             profile.save_settings(
                 auto_run=first(form, "auto_run") == "yes", auto_run_hour=int(hour)
             )
         autostart.set_enabled(first(form, "autostart") == "yes")
-        return redirect("/settings?saved=auto#auto-h")
+        return _saved("auto", "next")
 
     @app.post("/settings/autopilot")
     async def autopilot_setting(request: Request) -> Response:
         form = await read_form(request)
-        start = _start_date(first(form, "autopilot_from"))
-        with changing(state) as profile:
-            profile.save_settings(
-                autopilot=first(form, "autopilot") == "yes",
-                autopilot_explained=True,
-                autopilot_from=start,
-            )
-        return redirect("/settings?saved=autopilot#autopilot-h")
+        on = first(form, "autopilot") == "yes"
+        try:
+            dated = {"autopilot_from": _start_date(first(form, "autopilot_from"))}
+        except ProfileError:
+            if on:
+                raise
+            dated = {}  # nothing on the page may get in the way of switching it off
+        if stopping := set_autopilot(state, on, autopilot_explained=True, **dated):
+            return redirect(f"/settings?saved=autopilot&{stopping}#autopilot-h")
+        return _saved("autopilot", "next" if on else "")
 
     @app.post("/autopilot/choose")
     async def autopilot_choose(request: Request) -> Response:
         """The one-time explanation's answer: on or off, and don't explain again."""
         form = await read_form(request)
         turn_on = first(form, "autopilot") == "yes"
-        start = _start_date(first(form, "autopilot_from"))
-        with changing(state) as profile:
-            if turn_on and "autopilot_from" in form:
-                profile.save_settings(autopilot_from=start)
-            profile.save_settings(autopilot=turn_on, autopilot_explained=True)
-        return redirect("/")
+        dated = {}
+        if turn_on and "autopilot_from" in form:
+            dated = {"autopilot_from": _start_date(first(form, "autopilot_from"))}
+        stopping = set_autopilot(state, turn_on, autopilot_explained=True, **dated)
+        return redirect(f"/?{stopping}" if stopping else "/")
 
     @app.get("/sent-automatically", response_class=HTMLResponse)
     def sent_automatically(request: Request) -> Response:
@@ -813,20 +1175,40 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
     @app.post("/settings/complaints")
     async def complaint_setting(request: Request) -> Response:
         form = await read_form(request)
-        with changing(state) as profile:
+        with saving(state) as profile:
             profile.save_settings(auto_complaints=first(form, "auto_complaints") == "yes")
-        return redirect("/settings?saved=complaints#complaints-h")
+        return _saved("complaints", "now")
 
     @app.post("/settings/backup")
-    async def backup_setting(request: Request) -> Response:
-        form = await read_form(request)
+    def backup_setting(form: Posted) -> Response:
         if state.workspace.demo:
             raise StealthError("The demo has nothing to back up.", hint="Leave the demo first.")
-        with changing(state) as profile:
+        with saving(state) as profile:
             profile.save_settings(backup_drive=first(form, "backup_drive") == "yes")
-            if first(form, "now") == "yes":
+        if first(form, "now") == "yes":
+            with changing(state, patience=BACKUP_PATIENCE) as profile:
                 backup.back_up(profile, open_drive(profile))
         return redirect("/settings?saved=backup#backup-h")
+
+    def _saved(key: str, then: str) -> Response:
+        """Back to a settings form that says "Saved", and if a check is running, when it counts."""
+        during = state.workspace.lock.status(alone=True).busy
+        more = f"&then={then}" if then and during else ""
+        return redirect(f"/settings?saved={key}{more}#{key}-h")
+
+    @app.get("/status")
+    async def status(want: str = "", alone: str = "") -> Response:
+        """What Stealth is doing, for the note on every page and for a form waiting its turn.
+
+        `want`: that form is ready, so whatever is running gives way at its next safe point.
+        `alone`: the form can't go in a gap. Answered from memory, never from a profile."""
+        turn: Turn = state.workspace.lock
+        if want and not alone:
+            turn.want()
+        now = turn.status(alone=bool(alone))
+        return JSONResponse(
+            {"busy": now.busy, "doing": now.doing, "left": now.left, "say": now.sentence}
+        )
 
     @app.get("/help", response_class=HTMLResponse)
     def help_page(request: Request) -> Response:
@@ -840,21 +1222,24 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         await read_form(request)
 
         def work(profile: Profile, job: Job) -> None:
+            assert job.hold is not None
             transport, mailbox = state.workspace.mail(profile)
             job.lines.append("Checking your mailbox for replies...")
-            report = cycle.run_cycle(
-                profile,
-                state.workspace.brokers(),
-                transport,
-                mailbox,
-                sleep=state.workspace.sleep,
-                hold_for_approval=True,
-                make_window=state.workspace.form_window,
-                mail_for=state.workspace.mail_for,
-                lookups=addresses.Lookups(
-                    fetch=state.workspace.fetch, blocklist=state.workspace.blocklist()
-                ),
-            )
+            with saying_who_was_written_to(profile, job):
+                report = cycle.run_cycle(
+                    profile,
+                    state.workspace.brokers(),
+                    transport,
+                    mailbox,
+                    sleep=state.workspace.sleep,
+                    hold_for_approval=True,
+                    make_window=state.workspace.form_window,
+                    mail_for=state.workspace.mail_for,
+                    lookups=addresses.Lookups(
+                        fetch=state.workspace.fetch, blocklist=state.workspace.blocklist()
+                    ),
+                    watch=watch_for(state.workspace, job.hold, profile),
+                )
             job.lines += _cycle_summary(report)
             waiting = len(engine.drafts_waiting(profile))
             if waiting:
@@ -862,10 +1247,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                     views.plural(waiting, "letter is", "letters are")
                     + " waiting for your OK before being sent."
                 )
-            if len(job.lines) == 1:
+            if report.stopped:
+                job.lines.append(f"{report.stopped} {approved_and_waiting(profile)}".strip())
+            elif len(job.lines) == 1:
                 job.lines.append("Nothing needed doing today.")
 
-        return redirect(f"/jobs/{start_job(state, 'Checking now', work, '/').id}")
+        return redirect(f"/jobs/{start_job(state, 'Checking now', work, '/', alone=True).id}")
 
     @app.post("/approve")
     async def approve(request: Request) -> Response:
@@ -875,27 +1262,62 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         back = back_to(first(form, "from"))
         if not chosen:
             raise ProfileError("No letters were ticked.", hint="Tick the letters you want first.")
+        came = first(form, "from") if back else ""
         if action == "skip":
+            # Whatever can still be stopped is stopped. A letter that went while this page was
+            # open (the daily check sends them too) must not keep the others from being skipped.
+            too_late = []
             with changing(state) as profile:
-                for broker_id in chosen:
-                    engine.skip(profile, broker_id)
-            return redirect(back or "/approve")
-        with changing(state) as profile:
-            engine.approve(profile, chosen)
+                for case in (_case(profile, broker_id) for broker_id in chosen):
+                    going = deliveries.find(profile.conn, case.id) is not None
+                    if views.can_skip(case) and not going:
+                        engine.skip(profile, case.broker_id)
+                    elif case.status is not Status.SKIPPED:
+                        too_late.append(case.broker_id)
+            return redirect(_too_late(too_late, came) if too_late else back or "/approve")
+
+        def let_go(profile: Profile) -> None:
+            """The person's OK for every one that still waits for it."""
+            cases = [_case(profile, broker_id) for broker_id in chosen]
+            waiting = [c.broker_id for c in cases if c.status is Status.DRAFT]
+            queued = [
+                c.broker_id
+                for c in cases
+                if c.status is Status.QUEUED and deliveries.find(profile.conn, c.id) is None
+            ]
+            too_late.extend(c for c in chosen if c not in {*waiting, *queued})
+            if not waiting and not queued:
+                raise _AllGoneError("Those letters have been dealt with since.")
+            engine.approve(profile, waiting)
+
+        too_late = []
 
         def work(profile: Profile, job: Job) -> None:
-            job.lines.append(f"Sending {views.plural(len(chosen), 'approved letter')}...")
+            left = len(chosen) - len(too_late)
+            job.lines.append(f"Sending {views.plural(left, 'approved letter')}...")
+            job.lines += _gone_already(profile, too_late)
             transport, _mailbox = state.workspace.mail(profile)
-            report = engine.send_requests(
-                profile,
-                state.workspace.brokers(),
-                transport,
-                sleep=state.workspace.sleep,
-                hold_for_approval=True,
-            )
+            watch = letters_watch(state, profile, job)
+            with saying_who_was_written_to(profile, job):
+                report = engine.send_requests(
+                    profile,
+                    state.workspace.brokers(),
+                    transport,
+                    sleep=state.workspace.sleep,
+                    hold_for_approval=True,
+                    watch=watch,
+                )
             job.lines += _send_summary(report)
+            if watch.stopped:
+                job.lines.append(f"{watch.stopped} {approved_and_waiting(profile)}".strip())
 
-        return redirect(f"/jobs/{start_job(state, 'Sending your letters', work, back or '/').id}")
+        try:
+            job = start_job(
+                state, "Sending your letters", work, back or "/", alone=True, first=let_go
+            )
+        except _AllGoneError:
+            return redirect(_too_late(too_late, came))
+        return redirect(f"/jobs/{job.id}")
 
     @app.post("/cases/{broker_id}/outcome")
     async def outcome(request: Request, broker_id: str) -> Response:
@@ -903,10 +1325,41 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         choice = first(form, "outcome")
         with changing(state) as profile:
             case = _case(profile, broker_id)
-            if choice not in {value for value, _label in views.outcomes_for(case)}:
+            heard = case.id in waiting.later_replies(profile.conn)
+            if choice not in {value for value, _label in views.outcomes_for(case, heard=heard)}:
                 raise ProfileError("Choose one of the answers listed.")
             engine.confirm(profile, case.broker_id, choice)
         return redirect(after(form, broker_id))
+
+    @app.post("/cases/{broker_id}/bounce")
+    async def bounce(request: Request, broker_id: str) -> Response:
+        form = await read_form(request)
+        answer = first(form, "bounced")
+        with changing(state) as profile:
+            if answer not in ("yes", "no"):
+                raise ProfileError("Choose one of the answers listed.")
+            answer_bounce(profile, _case(profile, broker_id).broker_id, bounced=answer == "yes")
+        return redirect(after(form, broker_id))
+
+    @app.post("/needs/looked")
+    async def looked_at(request: Request) -> Response:
+        """The person has looked, in their own mailbox, at emails that Stealth couldn't read."""
+        form = await read_form(request)
+        with changing(state) as profile:
+            stuck.looked(profile, [int(n) for n in first(form, "emails").split() if n.isdecimal()])
+        return redirect(back_to(first(form, "from")) or "/needs")
+
+    @app.post("/cases/{broker_id}/read")
+    async def read_later(request: Request, broker_id: str) -> Response:
+        """Open an email that came after a company was settled, and stop saying that it's there."""
+        shown = first(await read_form(request), "message")
+        with changing(state) as profile:
+            case = _case(profile, broker_id)
+            later = waiting.later_replies(profile.conn).get(case.id)
+            if later is None or str(later.message_id) != shown:
+                return redirect(f"/cases/{quote(case.broker_id)}")  # opened before, or a newer one
+            events.append(profile.conn, waiting.REPLY_READ, case_id=case.id, actor="you")
+        return redirect(f"/cases/{quote(case.broker_id)}/messages/{later.message_id}")
 
     @app.post("/cases/{broker_id}/form-done")
     async def form_done(request: Request, broker_id: str) -> Response:
@@ -939,7 +1392,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             transport, _mailbox = state.workspace.mail(profile)
             refused = case.status is Status.REFUSED
             grievance = engine.REFUSED if refused else engine.NO_REPLY
-            engine.send_complaint(profile, case, transport, grievance=grievance)
+            watch = letters_watch(state, profile, job)
+            engine.send_complaint(
+                profile, case, transport, grievance=grievance, may_go=watch.carry_on
+            )
             job.lines.append(f"Formal complaint sent to {case.broker_name}.")
 
         return redirect(f"/jobs/{start_job(state, 'Sending a complaint', work, target).id}")
@@ -950,16 +1406,38 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with opened(state) as profile:
             if profile is None or views.can_respond(profile, _case(profile, broker_id)) is None:
                 raise ProfileError("There's nothing for Stealth to answer here.")
+        return send_answer(broker_id, target)
 
+    def send_answer(broker_id: str, target: str) -> Response:
         def work(profile: Profile, job: Job) -> None:
             case = _case(profile, broker_id)
             transport, _mailbox = state.workspace.mail(profile)
-            case = responses.send_response(profile, case, transport)
+            watch = letters_watch(state, profile, job)
+            case = responses.send_response(profile, case, transport, may_go=watch.carry_on)
             job.lines.append(f"Your answer was sent to {case.broker_name}.")
             if case.deadline_on:
                 job.lines.append(f"They now have until {format_date(case.deadline_on)} to act.")
 
         return redirect(f"/jobs/{start_job(state, 'Sending your answer', work, target).id}")
+
+    @app.post("/cases/{broker_id}/unsure")
+    async def say_what_happened(request: Request, broker_id: str) -> Response:
+        """An email that may have gone: the person says that it did, or has it sent again. The
+        answer is only ever about the email the page asked about: if that has been settled since
+        (the mail server has answered, say), it changes nothing, and they see the page as it is."""
+        form = await read_form(request)
+        with changing(state) as profile:
+            case = _case(profile, broker_id)
+            email = unsure.asked_about(profile, case, first(form, "email"))
+            if email is not None:
+                if first(form, "went") == "yes":
+                    unsure.it_went(profile, email)
+                    return redirect(after(form, broker_id))
+                again = unsure.send_again(profile, email) and email.kind in unsure.ANSWERS
+                answer = views.can_respond(profile, _case(profile, broker_id)) if again else None
+        if email is not None and answer:
+            return send_answer(broker_id, after(form, broker_id))
+        return redirect(f"/cases/{quote(broker_id)}")
 
     @app.post("/cases/{broker_id}/ico")
     async def ico(request: Request, broker_id: str) -> Response:
@@ -974,29 +1452,89 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             headers={"Content-Disposition": attachment(f"ico-complaint-{case.broker_id}.txt")},
         )
 
+    def _wait_for_jobs() -> None:
+        """The demo swaps what every page works on, so a job has to finish first."""
+        if job := state.jobs.running():
+            now = state.workspace.lock.status(alone=True)
+            raise BusyError(now if now.doing else Doing(True, job.title), alone=True)
+
+    demo_changes = threading.Lock()
+
     @app.post("/demo/start")
-    async def demo_start(request: Request) -> Response:
-        await read_form(request)
-        if state.demo is None:
-            if state.jobs.running():
-                raise StealthError("Wait for Stealth to finish before starting the demo.")
-            if state.real.review:
-                state.real.review.item.window.close()
-                state.real.review = None
-            state.demo = DemoWorkspace()
+    def demo_start(form: Posted) -> Response:
+        with demo_changes:  # a second press waits for the first, and finds the demo there
+            if state.demo is None:
+                _wait_for_jobs()
+                if state.real.review:
+                    state.real.review.item.window.close()
+                    state.real.review = None
+                state.demo = DemoWorkspace()
         return redirect("/")
 
     @app.post("/demo/stop")
-    async def demo_stop(request: Request) -> Response:
-        await read_form(request)
-        if state.jobs.running():
-            raise StealthError("Wait for Stealth to finish before leaving the demo.")
-        demo, state.demo = state.demo, None
+    def demo_stop(form: Posted) -> Response:
+        with demo_changes:
+            _wait_for_jobs()
+            demo, state.demo = state.demo, None
         if demo is not None:
             demo.close()
         return redirect("/")
 
     return state
+
+
+# After "Saved", when a check was running: which check the change counts from.
+SAVED_MORE = {
+    "next": "It applies from the next check.",
+    "now": "It applies from now on.",
+}
+STOPPED = "Autopilot is off. Stealth stopped before sending anything else."
+
+
+MAY_HAVE_GONE = (
+    "Sending stopped partway, so Stealth can't tell whether its last email to them went. Say "
+    "what happened below."
+)
+SENDING_NOW = "Stealth is sending them an email now."
+WILL_ASK = (
+    "Stealth was sending them an email moments ago, and doesn't know yet whether it went. If it "
+    "can't tell, it will ask you here in a minute or two."
+)
+MAY_HAVE_GONE_TO = "Stealth can't tell whether its email went to: {}. It will ask you about it."
+
+
+class _AllGoneError(StealthError):
+    """Every letter that was ticked has gone, or been skipped, since the page was opened."""
+
+
+def _too_late(broker_ids: list[str], came_from: str) -> str:
+    """Back to the letters, saying which had been dealt with before the button was pressed."""
+    query = [("gone", broker_id) for broker_id in broker_ids]
+    return "/approve?" + urlencode([*query, *([("from", came_from)] if came_from else [])])
+
+
+def _gone_already(profile: Profile, broker_ids: list[str]) -> list[str]:
+    """What had already happened to these letters, in a sentence or three."""
+    skipped, going, gone = [], [], []
+    for case in all_cases(profile.conn):
+        if case.broker_id not in broker_ids or case.status is Status.DRAFT:
+            continue
+        if case.status is Status.SKIPPED:
+            skipped.append(case.broker_name)
+        elif deliveries.find(profile.conn, case.id) is not None:
+            going.append(case.broker_name)
+        elif case.status is not Status.QUEUED:
+            gone.append(case.broker_name)
+    said = [
+        (gone, "The letter to {} had already gone.", "The letters to {} had already gone."),
+        (going, "The letter to {} is on its way.", "The letters to {} are on their way."),
+        (skipped, "The letter to {} was skipped.", "The letters to {} were skipped."),
+    ]
+    return [
+        (one if len(names) == 1 else many).format(_names(names))
+        for names, one, many in said
+        if names
+    ]
 
 
 def _case(profile: Profile, broker_id: str) -> Any:
@@ -1033,7 +1571,7 @@ def _start_date(value: str | None) -> str | None:
 
 
 def _cycle_summary(report: cycle.CycleReport) -> list[str]:
-    lines = report.form_lines.copy()
+    lines = report.form_lines + report.warnings()
     for company, meaning in report.inbox.resolved:
         lines.append(f"{company} replied: {meaning[0].lower()}{meaning[1:]}. Stealth recorded it.")
     if report.inbox.verified:
@@ -1043,12 +1581,29 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
             f"{_names(report.inbox.acknowledged)} confirmed they got your letter. "
             "Their time limit keeps running."
         )
-    if report.inbox.replies:
-        lines.append(
-            f"Replies from: {_names(report.inbox.replies)}. Read them and say what they mean."
-        )
+    if report.to_read:
+        lines.append(f"Replies from: {_names(report.to_read)}. They're under Needs you.")
     if report.inbox.bounces:
         lines.append(f"Emails that didn't arrive: {_names(report.inbox.bounces)}.")
+    if report.inbox.doubtful:
+        lines.append(
+            f"An email says your letter didn't arrive: {_names(report.inbox.doubtful)}. Say under "
+            "Needs you whether that's right."
+        )
+    if report.inbox.repeated:
+        lines.append(
+            f"A confirmation link that had already been used came again from: "
+            f"{_names(report.inbox.repeated)}. There's nothing to do."
+        )
+    if report.inbox.unreadable:
+        lines.append(
+            f"{views.plural(report.inbox.unreadable, 'email')} couldn't be read, and nothing says "
+            "which company sent it. Look in your own mailbox."
+        )
+    if report.inbox.unfinished:
+        lines.append(
+            f"{views.plural(report.inbox.unfinished, 'email')} will be tried again next time."
+        )
     if report.complaints:
         lines.append(f"Formal complaints sent to: {_names(report.complaints)}.")
     if report.complaints_held:
@@ -1064,6 +1619,18 @@ def _cycle_summary(report: cycle.CycleReport) -> list[str]:
             f"Autopilot couldn't send a follow-up to: {_names(report.followups_failed)}. "
             "It will try again at the next check."
         )
+    if report.may_have_gone:
+        lines.append(MAY_HAVE_GONE_TO.format(_names(report.may_have_gone)))
+    if report.email_followups:
+        lines.append(f"Written to about your other addresses: {_names(report.email_followups)}.")
+    if report.email_followups_failed:
+        lines.append(
+            "Stealth couldn't write about your other addresses to: "
+            f"{_names(report.email_followups_failed)}. It will try again at the next check."
+        )
+    if report.email_followups_waiting and not report.stopped:
+        n = views.plural(report.email_followups_waiting, "email")
+        lines.append(f"{n} about your other addresses still to go, within your daily limit.")
     if report.addresses.readdressed:
         lines.append(
             f"Their old address bounced, so Autopilot found a new one and wrote again: "

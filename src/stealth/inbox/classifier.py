@@ -13,6 +13,7 @@ can't make it look as if they agreed to it.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from email.message import Message
 from html.parser import HTMLParser
@@ -56,6 +57,7 @@ LABELS = {
     AUTO_REPLY: "An automatic reply",
     UNKNOWN: "Not sure",
 }
+MARKETING_STOPPED = "They've stopped marketing emails"  # all that some "removed" replies say
 
 STRONG = 2.0
 OUTSTANDING_FIRST = [
@@ -230,6 +232,9 @@ _QUESTIONS = (
 )
 _HAVE = r"(have|had|hold|held|got|keep|kept|store[sd]?)"
 WHAT_THEY_HAVE = re.compile(
+    # Every wording starts at the start of a word: said once here, so the rest isn't tried at
+    # each of the other letters. It takes a third of the time.
+    r"\b(?=[a-z])(?:"
     # "We have nothing else", "we don't have anything", "we hold no other...", "I've got none".
     rf"\b(we|i)('ve|'d)?(\s+[\w']+){{0,3}}?\s+{_HAVE}\s+("
     rf"(nothing|anything){_TO_DO}|(no|any)\s+(other|more|further){_QUESTIONS}|none)\b|"
@@ -272,6 +277,7 @@ WHAT_THEY_HAVE = re.compile(
     r"\b(linked|associated)\s+with\s+you\b|"
     r"(?<!\bstay )(?<!\bkeep )(?<!\bbe )\bconnected\s+with\s+you\b|"
     r"(?<!\bchoice )(?<!\bdecision )(?<!\bcall )\b(of|is|are|was|were)\s+yours\b"
+    r")"
 )
 # Where data is kept. Looked for in the list wording too: "removed you from our database and
 # mailing list" is more than a mailing list.
@@ -867,7 +873,7 @@ DO_NOT_REPLY = re.compile(r"\b(not|no\s+need\s+to)\s+(\w+\s+)?reply\b")
 # can't excuse the line after it. A wrapped line ("...any questions,\nplease contact us") doesn't
 # start with a capital.
 NEW_LINE = re.compile(
-    r"\n\s*(?=(?:Please|Kindly|You|We|Your|Our|If|For|To|Should|Could|Can|Would|Before)\b)"
+    r"\n[^\S\n]*(?=(?:Please|Kindly|You|We|Your|Our|If|For|To|Should|Could|Can|Would|Before)\b)"
 )
 CONTRACTIONS = (
     (re.compile(r"\bwon't\b"), "will not"),
@@ -880,6 +886,14 @@ CONTRACTIONS = (
     (re.compile(r"'d\b"), " would"),
     (re.compile(r"\b(it|that|this|which)'s\b"), r"\1 is"),
 )
+
+# How much of an email is read. A company's own words run to a few thousand characters; the rest
+# of a longer one stays unread, though the whole email is kept. Nothing is ever settled, filed or
+# followed on part of an email: see `Classification.cut`.
+MAX_HTML = 500_000  # as it arrived, tags and all
+MAX_WORDS = 60_000  # its own words, without the quoted letter
+MAX_SENTENCE = 3_000
+MAX_SENTENCES = 1_500
 
 # Where quoted text starts. Everything from here down is ignored.
 QUOTE_STARTS = [
@@ -904,7 +918,11 @@ DOCUMENTS = re.compile(
     re.IGNORECASE,
 )
 URL_RE = re.compile(r"https?://[^\s<>\"')\]]+", re.IGNORECASE)
-EMAIL_RE = re.compile(r"[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}", re.IGNORECASE)
+# From an address's first character, and no longer than an address may be: without both, a long
+# run of letters is looked through again from each one.
+EMAIL_RE = re.compile(
+    r"(?<![a-z0-9._%+-])[a-z0-9._%+-]{1,64}@[a-z0-9.-]{1,255}\.[a-z]{2,63}", re.IGNORECASE
+)
 # "Please send your number with the country code": a follow-up can give it in +44 form.
 PHONE_FORMAT = re.compile(
     r"\b(phone|mobile|telephone)?\s*number\b[\s\S]{0,120}?\b(country code|international format)"
@@ -998,7 +1016,9 @@ PUBLIC_MAIL = re.compile(
     r"virginmedia|hey|duck)\.com|tuta\.io|web\.de|qq\.com|mail\.ru|talktalk\.net|"
     r"(yahoo|ymail|hotmail|live|gmx|proton|protonmail|pm|aol|msn|yandex)\.[a-z]{2,3}(\.[a-z]{2})?)"
 )
-WEB_NAME = re.compile(r"(?<![\w/.@-])www\.[a-z0-9-]+(?:\.[a-z0-9-]+)+", re.IGNORECASE)
+WEB_NAME = re.compile(
+    r"(?<![\w/.@-])www\.[a-z0-9-]{1,63}(?:\.[a-z0-9-]{1,63}){1,10}", re.IGNORECASE
+)
 
 
 @dataclass(frozen=True)
@@ -1018,6 +1038,9 @@ class Classification:
     controllers: tuple[str, ...] = ()
 
     expects_link: bool = False
+    cut: bool = False  # too long to read to the end, so never sure
+    notice: bool = False  # from an address mail systems write from, so never sure
+    unreadable: bool = False  # something in it stopped Stealth reading it at all
     # "Removed", but every word of it is about marketing: a mailing list, "unsubscribed".
     marketing_only: bool = False
 
@@ -1029,6 +1052,10 @@ class Classification:
     def needs_nothing(self) -> bool:
         """Acknowledgements and out-of-office replies: no action, no "reply to read"."""
         return self.confident and self.kind in (ACKNOWLEDGED, AUTO_REPLY)
+
+
+# An email Stealth couldn't make out at all.
+UNREAD = Classification(UNKNOWN, False, unreadable=True)
 
 
 class _Text(HTMLParser):
@@ -1054,34 +1081,69 @@ class _Text(HTMLParser):
             self.parts.append(data)
 
 
-def plain_text(body: str) -> str:
-    if re.search(r"<(html|body|p|div|br|table)\b", body, re.IGNORECASE):
+class UnreadableError(ValueError):
+    """The HTML is too broken to say what a person would see."""
+
+
+def without_tags(html: str) -> str:
+    """The words of HTML the parser gives up on, roughly: to show, never to act on."""
+    return re.sub(r"<[^<>]*>", " ", html)
+
+
+def plain_text(body: str, *, strict: bool = False) -> str:
+    """The words of an email. `strict`: raise if they can't be read properly."""
+    if re.search(r"<((html|body|p|div|br|table)\b|a\s+href)", body, re.IGNORECASE):
         parser = _Text()
-        parser.feed(body)
+        try:
+            parser.feed(body)
+        except AssertionError as exc:  # what Python's parser does with a broken "<!["
+            if strict:
+                raise UnreadableError("broken HTML") from exc
+            return without_tags(body)
         return "".join(parser.parts)
     return body
 
 
-def own_words(body: str) -> str:
+def own_words(body: str, *, strict: bool = False) -> str:
     """The reply without the quoted letter underneath it."""
+    return split_quote(body, strict=strict)[0]
+
+
+def split_quote(body: str, *, strict: bool = False) -> tuple[str, str]:
+    """The reply's own words, and everything from the line where quoted text starts."""
     kept = []
-    lines = plain_text(body).splitlines()
+    lines = plain_text(body, strict=strict).splitlines()
+    below = len(lines)
     for i, line in enumerate(lines):
         if line.lstrip().lower().startswith("from:"):
             fields = {s.partition(":")[0].strip().lower() for s in lines[i + 1 : i + 4] if ":" in s}
             if fields & {"sent", "date"} and fields & {"to", "subject"}:
+                below = i
                 break
         if any(start.search(line) for start in QUOTE_STARTS):
+            below = i
             break
         if line.lstrip().startswith(">"):
             continue
         kept.append(line)
-    return "\n".join(kept)
+    return "\n".join(kept), "\n".join(lines[below:])
 
 
 def _normalise(text: str) -> str:
     text = text.replace("\u2019", "'").replace("\u2018", "'").replace("\u00a0", " ")
     return re.sub(r"[ \t]+", " ", text.lower())
+
+
+def _close_gaps(text: str) -> str:
+    """Long gaps made short. A line that isn't there takes no time to read."""
+
+    def shorter(gap: re.Match[str]) -> str:
+        if "\n\n" in gap.group():
+            return "\n\n"
+        lines = gap.group().count("\n")
+        return " " if not lines else "\n" if lines == 1 else "\n \n"
+
+    return re.sub(r"\s{12,}", shorter, text)
 
 
 def _sentences(text: str) -> list[str]:
@@ -1154,7 +1216,7 @@ def _controllers(words: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys(found))
 
 
-def _list_only(sentence: str) -> bool:
+def list_only(sentence: str) -> bool:
     """ "We have removed you from our mailing list": removal from a list, with no word of data
     being deleted in the same sentence ("but have not deleted your data" is no such word)."""
     if not MARKETING_LIST.search(sentence):
@@ -1191,17 +1253,37 @@ def _matches(rule: Rule, sentence: str) -> bool:
     )
 
 
-def classify(subject: str, body: str, headers: Message | None = None) -> Classification:
-    words = own_words(body)
+def links_in(words: str) -> list[str]:
+    """The web addresses written out in a text, without the full stop of a sentence they end."""
+    return [url.rstrip(".,;:!?*'") for url in URL_RE.findall(words)]
+
+
+def classify(
+    subject: str, body: str, headers: Message | None = None, links: Iterable[str] = ()
+) -> Classification:
+    """Raises `UnreadableError` for an email whose words can't be made out. `links`: those of an
+    email with no address written out in its text, for when it asks for a click on one."""
+    words = _close_gaps(own_words(body[:MAX_HTML], strict=True))
+    cut = len(body) > MAX_HTML or len(words) > MAX_WORDS
+    words = words[:MAX_WORDS]
     text = _normalise(words)
-    urls = tuple(dict.fromkeys(URL_RE.findall(words)))
+    urls = tuple(dict.fromkeys(links_in(words)))
     auto = AUTO_SUBJECT.search(subject or "") is not None
     if headers is not None:
-        submitted = str(headers.get("Auto-Submitted", "")).lower()
-        auto = auto or submitted.startswith("auto-") or bool(headers.get("X-Autoreply"))
+        # As they arrived: having Python make sense of them can take it a while.
+        for name, value in headers.raw_items():
+            auto = auto or (
+                (
+                    name.lower() == "auto-submitted"
+                    and str(value).strip().lower().startswith("auto-")
+                )
+                or (name.lower() == "x-autoreply" and bool(str(value).strip()))
+            )
     scores: dict[str, float] = {}
     best: dict[str, tuple[float, str]] = {}
     sentences = _sentences(text)
+    if len(sentences) > MAX_SENTENCES or any(len(s) > MAX_SENTENCE for s in sentences):
+        cut, sentences = True, [s[:MAX_SENTENCE] for s in sentences[:MAX_SENTENCES]]
     erasures: list[str] = []  # the sentences that say something was deleted or removed
     extensions: list[str] = []  # the sentences that speak of an extension
     # Only set aside device instructions if another sentence gives a definite search result.
@@ -1271,14 +1353,18 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         confident = False
     if kind == ID_REQUESTED and NO_ID_WANTED.search(either):
         confident = False
-    if kind == REMOVED and erasures and all(_list_only(sentence) for sentence in erasures):
+    if kind == REMOVED and erasures and all(list_only(sentence) for sentence in erasures):
         confident = False  # off a mailing list, and nothing else: that isn't erasure
+    if kind == VERIFY_LINK:
+        urls = tuple(dict.fromkeys(links)) or urls
     if kind == VERIFY_LINK and not urls:
         confident = False  # "click the link below", and no link: a person looks
-    if kind in (ACKNOWLEDGED, AUTO_REPLY) and _more_than_received(words):
+    if kind in (ACKNOWLEDGED, AUTO_REPLY) and not cut and _more_than_received(words):
         confident = False  # never filed away as nothing to do: a person reads it
     if kind == REMOVED and best.get(REMOVED, (0.0, ""))[0] < STRONG:
         confident = False  # only "unsubscribed" or "no more marketing": not an erasure
+    if cut:
+        confident = False  # whatever it says next, a person reads it
     quote = best.get(kind, (0.0, ""))[1]
     documents = DOCUMENTS.search(text) is not None
     # "Thank you for providing your number with the country code" isn't a request for it.
@@ -1299,8 +1385,10 @@ def classify(subject: str, body: str, headers: Message | None = None) -> Classif
         addresses,
         _controllers(words),
         expects_link=kind == ACKNOWLEDGED and bool(EXPECTED.search(flat)),
+        cut=cut,
         marketing_only=kind == REMOVED
-        and all(_list_only(sentence) for sentence in erasures)
+        and not cut
+        and all(list_only(sentence) for sentence in erasures)
         and (bool(erasures) or best.get(REMOVED, (0.0, ""))[0] < STRONG)
         # Nothing else in the reply is about the data, whatever it says: deleted in other
         # words, begun, refused, not yet, finished. All of that is for the person to read.

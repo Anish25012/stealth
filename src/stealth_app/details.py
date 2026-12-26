@@ -4,14 +4,16 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from email.message import EmailMessage
 from urllib.parse import urlencode
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
-from stealth import emails, senders
+from stealth import emails, senders, unsure
 from stealth.cases.engine import jurisdiction_of, sent_today
+from stealth.cases.fence import keep_to
 from stealth.core.errors import ProfileError, StealthError
 from stealth.mail import providers
 from stealth.mail.smtp_imap import check_connection
@@ -20,17 +22,30 @@ from stealth.profiles.models import Person
 from stealth.profiles.store import Profile
 from stealth_app import setup_wizard
 from stealth_app.dashboard import (
+    Posted,
     State,
+    approved_and_waiting,
     changing,
     first,
+    letters_watch,
     not_set_up,
     opened,
     read_form,
     redirect,
     render,
+    saying_who_was_written_to,
     start_job,
 )
 from stealth_app.workspace import Job
+
+
+def _preview(profile: Profile, item: emails.Missing) -> EmailMessage | None:
+    """The note as it would go to one company, to read first."""
+    try:
+        return emails.message_for(profile, item.case, item.addresses)
+    except Exception as exc:  # the page is still wanted without it
+        keep_to(exc, "a note couldn't be written")
+        return None
 
 
 @dataclass(frozen=True)
@@ -94,6 +109,11 @@ NOTES = {
         "have it in those letters.",
     ),
     "code-sent": ("good", "Stealth has sent a code to that address. Enter it below."),
+    "code-maybe": (
+        "problem",
+        "Stealth can't tell whether the code went. If it arrives, enter it below. If it doesn't, "
+        "send a new one.",
+    ),
     "verified": ("good", "Verified. That address is yours."),
     "wrong-code": (
         "problem",
@@ -194,22 +214,43 @@ def _same(a: str, b: str) -> bool:
     return a.strip().casefold() == b.strip().casefold()
 
 
+TELLING = "Telling companies about your other address"
+
+
+class _NothingToSendError(StealthError):
+    """What was ticked no longer needs a letter."""
+
+
 def install(app: FastAPI, state: State) -> None:
     def _send(profile: Profile, job: Job) -> None:
         transport, _mailbox = state.workspace.mail(profile)
-        sent, failed, waiting = emails.send_queued(profile, transport, state.workspace.sleep)
+        watch = letters_watch(state, profile, job)
+        already = {case.id for case in unsure.everywhere(profile)}
+        with saying_who_was_written_to(profile, job):
+            sent, failed, waiting = emails.send_queued(profile, transport, watch.pause, watch)
+        doubt = [c.broker_name for c in unsure.everywhere(profile) if c.id not in already]
         for name in sent:
             job.lines.append(f"Told {name} about your other address.")
+        for name in doubt:
+            job.lines.append(
+                f"Sending to {name} failed partway, so it may or may not have gone. Stealth will "
+                "ask you about it, and won't send it again unless you say so."
+            )
         for name in failed:
             job.lines.append(
-                f"Sending to {name} failed partway, so it may or may not have gone. "
-                "Stealth won't send it again unless you say so on Your details."
+                f"The email to {name} was turned away, so it didn't go. Stealth will try again at "
+                "the next check."
             )
-        if waiting:
+        if watch.stopped:
+            job.lines.append(f"{watch.stopped} {approved_and_waiting(profile)}".strip())
+        elif waiting > len(failed) and doubt:
+            job.lines.append(f"{waiting} more will go at the next check, within your daily limit.")
+        elif waiting > len(failed):
             job.lines.append(
-                f"{waiting} more will go on the following days, within your daily limit."
+                f"{waiting - len(failed)} more will go on the following days, within your daily "
+                "limit."
             )
-        if not sent and not failed and not waiting:
+        elif not sent and not failed and not doubt:
             job.lines.append("Nothing needed sending.")
 
     @app.get("/details", response_class=HTMLResponse)
@@ -237,7 +278,7 @@ def install(app: FastAPI, state: State) -> None:
                 missing_cases=len(waiting),
                 missing_addresses=sorted({a for item in waiting for a in item.addresses}),
                 queued=len(emails.queued(profile)),
-                unsure=emails.unsure(profile),
+                unsure=[u for u in unsure.every(profile) if u.kind == unsure.EXTRA_ADDRESS],
             )
 
     @app.get("/details/sender")
@@ -245,8 +286,7 @@ def install(app: FastAPI, state: State) -> None:
         return _back()
 
     @app.post("/details/sender")
-    async def sender(request: Request) -> Response:
-        form = await read_form(request)
+    def sender(request: Request, form: Posted) -> Response:
         address = first(form, "address")
         with changing(state) as profile:
             if state.workspace.demo:
@@ -376,13 +416,11 @@ def install(app: FastAPI, state: State) -> None:
     # Checking an address is theirs ------------------------------------------------------------
 
     @app.post("/details/email/code")
-    async def send_code(request: Request) -> Response:
-        form = await read_form(request)
-        address = first(form, "address")
+    def send_code(form: Posted) -> Response:
         with changing(state) as profile:
             transport, _mailbox = state.workspace.mail(profile)
-            emails.start_check(profile, address, transport)
-        return _back("code-sent")
+            sent = emails.start_check(profile, first(form, "address"), transport)
+        return _back("code-sent" if sent else "code-maybe")
 
     @app.post("/details/email/confirm")
     async def confirm_code(request: Request) -> Response:
@@ -395,10 +433,14 @@ def install(app: FastAPI, state: State) -> None:
     async def send_again(request: Request) -> Response:
         """A follow-up cut short may or may not have gone: only the person can say "send it"."""
         form = await read_form(request)
-        chosen = {int(v) for v in form.get("case", []) if v.isdigit()}
-        with changing(state) as profile:
-            emails.retry(profile, chosen & {item.case.id for item in emails.unsure(profile)})
-        job = start_job(state, "Telling companies about your other address", _send, "/details")
+        chosen = set(form.get("email", []))
+
+        def retry(profile: Profile) -> None:
+            for item in unsure.every(profile):
+                if item.kind == unsure.EXTRA_ADDRESS and item.mark in chosen:
+                    unsure.send_again(profile, item)
+
+        job = start_job(state, TELLING, _send, "/details", alone=True, first=retry)
         return redirect(f"/jobs/{job.id}")
 
     # Telling companies already written to -----------------------------------------------------
@@ -423,7 +465,7 @@ def install(app: FastAPI, state: State) -> None:
                 addresses=sorted({a for item in waiting for a in item.addresses}),
                 daily_limit=settings.daily_send_limit,
                 left_today=left,
-                preview=emails.message_for(profile, waiting[0].case, waiting[0].addresses),
+                preview=_preview(profile, waiting[0]),
             )
 
     @app.post("/details/follow-up")
@@ -439,15 +481,25 @@ def install(app: FastAPI, state: State) -> None:
             }
             for name in ("pair", "shown")
         )
-        with changing(state) as profile:
+
+        def decide(profile: Profile) -> None:
             offered = {
                 (item.case.id, a.casefold()) for item in _to_offer(profile) for a in item.addresses
             }
             approved = ticked & shown & offered if first(form, "choice") == "send" else set()
             emails.skip_pairs(profile, sorted((shown & offered) - approved))
-            if not approved:
-                return _back("no-follow-up")
-            emails.queue_pairs(profile, sorted(approved), actor="you")
+            if approved:
+                emails.queue_pairs(profile, sorted(approved), actor="you")
+            elif sending:
+                raise _NothingToSendError("Those companies have been dealt with since.")
 
-        job = start_job(state, "Telling companies about your other address", _send, "/details")
+        sending = first(form, "choice") == "send" and bool(ticked & shown)
+        if not sending:
+            with changing(state) as profile:
+                decide(profile)
+            return _back("no-follow-up")
+        try:
+            job = start_job(state, TELLING, _send, "/details", alone=True, first=decide)
+        except _NothingToSendError:
+            return _back("no-follow-up")
         return redirect(f"/jobs/{job.id}")

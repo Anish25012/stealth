@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from stealth.core import clock
+from stealth.db.connection import one_step
 from stealth.profiles.store import Profile
 
 
@@ -104,10 +105,16 @@ def forget_reminder(profile: Profile, topic: str) -> None:
 
 def raise_due(profile: Profile, today: date) -> list[Alert]:
     """Turn every reminder that has come due into an alert, once per due date."""
+    due = [r for r in reminders(profile) if r.due_on <= today and r.alerted_on != r.due_on]
+    if not due:
+        return []  # most of the time: nothing to write
+    with one_step(profile.conn):  # so none is raised twice
+        return _raise(profile, due)
+
+
+def _raise(profile: Profile, due: list[Reminder]) -> list[Alert]:
     raised = []
-    for reminder in reminders(profile):
-        if reminder.due_on > today or reminder.alerted_on == reminder.due_on:
-            continue
+    for reminder in due:
         raised.append(
             add_alert(
                 profile,

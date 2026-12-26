@@ -12,10 +12,13 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
+
+import sqlcipher3
 
 from stealth import senders
 from stealth.breaches.hibp import HibpProvider
@@ -24,6 +27,7 @@ from stealth.core import clock
 from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.paths import app_home, remove_folder
 from stealth.core.secrets import KeyringStore, MemoryStore
+from stealth.core.watch import Stopped, still_working
 from stealth.custom import policy_fetch
 from stealth.custom.blocklist import Blocklist, FeedBlocklist, FixedBlocklist
 from stealth.custom.policy_fetch import Page
@@ -43,8 +47,11 @@ from stealth.profiles.store import Profile, ProfileStore
 from stealth.registry.loader import Broker, load_registry
 from stealth.scan.assisted import SearchWindow
 from stealth.scan.results import ScanSite, suggested_sites
+from stealth_app.turn import STUCK_AFTER, AppWatch, Hold, Turn
 
 log = logging.getLogger("stealth.app.workspace")
+
+BACKUP_PATIENCE = 30 * 60.0  # one upload can take this long on a slow line, and says nothing
 
 
 class _DemoBreaches(FakeProvider):
@@ -71,12 +78,79 @@ class Review:
     token: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
+class OffSwitch:
+    """Who has just switched Autopilot off, while the setting itself waits to be saved.
+
+    What makes "off" last is the file `Profile.hold_autopilot_off` writes before the page says
+    anything. This is the same thing in memory, so a check hears of it even if that file couldn't
+    be written, and the thread that saves the setting once the database is free. Nothing here
+    ever waits for that thread: a page that switches Autopilot back on isn't held up by it."""
+
+    RETRY = 0.5  # seconds between tries
+
+    def __init__(self) -> None:
+        self._off: set[str] = set()
+        self._stops: dict[str, int] = {}
+
+    def stop_work(self, profile_id: str) -> None:
+        """Autopilot was on until now: whatever is being sent for them stops where it is."""
+        self._stops[profile_id] = self.stops(profile_id) + 1
+
+    def stops(self, profile_id: str) -> int:
+        """How often that has happened, so work can tell whether it has since it began."""
+        return self._stops.get(profile_id, 0)
+
+    def __contains__(self, profile_id: str) -> bool:
+        return profile_id in self._off
+
+    def press(self, profile_id: str) -> None:
+        self._off.add(profile_id)
+
+    def saved(self, profile_id: str) -> None:
+        """Their settings say so now, or it is on again."""
+        self._off.discard(profile_id)
+
+    @contextmanager
+    def switching_on(self, profile_id: str) -> Iterator[None]:
+        """It counts as on from here, unless saving that doesn't work."""
+        was_off = profile_id in self._off
+        self._off.discard(profile_id)
+        try:
+            yield
+        except BaseException:
+            if was_off:
+                self._off.add(profile_id)
+            raise
+
+    def save_later(self, save: Callable[[], None], profile_id: str) -> threading.Thread:
+        """Keep trying `save` until it works, unless Autopilot is switched on again. `save`
+        must itself leave alone anything newer (`Profile.settle_autopilot_off` does)."""
+
+        def run() -> None:
+            while profile_id in self._off:
+                try:
+                    save()
+                except sqlcipher3.OperationalError:
+                    time.sleep(self.RETRY)  # still being written to
+                except Exception:  # it stays off all the same, and the next check saves it
+                    log.exception("couldn't save that Autopilot is off")
+                    return
+                else:
+                    self._off.discard(profile_id)
+
+        thread = threading.Thread(target=run, name="stealth-autopilot-off", daemon=True)
+        thread.start()
+        return thread
+
+
 class Workspace(Protocol):
     review: Review | None
     demo: bool
     store: ProfileStore
     # Held by anything that changes a profile, so a page action can't collide with a cycle.
-    lock: threading.Lock
+    # Saving a setting doesn't need it: see `dashboard.saving`.
+    lock: Turn
+    switched_off: OffSwitch
 
     def brokers(self) -> dict[str, Broker]: ...
 
@@ -112,7 +186,8 @@ class RealWorkspace:
     def __init__(self, store: ProfileStore | None = None) -> None:
         self.store = store or ProfileStore(KeyringStore())
         self.review: Review | None = None
-        self.lock = threading.Lock()
+        self.lock = Turn()
+        self.switched_off = OffSwitch()
         self._brokers: dict[str, Broker] | None = None
         self._window: SearchWindow | None = None
 
@@ -131,9 +206,11 @@ class RealWorkspace:
         return senders.open_mail(profile, account)
 
     def sleep(self, seconds: float) -> None:
+        still_working()
         time.sleep(seconds)
 
     def fetch(self, url: str) -> Page:
+        still_working()
         return policy_fetch.http_get(url)  # looked up here, so tests can refuse it
 
     def search_window(self) -> SearchWindow:
@@ -188,7 +265,8 @@ class DemoWorkspace:
         self.smtp = LocalSmtp().__enter__()
         self.imap = LocalImap(PASSWORD).__enter__()
         self.review: Review | None = None
-        self.lock = threading.Lock()
+        self.lock = Turn()
+        self.switched_off = OffSwitch()
         self._password = PASSWORD
         self._brokers = DASHBOARD_BROKERS
         self.store = ProfileStore(MemoryStore(), home=self._folder)
@@ -277,6 +355,19 @@ class Job:
     error: str | None = None
     hint: str | None = None
     next_url: str = "/"
+    late: bool = False  # let go of, and not heard from since: it may still finish
+    hold: Hold | None = field(default=None, repr=False)  # its turn, while it runs
+
+
+def watch_for(workspace: Workspace, hold: Hold, profile: Profile) -> AppWatch:
+    """For anything that sends emails for this person: it gives way, and hears that Autopilot
+    is off."""
+    off = workspace.switched_off
+    watch = AppWatch(
+        hold, workspace.sleep, lambda: profile.id in off, lambda: off.stops(profile.id)
+    )
+    hold.whose = profile.id  # from here on, a press of Off is sure to reach it
+    return watch
 
 
 Work = Callable[[Job], None]
@@ -311,7 +402,8 @@ def unlock_hint(store: ProfileStore, profile_id: str | None = None) -> str:
 
 
 class Jobs:
-    """Runs one job at a time on a background thread, holding the workspace lock throughout."""
+    """Runs jobs on a background thread, each holding the workspace's turn. A job that sends
+    several letters gives way between them (`Hold.pause`)."""
 
     def __init__(self) -> None:
         self._jobs: dict[str, Job] = {}
@@ -321,16 +413,51 @@ class Jobs:
         return self._jobs.get(job_id)
 
     def running(self) -> Job | None:
-        return next((j for j in self._jobs.values() if j.state == "running"), None)
+        for job in list(self._jobs.values()):
+            if job.state != "running":
+                continue
+            if job.hold is not None:
+                job.hold.free_if_stuck()
+                if job.hold.stuck:  # its thread may never come back to say so
+                    self._took_too_long(job)
+                    job.late = True
+                    continue
+            return job
+        return None
 
-    def start(self, workspace: Workspace, title: str, work: Work, *, next_url: str = "/") -> Job:
+    @staticmethod
+    def _took_too_long(job: Job) -> None:
+        """Nobody waits for it any more. While it is `late`, its page doesn't say it failed: an
+        email that was on its way may still go, and then `_run` says so."""
+        job.state, job.error = "failed", "This took too long, so Stealth let go of it."
+        job.hint = (
+            "Nothing else is held up. If an email was on its way, Stealth never sends it twice: "
+            "look under Needs you before you try again."
+        )
+
+    def start(
+        self,
+        workspace: Workspace,
+        title: str,
+        work: Work,
+        *,
+        next_url: str = "/",
+        patience: float | None = STUCK_AFTER,
+        alone: bool = False,
+        first: Callable[[], None] | None = None,
+    ) -> Job:
+        """Start `work`, or raise `BusyError` if it isn't its turn (see `Turn.take` for
+        `patience` and `alone`). `first` is done before this returns, in the same turn: a
+        change the work goes on from, which can say no."""
         with self._guard:
-            if self.running() is not None or not workspace.lock.acquire(blocking=False):
-                raise StealthError(
-                    "Stealth is busy with something else right now.",
-                    hint="Wait for it to finish, then try again.",
-                )
-            job = Job(id=uuid.uuid4().hex, title=title, next_url=next_url)
+            hold = workspace.lock.claim(title, patience=patience, alone=alone)
+            try:
+                if first is not None:
+                    first()
+            except BaseException:
+                hold.release()
+                raise
+            job = Job(id=uuid.uuid4().hex, title=title, next_url=next_url, hold=hold)
             self._jobs[job.id] = job
         thread = threading.Thread(
             target=self._run, args=(workspace, job, work), name="stealth-job", daemon=True
@@ -339,9 +466,13 @@ class Jobs:
         return job
 
     def _run(self, workspace: Workspace, job: Job, work: Work) -> None:
+        assert job.hold is not None
         try:
-            work(job)
-            job.state = "done"
+            with job.hold:
+                work(job)
+            job.state, job.error, job.hint = "done", None, None  # late, perhaps, but it worked
+        except Stopped:
+            self._took_too_long(job)
         except StealthError as exc:
             job.state, job.error, job.hint = "failed", exc.message, exc.hint
             if isinstance(exc, DatabaseKeyError):
@@ -352,7 +483,7 @@ class Jobs:
             job.error = "Something went wrong inside Stealth."
             job.hint = "Details were saved to Stealth's log. The Help page shows how to send them."
         finally:
-            workspace.lock.release()
+            job.late = False
 
     def wait(self, job_id: str, timeout: float = 30.0) -> Job:
         """Block until a job finishes. For tests."""

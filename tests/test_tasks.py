@@ -1,12 +1,17 @@
 """Needs you as a to-do list: what each waiting thing becomes. Made-up companies only."""
 
 import json
+import re
+from html import unescape
 
 import pytest
 
 from stealth.cases.state import Status, all_cases, transition
 from stealth.db import events
+from stealth.inbox.processor import InboxReport, Matcher, handle
+from stealth.mail import providers
 from stealth_app import tasks
+from tests.helpers import GMAIL, checked_by_gmail
 from tests.test_dashboard import app, client, demo, post, real, wait_for_job  # noqa: F401
 
 
@@ -171,3 +176,104 @@ def test_only_searched_one_address_is_never_a_yes_click(demo):  # noqa: F811
         assert [t.key.split("-")[0] for t in found] == ["sender"]
         assert found[0].group == tasks.DECISION and not found[0].post
         assert "only searched the address" in found[0].text
+
+
+# What an email can put in front of the person -----------------------------------------------------
+
+FORM_FIRST = "We can't accept requests by email. Please complete our online form:\n{}\n"
+
+
+def _arrives(profile, demo, case, body, *, vouched, subject="Your request"):  # noqa: F811
+    """An email from the company's own address, read as if from a Gmail mailbox."""
+    domain = case.broker_domain
+    raw = (
+        f"From: privacy@{domain}\r\nTo: {profile.mail_account().address}\r\n"
+        f"Subject: {subject}\r\n"
+        f"Message-ID: <{subject}-{vouched}@{domain}>\r\n\r\n{body}"
+    ).encode()
+    report = InboxReport()
+    handle(
+        profile,
+        Matcher(profile, demo.brokers()),
+        checked_by_gmail(raw, domain, "pass" if vouched else "fail"),
+        report,
+        follow_links=True,
+        get=lambda *_: pytest.fail("a link was opened"),
+    )
+    return report
+
+
+@pytest.mark.parametrize("vouched", [True, False])
+def test_a_forged_emails_link_is_never_clickable_on_the_company_page(
+    client,  # noqa: F811
+    demo,  # noqa: F811
+    monkeypatch,
+    vouched,
+):
+    monkeypatch.setattr(providers, "authserv_ids", lambda _account: GMAIL)
+    with opened(demo) as profile:
+        found = [c for c in all_cases(profile.conn) if c.status is Status.SENT and c.contact]
+        case = found[0]
+        url = f"https://{case.broker_domain}/redirect?to=https://evil.example/phish"
+        # It quotes our reference, as anyone who has seen a letter can.
+        report = _arrives(
+            profile, demo, case, FORM_FIRST.format(url), vouched=vouched, subject=f"Re {case.ref}"
+        )
+        assert report.replies == [case.broker_name]
+    page = client.get(f"/cases/{case.broker_id}").text
+    links = re.findall(r"<a [^>]*evil\.example[^>]*>", page)
+    assert bool(links) is vouched
+    warned = "Stealth won't link to an address in an email it can't check."
+    assert (warned in unescape(page)) is not vouched
+    said, _, reading = unescape(page).partition("Stealth's reading:")
+    assert "redirect?to=https://evil.example/phish" in said  # to read, as the email's words
+    assert ("evil.example" in reading) is vouched  # and never as Stealth's
+
+
+@pytest.mark.parametrize("vouched", [True, False])
+def test_a_confirmation_email_for_a_web_form_shows_under_needs_you(
+    client,  # noqa: F811
+    demo,  # noqa: F811
+    monkeypatch,
+    vouched,
+):
+    monkeypatch.setattr(providers, "authserv_ids", lambda _account: GMAIL)
+    with opened(demo) as profile:
+        found = [c for c in all_cases(profile.conn) if c.status is Status.AWAITING_FORM]
+        case = found[0]
+        body = "To confirm your removal request, please click the link below:\n"
+        body += f"https://{case.broker_domain}/verify?t=1\n"
+        assert _arrives(profile, demo, case, body, vouched=vouched).replies == [case.broker_name]
+    (task,) = [t for t in _tasks(demo) if t.company == case.broker_name]
+    assert task.key == f"form-{case.id}" and task.group == tasks.DECISION
+    # No web form was sent, so even a vouched email isn't tied to anything Stealth asked for.
+    assert task.text == (
+        f"{case.broker_name} emailed you a link to confirm its web form. Read it before you use "
+        "it. Stealth couldn't match this to your request."
+        if vouched
+        else f"An email that says it's from {case.broker_name} asks you to confirm its web form "
+        "with a link. Read it before you do anything. This email failed its sender checks. It may "
+        "not be from them."
+    )
+    said = "Stealth couldn't confirm who sent the email."
+    assert (said in task.why) is not vouched
+    assert not task.external and task.href.startswith(f"/cases/{case.broker_id}/messages/")
+    assert "/verify?t=1" in client.get(task.href).text  # as text: the page has no such link
+    for path in (task.href, "/needs"):
+        assert not re.search(r"<a [^>]*/verify\?t=1", client.get(path).text)
+
+
+def test_a_confirmation_email_tied_to_a_sent_form_is_said_plainly(demo, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(providers, "authserv_ids", lambda _account: GMAIL)
+    with opened(demo) as profile:
+        found = [c for c in all_cases(profile.conn) if c.status is Status.AWAITING_FORM]
+        case = found[0]
+        events.append(profile.conn, "form_attempt", case_id=case.id, round=case.round)
+        body = "To confirm your removal request, please click the link below:\n"
+        body += "https://elsewhere.example/verify?t=1\n"
+        _arrives(profile, demo, case, body, vouched=True)
+    (task,) = [t for t in _tasks(demo) if t.company == case.broker_name]
+    assert task.text == (
+        f"{case.broker_name} emailed you a link to confirm its web form. Read the email and decide."
+    )
+    assert not task.external and task.href.startswith("/cases/")

@@ -1,12 +1,12 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
-{% block body_attrs %}{% if job.state == "running" %} class="refreshing"{% endif %}{% endblock %}
-{% block head %}{% if job.state == "running" %}<meta name="stealth-live" content="2"><noscript><meta http-equiv="refresh" content="2"></noscript>{% endif %}{% endblock %}
+{% block body_attrs %}{% if job.state == "running" or job.late %} class="refreshing"{% endif %}{% endblock %}
+{% block head %}{% if job.state == "running" or job.late %}<meta name="stealth-live" content="2"><noscript><meta http-equiv="refresh" content="2"></noscript>{% endif %}{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
-    <h1>{% if job.state == "running" %}{{ job.title }}{% elif job.state == "done" %}Finished{% else %}That didn't finish{% endif %}</h1>
-    <p>{% if job.state == "running" %}Working on it. This page updates by itself.{% elif job.state == "done" %}All done.{% else %}This didn't finish.{% endif %}</p>
+    <h1>{% if job.state == "running" %}{{ job.title }}{% elif job.state == "done" %}Finished{% elif job.late %}This is taking too long{% else %}That didn't finish{% endif %}</h1>
+    <p>{% if job.state == "running" %}Working on it. This page updates by itself.{% elif job.state == "done" %}All done.{% elif job.late %}If it finishes after all, this page will say so.{% else %}This didn't finish.{% endif %}</p>
   </div>
 </div>
 <section class="card job" aria-live="polite">
@@ -17,6 +17,14 @@
   </div>
   {% elif job.state == "done" %}
   <div class="notice good" role="status">{{ icon("circle-check") }}<p><strong>Finished.</strong></p></div>
+  {% elif job.late %}
+  <div class="notice" role="status">
+    {{ icon("clock") }}
+    <div>
+      <p><strong>{{ job.error }}</strong></p>
+      <p>{{ job.hint }}</p>
+    </div>
+  </div>
   {% else %}
   <div class="notice problem" role="alert">
     {{ icon("circle-alert") }}

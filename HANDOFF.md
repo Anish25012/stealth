@@ -1,12 +1,776 @@
 # Handoff
 
-**Goal now:** 0.5.0 is released (24 December 2026). **Start no new work** until Codex is
-back on 27 December or the maintainer sends feedback. Then: Codex reviews everything that
-went out in 0.5.0, with the second safety review of the held-back features; fixes and the
-held-back features go in 0.5.1, as a draft pull request. **Nothing may be merged, tagged,
-released or sent** without the maintainer saying so. This file is the handoff of record.
+**Goal now (24 December 2026, the maintainer's instruction):** release **0.5.1** without
+waiting for Codex: web forms and confirmation links switched on after a second safety
+review, no more "Stealth is busy" error page, and the quick queued items. Then the speed
+work, in 0.5.1 if it doesn't hold it up, otherwise **0.5.2** straight after. The maintainer
+has said yes to merging and publishing both **if every check passes**; a part that can't be
+made safe stays off and the rest is released. This file is the handoff of record.
 
-## 0.5.0 is live: 24 December 2026 (newest; read this first)
+**Standing rule (the maintainer, 24 December 2026): never wait for Codex.** If it's
+available, use it. If not, use fresh Claude reviewers that didn't work on the change and
+carry on. Codex can look at it afterwards. This replaces every "wait until 27 December"
+below.
+
+## 0.5.1 in progress: 24 December 2026 (newest; read this first)
+
+**Where the work is (the laptop).** Worktrees under `C:\Users\anish\projects\`; the one
+virtual environment is `stealth-in-app-updates\.venv` (run with `PYTHONPATH=src`).
+
+| Worktree | Branch | For |
+|----------|--------|-----|
+| `stealth-051` | `release-0.5.1` (from `main` 54e9523) | Where everything is merged; the pull request comes from here |
+| `stealth-051-busy` | `busy-051` | Part 2: no "Stealth is busy" page |
+| `stealth-051-rev-attacker`, `-rev-safety` | detached at 54e9523 | The two reviewers' probe tests (not for merging) |
+| `stealth-051-survey` | detached at 54e9523 | Opening real form pages only (`tools/forms_survey.py`) |
+
+**The maintainer's brief, in short.**
+
+1. Forms and links: a second safety review by at least two separate fresh reviewers, one
+   as an attacker; fix every serious finding and review again. Then "Fill them in and show
+   me first" on; "Fill them in and send" after 3 approved forms that went through, with a
+   per-company off. Links: proven sender, HTTPS at every step, ends on the company's own
+   site, only a clear confirm button; relays such as HubSpot covered; anything doubtful
+   goes to Needs you with no clickable link. Never automatic: robot checks, ID, photos,
+   signatures, payments, accounts, marketing. Check the form reader against real form
+   pages by opening them only; test filling and sending on local copies; report how many
+   listed companies it can handle.
+2. "Stealth is busy": a setting saves during a check (at once if safe, else as soon as it
+   can, and says so); anything that must wait stays on the same page, says what Stealth is
+   doing and roughly how long, keeps what was typed; a small "Checking for replies" /
+   "Sending letters" note on every page; a stuck check lets go by itself; Autopilot off
+   always works at once and stops before the next letter. Tests for all of it.
+3. Release: the backup test fix (queue 27) and other quick queue items; whole suite; the
+   0.5.0 to 0.5.1 update check with real installers (move `FROM_VERSION` to 0.5.0, sha256
+   `4dba7c7a388dc97ec44b95622265f6f43d6bae05855e72590e0acaf48f2e4eff`); read what it
+   would send on its first day; then merge, tag, publish, and tell the maintainer what to
+   click.
+4. Speed (0.5.1 or 0.5.2): a made-up profile of 150 companies with months of history for
+   every speed test; click-to-page times in the real window on Windows, idle and during a
+   check; fewer queries (Dashboard about 710 a page, Requests 680, Data brokers 960 and
+   316 ms); app-like page changes with the strict headers kept and nothing personal in the
+   disk cache; nothing that delays a page; target under 100 ms typical, 200 ms worst; a
+   test that fails if queries grow with the number of companies; then a normal user, a
+   designer and a speed reviewer as fresh agents, dark and light, two rounds at most.
+
+Limits: made-up data only, no real sending, no paid credits, never the real profile.
+
+**Done so far.** Local `main` brought up to 0.5.0. Baseline suite green on the laptop.
+Backup test made exact (queue 27, c4e919a). `ci.yml` upgrade job now starts from 0.5.0
+(f941394; checksum read from the published `SHA256SUMS`).
+
+**The second safety review (two fresh reviewers, 24 December): none of the four features
+was ready, and some link faults are live in 0.5.0.** Their proofs are tests that fail on
+54e9523; I reran the link ones and they hold. The probe files are in
+`stealth-051-rev-attacker\tests\test_attack_*.py` and
+`stealth-051-rev-safety\tests\test_safety_probe*.py` (copies in `probes\` of the two fix
+worktrees, not committed).
+
+- Links, serious: thread or reference alone counted as a proven sender (anyone who saw a
+  letter could forge it); "will be processed" and pages still showing a button read as
+  confirmed; account and newsletter confirmation emails were followed; the button press
+  ignored what the page and form said (cancel, subscribe, pay were all pressed); a forged
+  email (SPF and DMARC failing) put a clickable link on the company page
+  (`views.py` `suggestion.link`, `case.html`), live in 0.5.0.
+- Links, moderate or minor: a forged Authentication-Results believed where the provider
+  adds none; a quadratic regex (`verify.TAGS`) freezes the program on a big page;
+  customers' pages on shared hosts; a relay's own second hop refused; a crash mid-visit
+  hides the reply; a reminder's link visited twice.
+- Forms, serious: typing can send the form before the person says yes, and again each
+  day; sent twice if the person also presses the page's button; changes after the picture
+  not noticed; pre-chosen marketing or "access" options posted; any page with "gdpr" in it
+  taken for the removal form; details can reach other hosts (redirected background post,
+  worker socket, all of google.com behind a robot check, a form in a frame); "sent"
+  reported as not sent (5 s wait, `document.body` null: this is queue 28's flaky test);
+  wrong receipts counted towards the three approvals.
+- Forms, moderate: private addresses reachable; a box named `action` stops every daily
+  check; a looping page hangs the worker; auto forms ignore Autopilot's limits and the
+  daily limit; address parts in the wrong boxes; the scan's listing page opened instead of
+  the form.
+
+**Decisions taken from the review.**
+
+- Any link is opened only when the mail provider's own Authentication-Results vouches for
+  the company's domain (Gmail: `mx.google.com`; other providers only where the id is
+  known) AND the email is tied to the request (thread or reference, or a web form done or
+  tried in the last 14 days, which is what lets 192.com work).
+- A link from an email is clickable on the company page only for a vouched, tied email.
+- The form window goes out only through a local proxy Stealth owns ("the gate"): company
+  hosts on checked public addresses; closed from the first typed character until Send;
+  then one POST whose body must match what was approved.
+- **"Fill them in and send" (automatic forms) stays off in 0.5.1** whatever the re-review
+  says: it needs hand-checked form addresses first, as nobody is there to notice a wrong
+  form.
+- Relays and pressing are switched on only if a fresh review of the fixes passes.
+  Otherwise that part stays off and the rest is released.
+- **Web forms stay off in 0.5.1 altogether** (decided 25 December, after the survey below).
+  The safety fixes carry on in `forms-051` for a later release.
+
+**The survey of real form pages (25 December; opened only, nothing typed or sent).** 451 of
+the 585 listed companies with a form address were opened (all 184 core, 267 of 401
+extended; 134 extended not reached). **The form reader could complete none of them.**
+Of the core 184: 75 opened and were read, 50 were blocked by the site (403 or a robot
+wall; the survey browser was headless, so this may be overstated), 29 have a form address
+that isn't on the company's approved domains (15 are `suppression.peopleconnect.us`), 13
+are gone (404), 4 redirect off the site, 13 failed. Of the 75 read, 30 have no form on the
+page and 21 only a search box: **most listed addresses are privacy policies or home pages,
+not forms.** So the list needs hand-checked form addresses before the feature is of any
+use, and the reader has faults of its own (ordinary analytics trip "left the approved
+site"; a robot check's frame can never load; false robot checks from the Roboto font;
+`novalidate` forms, pages with a search box as well, and "Delete my information" not
+recognised). Tool: `stealth-051-survey\tools\forms_survey.py` (not committed; it cannot
+type or send by construction). Results: `stealth-051-survey\survey-results\results.jsonl`.
+
+**Link fixes merged (cd3166b, 25 December).** `links-051` is in `release-0.5.1`: all twelve
+link faults, with tests; ruff, format and mypy pass. Checked by reading `follow`, `_visit`,
+`_check_page` and by running the link, lifecycle, tasks and held-back tests: one failure,
+`tests/test_reply_types.py::test_a_very_long_reply_is_read_quickly`, a 2-second wall-clock
+limit on code the change didn't touch, on a machine at full load (it passed in the quiet
+baseline run: run it again when quiet before believing either way). Things to know:
+only a Gmail mailbox (`mx.google.com`) has confirmation links opened now, any other
+mailbox's go to the person, and README, getting-started and the Autopilot text say so; a
+page saying "will be deleted when you press the button" is now unfinished, and is pressed
+only if every press rule holds. The three switches are still `False`. A second review of
+the merged code by two fresh reviewers is running in `stealth-051-rev2-attacker` and
+`stealth-051-rev2-safety` (probe files `tests/test_attack2_*.py`, `tests/test_safety2_*.py`).
+Not yet done from the queue: item 25 (`&amp;` in the form link).
+
+**Second review of the link fixes (25 December): NOT YET for both switches.** The fresh
+attacker forged the new sender check: Python decodes `=?u8?b?…?=` inside
+Authentication-Results, and Gmail repeats the envelope address in a comment, so a crafted
+address closes the comment and adds `dkim=pass header.i=@company`. With that, a link is
+opened even with both switches off, and a forged email gets a clickable link. Also: a
+genuine company email to someone else can be replayed; redirects skip the "address does
+something else" check; "received… click here to finish" reads as confirmed; one odd HTML
+email (`<![1`) or one very long word stops or freezes the daily check every day
+(`classifier.plain_text`, `EMAIL_RE`, `processor.FINAL_RECIPIENT`: older code, live); a
+forged reply quoting our letter settles a case; no warning is shown beside a reply whose
+checks failed. Proofs: `stealth-051-rev2-attacker\tests\test_attack2_*.py` (copies in
+`stealth-051-links\probes2\`). I reran them.
+
+- **Pressing a confirm button stays off in 0.5.1** (`verify.PRESS_ALLOWED`): 40 of 40
+  hostile pages were pressed; it needs an allow-list design and its own review.
+- Round two of fixes is being made on `links-051` (from ccfec36): raw header reading, From
+  on the company's domain, addressed to the person, the check at every hop, the crash and
+  the slow patterns, stricter "done", warnings beside unconfirmed replies, nothing
+  automatic from a reply whose checks failed (on Gmail: only from a vouched one).
+- **Relays (`verify.RELAYS_ALLOWED`) go on only if a third review passes them.** Otherwise
+  0.5.1 ships with all three link switches off and these fixes in.
+
+**"Stealth is busy" merged (ccfec36).** `busy-051` is in `release-0.5.1`; ruff, format and
+mypy pass on the merge. The whole suite ran to the end on ccfec36 with one failure:
+`tests/test_reply_types.py::test_a_very_long_reply_is_read_quickly` (2.36 s against a 2 s
+wall-clock limit on a loaded machine; the slow pattern behind it is being fixed in round
+two of the link fixes). A fresh reviewer is
+working in `stealth-051-rev-busy`. `speed-052` has `release-0.5.1` merged in (a9a5668);
+the growth test then failed (the link fixes added a per-company query to the sidebar
+count); fixed in eafe2f8 (`events.for_cases`, one read of the histories per page; every
+page 19 to 30 queries at 50 and at 150 companies; 2,675 pages byte for byte the same as
+a9a5668). I reran the growth test: exit 0. Two more jobs then started from eafe2f8:
+app-like page changes on `nav-052` (worktree `stealth-052-nav`), and a fresh review of
+the query reduction in `stealth-052-rev-speed` (probes `tests/test_speed_probe_*.py`).
+Neither is merged. Timings in the real window are still to be taken on a quiet machine.
+
+**Fresh review of the "busy" work (25 December, at ccfec36): NOT YET.** I reran the
+proofs (`stealth-051-rev-busy\tests\test_busy_probe_*.py`; copies in
+`stealth-051-busy\probes3\`): 20 fail. Serious: closing a sheet doesn't call off a
+waiting action (a person is deleted after Cancel; `static/app.js` `ourTurn`/`waitForTurn`);
+"Skip them" pressed after "Approve and send" is dropped and the letters go;
+`emails.send_queued`/`senders.send_queued` hold a transaction across delivery, so a stuck
+check still locks the person out (500s); a letter stuck in delivery can be sent twice
+(`engine.send_requests` sends, then marks); "Autopilot is off" is lost if Stealth is
+closed before the setting is saved. Moderate: switching Autopilot back on can freeze the
+window; skipping several letters stops at the first already gone; two waiting forms, one
+lost; queued letters still read "Approved" after Off. A fresh worker is fixing all of
+them on `busy-051` (from 7ac6167); it needs a second review before it counts.
+
+**Busy fixes merged (2c190e4, 25 December).** `busy-051` (9 commits, 4c24131..4f08e83):
+a called-off form is never sent (`static/app.js`); every email is noted before it goes
+(new table `delivery`, migration `0012_deliveries.sql`, `cases/deliveries.py`,
+`engine.send_once`, `stealth/unsure.py`, `stealth unsure` on the command line: "may have
+gone" is asked, never re-sent); no transaction is open during a delivery and a locked
+database gives the calm page (`db/connection.py`: `patient`, `one_step`); Autopilot off is
+a marker file `autopilot-off` in the profile folder before the page says so; a fresh
+thread takes over from a stuck check; one pacer spaces all emails of a check. I reran the
+first reviewer's probes on it: all pass but the one deliberately changed (one waiting
+form per page). The author's whole-suite run: only the known reply-timing failure. A
+SECOND fresh review is running in `stealth-051-rev2-busy` (probes
+`tests/test_busy2_probe_*.py`); it must pass before release. Known and accepted for now:
+if the line drops after the mail server took a letter, it is retried later, as in 0.5.0.
+
+**Links and busy fixes merged together (ddafd9b), version 0.5.1 and notes (d8719cf).**
+`links-051` (10535ae..4beb60b, bounce fix included) is merged; the one conflict was two
+copies of the same all-or-nothing helper (`state.together` dropped for
+`db.connection.one_step`). Whole suite on ddafd9b: one failure,
+`tests/test_motion.py::test_a_page_following_work_changes_in_place` (scrollY 868 against
+900), which passed 3 of 3 alone: taken as a load flake, to watch on GitHub's machines.
+The reply-timing test passes now. Version is 0.5.1 in `pyproject.toml`,
+`src/stealth/__init__.py`, `site/index.html`; `packaging/release-notes.md` is written for
+ALL THREE link switches off (change its "Still held back" and "Stricter checks" items if
+relays go on). Running now: third link review, attacker (`stealth-051-rev3-attacker`,
+`tests/test_attack3_*.py`) and ordinary use (`stealth-051-rev3-safety`,
+`tests/test_safety3_*.py`), each asked for two verdicts (ship with all off; relays on);
+second review of the busy fixes (`stealth-051-rev2-busy`). Not built in the bounce fix:
+a Needs you item for a bounce that carries nothing of ours (shown on the company's page
+only). Still to do before release: act on the three reviews; CLAUDE.md's held-back
+paragraph; push the branch, draft PR, GitHub's builds and the 0.5.0 -> 0.5.1 update
+check (`packaging/upgrade_check/compare.py` should still pass: on its non-Gmail mailbox
+the relay link is still "held" with "another website" in the reason), read its artifact.
+
+**Third attacker review of the links (25 December, at ddafd9b): NOT YET, both states.**
+"Vouched" could not be forged (120,000 generated values, header smuggling, From tricks).
+What broke, proofs in `stealth-051-rev3-attacker\tests\test_attack3_*.py` (copies in
+`stealth-051-links\probes4\`; I reran the dos and forms files: they fail as reported):
+S1 one tiny email from anyone (`Content-Type: text/plain; a*`, deep brackets or nesting)
+raises inside Python's parser BEFORE the per-message catch in `processor.handle`, so the
+daily check stops every day (0.5.0 has it); S1b a reply dated the year 9999 does the
+same; S2 a header full of `;` or many HTML parts freezes the check past the stuck limit;
+S3 in the 14 days after a web form, a vouched email from that company about anything
+(the attacker's own confirmation with `Cc:` added; a newsletter opt-in; a subject access
+confirmation) gets its link opened. Moderate: a late bounce of the old letter kills the
+new address; a forged From with no reference stops the automatic complaint (M2) and
+hides a real question (M3); a forged "deleted" becomes a one-click "Yes, that's right";
+an odd To header makes the company's page a 500; pages and addresses that pass the word
+lists.
+
+**DECISION: all three link switches stay off in 0.5.1** (`RELAYS_ALLOWED` too: three
+reviews, not passed), and no link is followed on the web-form tie alone
+(`verify.FORM_TIE_ALLOWED = False`, to be added): a link is opened by itself only for an
+email that is proven (threaded to our letter or quoting its reference), vouched by Gmail
+and addressed to the person. Round four on `links-051` (from 5f41bc5) fixes S1, S1b, S2,
+S3 and the small moderates; M2 and M3 are left for 0.5.2 (they need a design change and
+are in 0.5.0 too). After it: merge, whole suite, one more focused review of the all-off
+state, then release. The release notes must be changed to match (form confirmations are
+always left to the person; relays stay off).
+
+**Third ordinary-use review of the links (25 December, at ddafd9b): NOT YET until five
+small things are fixed** (probes `stealth-051-rev3-safety\tests\test_safety3_*.py`,
+copies in `stealth-051-links\probes4\`; all added to round four): a REAL bounce that
+quotes nothing of our letter now loses the case (complaint to a dead address on day 32,
+"complain to the ICO" on day 62): it gets a Needs you item with "Yes, it bounced" / "No,
+ignore it" and holds the complaint meanwhile; a waiting confirmation email leaves Needs
+you if the form is recorded 15+ days later; "I've confirmed it myself" can discard an ID
+request or unread reply, and isn't offered after the deadline; honest signed mail with
+an SPF softfail (forwarded) or a mailing service's failing second signature is called
+"failed its sender checks"; pages such as "submitted: an email is on its way with a link
+to confirm" are read as confirmed (0.5.0 too). **Honest cost of the new sender rule, by
+its matrix (17 sender shapes x 10 reply texts, run against v0.5.0 too):** in a Gmail
+mailbox, replies now WAIT for the person when they come from the company's domain with
+SPF only and no DMARC, Microsoft 365 / Google Workspace default signing, a helpdesk
+(Zendesk, OneTrust), a parent company or another country's domain, or with the person in
+Bcc; on other mailboxes replies behave as in 0.5.0 but no confirmation link is opened.
+Its GUESS for 60 companies: about 5 to 10 more items under Needs you than 0.5.0 on Gmail,
+3 to 6 more on other mailboxes. Safest way to win some back later: fill in
+`reply_domains` (exact helpdesk hosts and parent domains) for the 197 core companies;
+only 4 of 612 have it. Left for later: a backup restored from before a visit reopens the
+link; OneTrust confirmation emails matched to no company are never shown (6+ form
+addresses are on onetrust.com).
+
+**Round four of the link fixes (25 December): merged as 2602a0d** (`links-051`
+9cbecc4..91c36be, 12 commits; clean merge). Every item on the third attacker's and
+third ordinary-use reviewer's lists is fixed except those put aside: M2, M3 (0.5.2),
+items 10, 14, 17, 18. New: `inbox/parsing.py` (limits; an unreadable email is
+remembered by fingerprint, migration `0013_unreadable_mail.sql`, newest 5,000),
+`cases/waiting.py` (an unmatched bounce is ONE question under Needs you, "Yes, it
+bounced" / "No, ignore it", and holds chase, complaint and ICO-ready until answered),
+`verify.FORM_TIE_ALLOWED = False` (a web form's confirmation email is always left to
+the person), stricter page and address reading, "failed" only on DMARC or the
+company's own signature. I checked it: the worker's 12 test files exit 0, ruff,
+format and mypy clean; the third reviewers' probes (`stealth-051-links\probes4`):
+every attack3 dos/bounce/pages/sender probe passes; 70 still fail, all of them
+either the form-tie decision, M2/M3, item 10, or honest emails that now wait for the
+person (20 long emails, 9 pages, 12 addresses). Honest cost, 17 senders x 10 texts on
+Gmail: 24 of 170 waited in 0.5.0, 103 now (other mailboxes: 24, then 42). Honest
+confirmation emails that answer our letter: 62 of 75 opened and confirmed; HubSpot and
+other tracking links 0 of 6. `PRESS_ALLOWED` on still fails 33 of 40 button probes: it
+stays off. Open question for the maintainer: after the deadline, "I've confirmed it
+myself" keeps the old deadline, so the next check may send the complaint.
+**Fourth review started** at 2602a0d: attacker (`stealth-051-rev4-attacker`) and
+ordinary use (`stealth-051-rev4-safety`), both fresh. The whole suite is running on
+2602a0d. Busy round two must use migration 0014 or higher.
+
+**Whole suite on 2602a0d:** three failures. One real, fixed in f5e8bcd
+(`settings.html` printed `hasn&#39;t`; `tests/test_setup.py::
+test_daily_checks_can_be_turned_off_and_moved`). Two flaky under load, to watch on
+GitHub: `tests/test_polish.py::test_chart_numbers_sit_on_their_lines` (passed 3 of 3
+alone) and `tests/test_busy.py::test_closing_the_delete_sheet_calls_the_delete_off
+[outside]` (busy round two is fixing it).
+
+**Query reduction goes in 0.5.2, not 0.5.1.** A trial merge of release (2602a0d) into
+`speed-052` conflicts in 8 files, 17 hunks (`autopilot.py`, `db/connection.py`,
+`inbox/responses.py`, `senders.py`, `dashboard.py`, `monthly.py`, `tasks.py`,
+`views.py`); the merge was undone, `speed-052` is still 333501e.
+
+**Fourth review of the links, attacker (25 December, at 2602a0d): NOT YET.** Probes
+`stealth-051-rev4-attacker\tests\test_attack4_*.py` (copies in
+`stealth-051-links\probes6\`; I reran reply/site/shown/bounce: they fail as reported).
+Held: 32 of 32 odd link shapes, 10 of 10 redirects, about 650 odd header values, 28
+Message-ID injections, floods of 1,000 forged emails, all six switches. Findings:
+F1 SERIOUS (also 0.5.0): an odd Message-ID (form feed, U+2028, lone surrogate) breaks
+the company page (500) and can stop every daily check (`responses.response_message`,
+`follow_up_message`, `emails.message_for` raise ValueError; callers catch only
+StealthError). F8 SERIOUS (also 0.5.0): one unparseable link or redirect on a
+company's site stops every daily check (`custom/policy_fetch.py`; `reach.run` catches
+only StealthError; repeats each check). F9: `policy_fetch` patterns are worse than
+linear (20 KB page: 50 s) and there is no overall deadline. F5 SERIOUS, NEW in 0.5.1:
+`views.link_to_use` shows an address to copy from any email whose sender is confirmed,
+even if not tied to the request or not addressed to the person. F2 SERIOUS (also
+0.5.0): Gmail search stops silently at the newest 2,000, so a flood hides a real reply
+and a wrong complaint follows. F10: BOUNCED has no route to a reply state, so a real
+answer after "Yes, it bounced" is only filed. F6: Rebuild trusts From alone for "sent
+letters". F4: bounce-shaped and from-self slow emails are re-read every check. F11:
+pages that say "denied"/"unsuccessful"/"retain" read as confirmed. F7: quadratic
+`_form_sent_lately`. F3: whole mailbox in memory. Unproven: dedupe by Message-ID alone.
+Round five of fixes is under way on `links-051` (from f5e8bcd). The ordinary-use
+reviewer (`stealth-051-rev4-safety`) has not reported yet.
+
+**Fourth review of the links, ordinary use (25 December, at 2602a0d): NOT YET.**
+Probes `stealth-051-rev4-safety\tests\test_safety4_*.py` (copies in
+`stealth-051-links\probes7\`; I reran update/bounce/bounce2/last/more/odd: 38 fail as
+reported). Held: 26 of 26 life stories, 38 of 38 odd email shapes, two mailboxes,
+reread, the interface checks, both migrations on a profile really built by 0.5.0.
+S1 SERIOUS, NEW: after updating, emails with unusual Message-IDs are read again as new
+(0.5.0 stored `str(message.get("Message-ID"))`, 0.5.1 looks up the raw header), and
+last round's "deleted" can close this round's request; fix: recognise an email on
+file by the digest of its raw bytes. S2 SERIOUS, new for 4.x.x "gave up" bounces: a
+bounce for one person behind a shared address restarts a request the company has
+acknowledged (new letter, deadline restarts, a running complaint dropped); on the
+first check after updating a 24-company 0.5.0 profile this sent 3 new letters. S3 is
+the attacker's F10. Moderate: the bounce question isn't announced (Check now, tray,
+CLI); it is asked about a letter already acknowledged; "its website gives no other"
+said before Stealth looked; a reply after a case is settled isn't under Needs you;
+outside Gmail dkim+dmarc pass with spf=softfail is called failed. Minors m1 to m8
+(a missing stored email file gives a 500; "does nothing more until you answer" untrue
+for extra-address notes; monthly report; double click; `parsing._CONTENT`; a gap; CLI
+help). 11 of 49 rule removals unnoticed. All sent to the link worker as an addition
+to round five, except the reviewer's relaxation 1 (aligned SPF pass without DMARC
+counts for settling): a new trust rule, left for 0.5.2. The first check after
+updating must be measured again on round five (`scratchpad\rev4-safety\up.py`).
+
+**Round five of the link fixes (25 December): merged, release tip 64c4524; fifth review
+started.** `links-051` 9765c55..e5eb540 (22 commits; it already held `busy-051` round
+two). Every item of both fourth reviews is done: F1 to F11 and the dedupe doubt; S1 to
+S3, M2 to M6, m1 to m8, the untrue sentences, and tests for the seven unnoticed rules.
+What changed most: a mailbox is listed whole and read oldest first, one email at a time,
+at most 2,000 emails or ten minutes a check, and while any are left nothing that rests
+on silence happens (`processor._to_read`, `cycle._unheard`); each company and each step
+of the check is fenced (`cases/fence.py`, `cycle._step`); every email is remembered by a
+fingerprint once read; an email dated before the present letter settles nothing; a
+bounce changes nothing if they answered since, if it names only other addresses, or if
+it is about an earlier letter; a reply after a bounce is put to the person; an address
+from an email is shown only when the email is surely the company's and the address is on
+its own site (`views.can_show`); website reads have deadlines (`core/within.py`); new
+command `stealth bounce`. My checks on e5eb540: ruff, format, mypy clean; the fourth
+reviewers' probes (`probes6`, `probes7`, run from inside `tests/`) all pass except
+`test_safety4_more::test_many_unreadable` (wants 5 or fewer remembered emails, gets 13:
+deliberate, emails still in the mailbox stay remembered); **whole suite exit 0**
+(`scratchpad\suite-e5eb540.txt`); the merge into release was clean. The worker's
+measurement of updating a made-up 0.5.0 profile: day 1, first check, ONE letter 0.5.0
+would not have sent (to a new address from the company's site after a real 4.x.x "gave
+up" bounce for exactly the address written to, about the newest letter, never answered;
+0.5.0 acted only on 5.x.x), which I accept and the release notes now say; day 60, no
+emails and 10 companies ready for the ICO against 11 (the eleventh waits for its bounce
+question); day 95, nothing. Left for 0.5.2: a reply to a company already ready for the
+ICO is announced but the Needs-you item doesn't mention it (same in 0.5.0). The fifth
+fresh review is running at 64c4524: attacker in `stealth-051-rev5-attacker`
+(`tests/test_attack5_*.py`), ordinary use in `stealth-051-rev5-safety`
+(`tests/test_safety5_*.py`), scratch folders `scratchpad\rev5-attacker` and
+`scratchpad\rev5-safety`. The busy worker was told to merge `links-051` (e5eb540) into
+`busy-051` before going further with round three.
+
+**Busy fixes, round three (25 December): merged, release tip dbe0b8f; fourth review
+started.** `busy-051` 9765c55..05ce2b8 (it merged `links-051` e5eb540 first, 4cb319b;
+clashes only in `cycle.py` and `followups.py`). Every finding of the third review is
+fixed (most in ddd545a; tests in `tests/test_busy_told.py`). Pressing Off while
+Autopilot is on now stops everything not yet handed to the mail server, emails the
+person approved included; those stay approved, the page says how many wait, and they go
+at the next check. "It went" files the copy as of when it was sent (migration
+`0014_sending_copies.sql` keeps an extra-address or other-address email while it is
+being sent). The first email that may have gone ends that run of emails. Left: a thread
+stays behind for each check that never returns (it sends nothing if it wakes);
+extra-address and other-address emails already in doubt before migration 0014 have no
+stored text, so "It went" files no copy and frees the day's place for those. My checks
+on 05ce2b8: ruff, format, mypy clean; the third reviewer's probes (`probes8`, run from
+inside `tests/`) all pass except `test_threads_after_fifty_stuck_checks` (the thread
+leftover); **whole suite exit 0** (`scratchpad\suite-05ce2b8.txt`); the merge into
+release was clean. The fourth fresh review runs at dbe0b8f in `stealth-051-rev4-busy`
+(`tests/test_busy4_probe_*.py`, scratch `scratchpad\rev4-busy`).
+
+**Fifth review of the links, attacker (25 December, at 64c4524): NOT YET, two blockers;
+round six started.** Probes in `stealth-051\stealth-051-rev5-attacker\tests\
+test_attack5_*.py` (copied to `stealth-051-links\probes9\`); I reran them and they fail
+as reported. A (serious, also 0.5.0): an email whose body says `charset=utf-7` or
+`unicode_escape` with half a character makes the company's page and the email's page a
+500 every time, and `charset=punycode` makes the page take time that grows with the
+square of the length (`views._words` uses the email's own charset). B (serious, NEW): a
+reply that couldn't be matched is remembered by fingerprint and never read again, so if
+its domain is learnt later (a broker-list update) the reply stays hidden and a "no
+reply" complaint goes (`processor.handle`, `_remember`, `_to_read`). Sent to the link
+worker as round six, with C (a real reply from the company's `postmaster@` taken for a
+bounce and dropped; also 0.5.0), D (IMAP `NO` to a FETCH taken for silence; also 0.5.0),
+F (a plain-words non-delivery notice that threads to our letter undoes a real bounce;
+new) and I (`policy_fetch._ask` decodes with the website's charset). Left for 0.5.2: E
+(a flood bigger than one check, every day, holds every complaint; fails safe), G (a
+letter already queued to a new address still goes while mail is unread), H (9 of 36
+"no" pages such as "Decision: not upheld" read as confirmed; the case only goes back to
+waiting). Round six starts from `busy-051` 05ce2b8 on `links-051`. The fifth
+ordinary-use review is still running.
+
+**Link fixes round six and busy fixes round four (26 December): merged, release tip
+a5215c0; two narrow fresh checks started; draft pull request next.** The session was
+restarted while both workers were finishing, so neither reported; their work was
+committed and the trees clean, and I checked it myself. `links-051` 05ce2b8..b8e9c9b (15
+commits): bytes are read only as a charset in real use (`core/charsets.py`; fixes the
+500 and the slow page), an unmatched email is read again when what it could match
+changes (migration `0015_unmatched_mail.sql`), a reply from a company's postmaster
+address is a reply, an IMAP `NO` is not silence, a non-delivery notice is never "an
+answer after a bounce", an email that can't be fetched or kept is set aside after three
+checks on three days and put to the person (`inbox/stuck.py`, migration
+`0016_stuck_mail.sql`), and the ordinary-use reviewer's wording items. `busy-051`
+05ce2b8..6803b6b (7 commits): Off names an email accepted while Off is being saved; a
+lapsed question keeps its place in the day's limit; an email that may have gone ends
+all sending in that check; a reply quoting the reference shows a FIRST letter in doubt
+went; ticks and choices are put back as well as text. My checks: ruff, format, mypy
+clean on both and on the merge; the fifth attacker's probes pass except those left for
+0.5.2 (H: 9 confirmation wordings; E: the flood; G: a queued letter while mail is
+unread) and one that expected a timeout the fix removes; the ordinary-use proofs all
+pass; the fourth busy reviewer's probes pass except "an outage that lasts a day asks
+once each half hour" (left as it is) and one that expects a reply quoting the reference
+to prove a complaint went (the rule covers first letters only; the release notes say
+so). **Whole suite on the merge (19a1858): one failure**,
+`test_busy_more::test_what_came_meanwhile_is_read_again_once_the_person_says_it_went`,
+a test the busy worker's last rule made out of date (its reply quoted the reference,
+against its own description); corrected in a5215c0, and `test_busy*.py` exit 0. The
+update check's dry run from source at a5215c0: same 31 emails with both versions, "All
+checks passed". Narrow fresh checks of just these two change sets run at a5215c0 in
+`stealth-051-rev6-links` (`tests/test_links6_probe_*.py`) and `stealth-051-rev5-busy`
+(`tests/test_busy5_probe_*.py`). Left for 0.5.2 from these rounds: E, G, H above;
+complaints and answers sent with a button have no daily-limit check (same in 0.5.0);
+at "Ready for the ICO" a reply that asks something shows only as an Optional item.
+
+**Narrow fresh checks of the last two rounds (26 December, at a5215c0), and what I
+changed after them.** Links round six (`stealth-051-rev6-links\tests\
+test_links6_probe_*.py`): NOT YET, one blocker, new in round six: since a reply from
+`postmaster@`/`mailer-daemon@` is no longer dropped, a mail system's notice in words
+nobody listed ("This email account has been deleted", "deleted by our spam filter")
+was read as the company's answer and could settle a request as "They've deleted your
+data", even after a real bounce. Fixed by me with the reviewer's one line
+(`processor._read`: a reading from such an address is never confident, so the person
+reads it) and `tests/test_notices.py` (16 cases fail without it). Also fixed by me,
+because it was new: an email set aside after three failing days was never tried
+again; now up to 20 set-aside emails are tried once more at each check and count for
+nothing (`processor._to_read`, `AGAIN_AT_MOST`; test
+`test_stuck_mail::test_an_email_set_aside_is_read_once_the_mailbox_hands_it_over`,
+which fails without the rule; `test_one_that_is_never_handed_over...` now expects the
+retry). Left for 0.5.2 from that check: a wrong complaint can go on the day an email is
+set aside (0.5.0 complains sooner); a spam folder that never opens holds every chase
+and complaint (new; the summary says so each time); one new unsaveable email a day
+holds everybody's complaints; an unreadable reply from a domain learnt later is not
+read again; one email the provider answers with an error still stops the check (old);
+a real answer from `postmaster@` that uses a notice phrase is dropped (old); gaps in
+the non-delivery word list; old newsletters move a newly added company to "replied";
+the match fingerprint leaves out our letters' Message-IDs. Busy round four
+(`stealth-051-rev5-busy\tests\test_busy5_probe_*.py`): YES, no blockers. I took its
+two smallest findings: `app.js` `keepTyped` never puts back a box named `autopilot` or
+`outcome` (an unsaved Autopilot switch could be shown wrongly after a waiting form
+went), and `CalledOffError`'s hint no longer says "It won't go by itself later" (with
+"Send complaints automatically" on, it may). Its probe
+`test_a_late_answer_says_nothing_of_a_repeat_letter` is now in `tests/test_busy_told.py`.
+Left for 0.5.2: a second mailbox that keeps dropping the line delays the main
+mailbox's emails by a check each time; Off can miss an email accepted in the 14 to 26
+ms between the press and `_hold_off` reading the last message; ten small rules no test
+notices (listed in the reviewer's report: only name sent emails if Autopilot was on,
+"Stopping" only for this person's work, `written_to_since` counts only outgoing
+emails, and others).
+
+**A last fresh review of those small fixes (26 December, at 2cad9bd;
+`stealth-051-rev7-last\tests\test_rev7_probe_diff.py`): NOT YET, one blocker**, fixed
+by me: `stealth reread --live` read a stored notice with `processor.classify`, which
+didn't have the new rule, and settled it. The rule now lives in `processor.classify`
+(the sender from the email's own From header), so both routes have it, and the reading
+is marked `notice` (kept with the reading). Also from that review, done: the sender
+pattern takes `postmaster+tag@`, `mailerdaemon@` and a bare `MAILER-DAEMON`
+(`BOUNCE_SENDERS`; bounce tests pass); Needs you offers no one-click "Yes, that's
+right" for a `notice` reading (`tasks.py`); the retry of set-aside emails stops at
+once when the mailbox itself refuses (`StealthError`), stops after three failures at
+one check (`AGAIN_MISSES`), and starts with different ones each day so each has its
+turn; the Needs you wording no longer says "It won't try again"; `keepTyped` matches
+`^autopilot$` and `^outcome$` only, so the Autopilot start date is still kept. Tests:
+`tests/test_notices.py` (reread, one click, sender spellings), `tests/test_stuck_mail.py`
+(`test_only_a_few_set_aside_are_tried...`, `test_a_mailbox_that_refuses...`). Left for
+0.5.2 from it: a notice sent as "Mail Delivery Subsystem <noreply@company>" still
+settles (as in 0.5.0); on an IMAP server with no UIDVALIDITY the "look at it yourself"
+item stays after the email is read; an email the person marked "I've looked" is still
+retried, so a late read could answer what they answered by hand; on Python 3.12.16
+and later a broken `<![` hides the words after it instead of sending the email to the
+person (as `<!x` always did; a stricter `plain_text(strict=True)` would raise when the
+parser has text left unread). The reviewer found nothing in these changes that makes
+Autopilot send an email it didn't send before; an acknowledgement from `postmaster@`
+now goes to the person, so that company's automatic complaint waits for them.
+
+**Final fresh check of that last commit (26 December, at 430575b;
+`stealth-051-rev8-last\tests\test_rev8_probe_last.py`): YES, safe to release, no
+blockers.** Two of its points taken at once, each one line that makes Stealth do
+less: Autopilot's follow-ups answer nothing to a `notice` reading
+(`followups._due_for`; before, "use our web form" or "you have been unsubscribed" from
+`postmaster@` could make a form answer or a chase due), and a From nobody can make out
+(`postmaster@x <postmaster@x>`, two addresses, `<>`, none) counts as a mail system's
+too (`processor.classify`). Tests in `tests/test_notices.py`. Left for 0.5.2: the
+retry of set-aside emails starts at `day * 3 % n`, so with checks only every other day
+or weekly some never get a turn while three keep failing, and one that always raises
+a `StealthError` ends the retry before those just after it (fix: a shuffle seeded by
+the day); the Needs you words "tries again at each check" aren't true of each one when
+more than three keep failing; "acme Ltd has refused" is stated without "it isn't sure"
+for a notice.
+
+**GitHub's first run on pull request #46 (c4cc48f): Windows and macOS passed, Linux
+failed four tests**, so the `upgrade` job was skipped. The four
+(`test_inbox_safety::test_an_email_nobody_can_read_goes_to_the_person_once[True-...]`,
+`test_odd_email::test_an_odd_email_with_only_our_id_in_its_headers_is_matched`) relied
+on Python's HTML parser raising on a broken `<![`, which 3.12.10 does (Windows, macOS,
+the laptop) and 3.12.16 (Linux's) no longer does. The app handles both; the tests now
+use a fixture, `parser_gives_up`, that makes the parser give up whichever Python runs
+them. Whole suite on the laptop with the link changes: exit 0.
+
+**Fourth review of the busy fixes (25 December, at dbe0b8f): NOT YET, one small
+blocker; round four started.** Probes in `stealth-051-rev4-busy\tests\
+test_busy4_probe_*.py` (copied to `stealth-051-busy\probes11\`); I reran them: 8 fail,
+as reported. A (the blocker; new, mild): `dashboard.set_autopilot` looks for emails on
+their way only after writing the marker and saving, so an email the server accepts in
+that gap (about 0.2 s) goes unnamed and the page says "Stealth stopped before sending
+anything else"; fix: read `engine.last_message` first thing in `_hold_off` and name
+everything in `engine.written_to_since`. B (moderate; 0.5.0 worse): a question that
+lapses gives its place in the day's limit back. C to E are wording: "one outage means
+one question" holds only per kind of email; a reply proves an email in doubt went only
+if it carries that email's Message-ID; "go at the next check" ignores the daily limit.
+F: small things by reading. G: 11 rules no test noticed. What held: 129 process kills
+across all 12 kinds of email (0 duplicates, 0 lost without a question, 0 limit
+breaches), 24 three-process races, Off in 85 combinations, a 0.5.0 profile sending the
+same emails over 9 days, every settings form saved during a real check in a real
+browser with no error page. All sent to the busy worker (branch `busy-051`, from
+05ce2b8) as a short round four. After it: a narrow fresh check of that diff only.
+
+**The update check would have failed on GitHub; fixed, and a dry run from source
+passes.** 0.5.1 reads an IMAP mailbox by UID (`UID SEARCH`, `UID FETCH`), and the update
+check's local mail servers were the released version's (`serve.py` runs with 0.5.0's
+source), which answer only the older commands: the new version's first day ended
+"Stealth couldn't reach your email provider (127.0.0.1)". Real IMAP servers all answer
+UID commands, so this was a fault in the check, not the app. Now `serve.py` loads this
+build's `src/stealth/devmail/servers.py` by its path, and that server answers both
+forms. The dry run on the laptop (made-up profiles, local servers only, no installers:
+`scratchpad\upg_dry.sh <worktree>`; 0.5.0's source from `git archive v0.5.0`) at the
+release tip: both versions sent the same 31 emails (2 for the three-month person, 29 for
+the one-month person), no company was left in a different state, the link through
+another site was left for the person as held back, "All checks passed". The real check
+with both installers still has to run on GitHub.
+
+**Fifth review of the links, ordinary use (25 December, at 64c4524): YES.** No wrong,
+doubled or mis-addressed email in the update runs (24, 77 and 231 made-up companies, a
+rebuilt profile, a second mailbox, automatic complaints without Autopilot; days 1 to
+95) or in 33 life stories on Gmail and IMAP, Autopilot on and off. Every email that
+differs from 0.5.0 was judged right: a new letter after a real 4.4.7 "gave up" or a
+qmail bounce quoting our letter (0.5.0 complained to the dead address); a new request
+when the complaint itself gave up; replies with odd Message-IDs that 0.5.0 lost are now
+read, so details are sent and wrong complaints are withheld; with Autopilot off no email
+differs. The fix worker's "day 60: no emails" held only for its own profile: on the
+wider set a day-61 update sends one new request (the complaint gave up) and one answer
+with details, both right. Backlog: 3,000 emails take 2 checks and 10,000 take 6, no
+reply lost, due items up to 5 days late. Honest replies waiting for the person, of 170:
+Gmail 103 (0.5.0: 24), other mailboxes 33 (24). Probes in
+`stealth-051-rev5-safety\tests\test_safety5_*.py` (copied to
+`stealth-051-links\probes10\`); I reran the six failing proofs. Sent to the link worker
+as an addition to round six: an opt-out-only reply shown as the quick click "says it has
+deleted your data" (`tasks._about`; also 0.5.0); one email that can never be saved or
+fetched stops everything that rests on silence for good (set aside after three checks
+and tell the person); a refusal shown as "Deadline passed" with Autopilot off; "Check
+now" saying replies are under Needs you when Autopilot answered them; `stealth inbox`
+advice that always fails; three untrue sentences in CLAUDE.md and README; tests for nine
+rules no test noticed. I corrected three release-note sentences myself. Left for 0.5.2:
+at "Ready for the ICO" a reply that asks something shows only as an Optional item.
+
+**My slip with the fifth review's worktrees, put right.** I made them with a relative
+path, so they were inside the release worktree; both reviewers worked there. Once they
+had finished I moved them out with `git worktree move`: they are now
+`C:\Users\anish\projects\stealth-051-rev5-attacker` and `...-rev5-safety`. Nothing
+from them was ever committed.
+
+**Third review of the busy fixes (25 December, at 9765c55): NOT YET; round three
+started.** Probes in `stealth-051-rev3-busy\tests\test_busy3_probe_*.py` (copied to
+`stealth-051-busy\probes8\`); I reran them: 27 fail, as reported. Serious: (1) the
+phone-number answer goes twice when its "Did this email go?" note is dropped by the
+person recording "no data" or "removed" (`deliveries.drop_outlived`, `followups._phone`;
+0.5.0 resent too); (2) "Autopilot is off. Stealth stopped before sending anything else."
+is untrue when Off is pressed while connecting for an approved letter or an
+extra-address email, after On then Off in a check that began off, or while a send has
+hung for over two minutes (`dashboard.set_autopilot`, `engine.send_requests.may_go`,
+`emails.send_queued`, `unsure.on_its_way`); (3) "It went" frees the day's place, so the
+daily limit is passed (`engine.sent_today`, `unsure.it_went`; 0.5.0 was worse).
+Moderate: text typed in a second box lost when a waiting form goes (`app.js`
+`waitForTurn`); a refused extra-address email called "may have gone" (`details._send`);
+"Nothing needed doing today" after an extra-address email went; a "Check now" that
+breaks off names nobody already written to; an old page's "It went" answers a different
+email; a stuck check let go of while connecting still sends; two programs at the day's
+last place; one outage makes a question per company. Minor ones and 26 rule removals no
+test noticed are in the brief. What held: 210 real process kills mid-send (0 duplicates,
+0 lost without a question), three processes on one profile, and a 16-company 0.5.0
+profile sending exactly the same emails with old and new code. All of it went to the
+busy worker (branch `busy-051`, from 9765c55) as round three; after it, a fourth fresh
+review.
+
+**Busy fixes, round two (25 December): merged, release tip 9765c55.** `busy-051`
+7d4811b..5e05f2c, then my merge of release into it (five files clashed: `cycle.py`,
+`inbox/processor.py`, `dashboard.py`, `views.py`, `scheduler.py`; the script I used is
+`scratchpad\resolve_busy_merge.py`, from the worker's own trial merge) and a
+fast-forward of `release-0.5.1`. **The whole suite on 9765c55: exit 0.** All nine
+must-fix items and the smaller ones are done: one sending rule in `mail/base.py`
+(`DIDNT_GO`, `hand_over`, `MayHaveGoneError`: only a clear refusal or a failure to
+connect or sign in means "didn't go"); a waiting form holds while another sheet is
+open; connect, note, last look at Off, send; a reply or bounce with the email's
+Message-ID proves it went; complaints get a `delivery` note; `migrate` refuses a
+newer database; extra-address emails get the two-minute rule, a Needs-you item and
+count to the limit; slow routes moved off the event loop; `state.transition` is
+conditional and raises `MovedOnError`. No migration added. I reran the second
+reviewer's probes on 5e05f2c: five fail, each explained by a deliberate change.
+Decision taken (6b): NO setting was added to make 0.5.0 refuse an updated profile,
+because 0.5.0 answers an unknown setting with a 500 on every page, not a clean
+refusal; the release note "don't go back to 0.5.0" is the only protection (told to
+the maintainer). **Third review of the busy work started** at 9765c55
+(`stealth-051-rev3-busy`). The link worker has been told to merge `busy-051` into
+`links-051` during round five.
+
+**Second review of the busy fixes (25 December, at 2c190e4): NOT YET.** Probes
+`stealth-051-rev2-busy\tests\test_busy2_probe_*.py` (copies in
+`stealth-051-busy\probes5\`; I reran the twice/told files: 30 fail as reported). Held
+up: three real processes on one profile (25 letters, none twice), a power cut at each
+step, 25 call-off combinations, no 500 with the database locked, Off during a send, the
+migration from a real 0.5.0 profile. Serious: (1) an email the server ACCEPTED goes
+again if the connection then drops (any error counted as "didn't go": SMTP after DATA, a
+bad QUIT after 250, a lost Gmail answer or 5xx): 16 of 16 went twice; (2) approved
+letters go while "Skip ticked companies" is open over the waiting form; (3) "Autopilot
+is off. Stealth stopped before sending anything else." can be untrue while a letter is
+connecting; (4) a reply to a letter in doubt is lost and a false complaint can follow;
+(5) a crash mid-complaint is recorded as "a formal complaint went" and never asked about;
+(6) going back to 0.5.0 re-sends a letter in doubt (0.5.0 opens schema 12 silently and
+doesn't know the `autopilot-off` file). Moderate: extra-address follow-ups in doubt
+(no two-minute rule, not under Needs you, not counted in the daily limit);
+`/settings/mailbox`, `/details/sender`, "Back up now" block the event loop; a let-go
+check can overwrite what the person did meanwhile (`state.transition` writes from an old
+copy); 35 of 51 removed rules went unnoticed by the busy tests. Round two of fixes is
+under way on `busy-051` (from 25302cb). The release notes need "don't go back to 0.5.0".
+
+**Web-form safety fixes built (`forms-051`, 5a72a41..38bbae9, 25 December; NOT merged,
+NOT in 0.5.1, not reviewed).** `forms/gate.py` (a CONNECT-only proxy: the form window's
+only way out; shut from the first typed character until Send, then one connection for
+the one POST, compared field by field with what was approved), `window.py` stages,
+stricter `plan.py`/`page.py` (removal wording in the form itself, nothing pre-chosen,
+no hidden boxes filled), `receipt.py` verdicts, "may have gone" with "It went"/"It
+didn't go", automatic forms obey Autopilot, the start date and the daily limit.
+`flow.AVAILABLE` and `AUTO_ALLOWED` stay False. On made-up copies of the nearest real
+pages it fills a plain first name/last name/email/Delete form and refuses tick-box
+Delete/Access choices, a page with a second (search) form, and `novalidate` forms: so
+"show me first" would handle few real sites; the survey hasn't been re-run. Before it can
+ship: merge `release-0.5.1` into it by hand (conflicts in `forms/flow.py` and
+`stealth_app/forms.py`: keep the release's `watch` and `saving()`; let the `Stopped`
+exception through the per-company `except Exception` in `flow.run`; the gate uses
+`verify._bounded`, `_resolve`, `_public`), a fresh attacker review, hand-checked form
+addresses in the broker list, the survey again. Its untracked `probes/` holds the first
+reviewers' probes; some still fail as written for reasons its report lists (they use
+auto without Autopilot, or map names inside the browser).
+
+**Link fixes, rounds two and three (merged: see above).** Commits
+10535ae..53740dd: new `inbox/sender.py` (raw headers, a tokenizer for Gmail's
+Authentication-Results that accepts quotes only as the whole value of five named
+properties, From on the company's domain, addressed to the person), the address check at
+every hop, safer page reading (whitespace, "wants more", sentences a page's own style
+hides), a bad email can't stop or freeze the check, nothing automatic from a reply whose
+sender failed or (on Gmail) isn't vouched, warnings beside such replies, HTML-only
+emails' links, "I've confirmed it myself". Honest cases 46 of 104 before, 91 now. Last
+piece under way: a forged bounce (any `mailer-daemon@` naming the company's address) made
+Autopilot write again to another address and restart the deadline; a bounce will count
+only when it carries our Message-ID or reference. Then: merge, whole suite, third review
+(attacker and ordinary use) with `RELAYS_ALLOWED` on; pressing stays off.
+
+**App-like page changes built (`nav-052`, 82fdd24, 25 December; for 0.5.2, not merged,
+not reviewed, not timed).** `static/app.js` fetches the whole page and swaps `<main>`,
+the toolbar's left, the title and the sidebar's state; Back and forward come from a
+`Map` in memory (20 pages; `history.state` holds only an id; nothing new on disk); the
+page-change view transition and the fade-in are gone; `tests/test_navigation.py` (37
+tests). The author's whole-suite run: only the reply-timing failure. It was built on
+eafe2f8, BEFORE the busy fixes changed `app.js` (the waiting-form code): merging
+`release-0.5.1` into it will conflict there and must be done by hand, then the busy
+browser tests and the navigation tests run together. Timings: none yet. When the PC is
+quiet and the window uncovered: `bash C:/Users/anish/projects/stealth-052-nav-timing.sh`
+(10 rounds, before and after, idle and during a check; it writes `before.json` and
+`after.json` in the session scratchpad named inside it: change `SP` if that folder has
+gone). If "during a check" misses 200 ms, start the fetch on pointer-down. Then the three
+fresh agents (normal user, designer, speed reviewer), two rounds at most.
+
+**Fresh review of the query reduction (25 December, at eafe2f8): one fault, fixed.** The
+Dashboard could show "Nothing has happened yet" or too few lines when a check opened
+cases between two of the page's reads (`newest.steps`); fixed in 333501e on `speed-052`,
+with the reviewer's tests kept (`tests/test_snapshot_checks.py`,
+`tests/test_snapshot_random.py`) and the memo no longer remembering anything read inside
+an open write. The reviewer compared 3,198 pages on 12 odd profiles (same, except that
+221 pages that were a 500 with a missing reply file now open) and found no stale data.
+Still to do there: add the routes the growth test doesn't visit to
+`tools/page_timer.py:pages` (`/details/follow-up`, `/scan/{id}`, `/companies/add/{id}`,
+`/recovery/{id}`, `/forms/{id}`, the setup steps, `/settings/mailbox`, company pages in
+every status); a company page with a missing reply file is still a 500
+(`views.latest_reply`), as in 0.5.0. Plan: once the link and busy fix rounds are merged
+into `release-0.5.1`, merge that into `speed-052`, rerun the growth and page comparisons,
+and put the query reduction into 0.5.1 if it is clean; page changes (`nav-052`) are 0.5.2.
+
+**Small queue items.** 31 done (c1d9005: the daily summary calls only letters the person
+approved "approved"). 25 is in round two of the link fixes. 30 (a reply that arrives for
+a case already at "Ready for the ICO" isn't shown under Needs you) is NOT quick: it needs
+a per-case history read in `tasks.py`, which two other branches are changing. Left for
+0.5.2, with the bulk reads.
+
+**Query reduction built (42c9560 on `speed-052`, 25 December; not merged).** Every page
+now asks a fixed 18 to 29 questions of the database whatever the number of companies
+(Data brokers 1090 to 19 at 150 companies, Dashboard 816 to 29); I re-measured the counts
+at 50 companies and ran `tests/test_query_growth.py` (in the normal suite now, about 30
+seconds). How: bulk loaders in the engine beside the one-case functions, and one
+per-request `stealth_app/snapshot.py` shared by the page and the sidebar count; `changing`
+and `start_job` use the new `dashboard.opened_afresh`. 1,625 pages compared byte for byte
+with the old code at 150 companies: no differences (`tools/page_saver.py`). **When merging
+with `busy-051`: its new `saving` and `the_profile` must call `opened_afresh`, not
+`opened`**, or a save could act on remembered data; git will not flag one of them. Still
+grows only with `flow.AVAILABLE` or `tasks.LINK_BUTTON` patched on (`events.for_case` in
+`tasks.py`): load those in bulk before either is switched on. No timings yet: the machine
+has been busy; run `tools/page_timer.py <profile> --out <file>` when it is quiet. Needs a
+fresh review before it is merged. Then: the page-change work (item 7 of the plan in the
+worker's report: fetch and swap `main`, snapshots for Back in memory only; and the
+250 ms of lost clicks from `::view-transition-group(root)`).
+
+**Speed groundwork done (e43c956 on `speed-052`).** `tools/big_profile.py`,
+`tools/page_timer.py`, `tests/test_query_growth.py`; counts checked at 50 companies. The
+query reduction is being built on the same branch (read paths only, pages byte for byte
+the same). Page-change work in `app.js` waits for `busy-051` to be merged.
+
+**In progress (background workers on the laptop; Claude, as Codex is out until 27 Dec).**
+
+| Worktree | Branch | For |
+|----------|--------|-----|
+| `stealth-051-links` | `links-051` | The link fixes above |
+| `stealth-051-forms` | `forms-051` | The form fixes above (the gate first) |
+| `stealth-051-busy` | `busy-051` | Part 2: no "Stealth is busy" page |
+| `stealth-052-speed` | `speed-052` | Speed groundwork: `tools/big_profile.py`, `tools/page_timer.py`, findings, plan (no `src/` changes yet) |
+| `stealth-051-survey` | detached | `tools/forms_survey.py`: opens real form pages only |
+
+**Next steps, in order.** (1) Read each worker's diff, run its tests and the linters;
+(2) merge links, busy and forms into `release-0.5.1`, resolving `processor.py`,
+`tasks.py`, `flow.py` overlaps by hand; (3) two fresh reviewers again on the merged
+result (one as attacker); fix and repeat once; (4) flip only the switches that passed:
+`verify.RELAYS_ALLOWED`, `verify.PRESS_ALLOWED`, `flow.AVAILABLE`; rewrite
+`tests/test_held_back.py`, the Settings text and CLAUDE.md's held-back section to match;
+(5) version 0.5.1 (`pyproject.toml`, `src/stealth/__init__.py`, `site/index.html`),
+`packaging/release-notes.md`; (6) whole suite, ruff, format, mypy; push the branch, draft
+pull request, wait for Windows, Linux and `upgrade`; read the `upgrade-check` artifact;
+(7) merge, tag `v0.5.1`, check the draft release's installer, checksums and signature,
+publish; (8) speed work for 0.5.2 from `speed-052`.
+
+## 0.5.0 is live: 24 December 2026
 
 **What happened.** #44 was merged into `main` (merge commit e246cdb, the tree of fe18e0d),
 tagged `v0.5.0`, built by GitHub and published on 24 December 2026 at 02:14 UTC, on the
@@ -61,7 +825,7 @@ maintainer's instruction of that night. #37 to #42 are closed as included; #43 w
 `loop/recover-guard`. Their worktrees under `%USERPROFILE%\Desktop\Stealth-wt` are gone
 too. Left alone: `loop/recovery-rotate` (0.4.1, merged as #43) and the older branches.
 
-**Next steps, in this order.**
+**Next steps as they were on 24 December, before the maintainer's new instruction (see the top).**
 
 1. **Nothing until 27 December 2026 or the maintainer's feedback.**
 2. On 27 December, once `py -3 "%USERPROFILE%\.ai-team\ai_team.py" status` shows Codex as
@@ -609,7 +1373,8 @@ Known limits:
   address as the original request (`response.j2`). Not changed here: it is letter wording.
 - `stealth details --email ...` can still drop the sending mailbox's address from the list;
   the app refuses to.
-- The daily limit is checked per send, not reserved across two copies of Stealth running at once.
+- (Fixed for 0.5.1.) The daily limit is now checked as each email is noted, so two copies of
+  Stealth running at once can't share the day's last place.
 
 ## Built, waiting for the maintainer: Needs you (branch `needs-you`, on `multiple-emails`)
 Goal: far fewer things under Needs you, and what's left obvious. Ends as a **draft** pull request

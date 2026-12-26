@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 from stealth import cycle, emails, senders
-from stealth.cases import engine
+from stealth.cases import engine, waiting
 from stealth.cases.state import Status, all_cases, get_case
 from stealth.inbox import reread
 from stealth.inbox.processor import process_inbox
@@ -145,8 +145,8 @@ def test_interrupted(profile, case, account, monkeypatch):
     senders.skip(profile, [(case.id, OTHER)])
     assert senders.queue(profile, [(case.id, ADDRESS)], actor="you") == 1
     monkeypatch.setattr(engine, "save_message", Mock(side_effect=RuntimeError))
-    with pytest.raises(RuntimeError):
-        senders.send_queued(profile, lambda _: mail, lambda _: None)
+    tried = senders.send_queued(profile, lambda _: mail, lambda _: None)
+    assert tried == ([], [], 0)  # it isn't a failure: it may have gone, and the person is asked
     assert senders.send_queued(profile, lambda _: mail, lambda _: None) == ([], [], 0)
     assert len(mail.sent) == 1
     assert (
@@ -157,23 +157,24 @@ def test_interrupted(profile, case, account, monkeypatch):
     )
 
 
-def test_failed_send_is_not_retried(profile, case, account):
-    from stealth.core.errors import MailSendError
+@pytest.mark.parametrize("refused", [False, True])
+def test_a_send_that_may_have_gone_is_not_retried(profile, case, account, refused):
+    from stealth.core.errors import MailConnectionError, MailSendError
 
     process_inbox(profile, inbox(reply(case)), BROKERS)
     senders.connect(profile, account, "synthetic")
     mail = Mock(wants_bcc=False)
-    mail.send.side_effect = MailSendError("Connection lost")
+    mail.send.side_effect = (MailSendError if refused else MailConnectionError)("Not sent")
     pairs = [(case.id, ADDRESS.upper())]
     assert senders.queue(profile, pairs, actor="you") == 1
     assert senders.send_queued(profile, lambda _: mail, lambda _: None) == (
         [],
-        [case.broker_name],
-        0,
+        [case.broker_name] * refused,  # one that may have gone isn't called a failure
+        int(refused),  # a clear "no" means it didn't go, so it is still to go
     )
     assert not senders.queue(profile, pairs, actor="you")
-    assert senders.send_queued(profile, lambda _: mail, lambda _: None) == ([], [], 0)
-    mail.send.assert_called_once()
+    senders.send_queued(profile, lambda _: mail, lambda _: None)
+    assert mail.send.call_count == 1 + refused
 
 
 def test_broken_mailbox_never_stops_the_check(profile, case, account):
@@ -331,3 +332,21 @@ def test_a_profile_that_cannot_be_opened_can_still_be_deleted(store, profile):
     store.delete(profile.id)
     assert not (store.root / profile.id).exists()
     assert profile.id not in store.list_ids()
+
+
+def test_no_separate_request_goes_while_they_are_asked_about_a_bounce(
+    profile, case, account, monkeypatch
+):
+    process_inbox(profile, inbox(reply(case)), BROKERS)
+    reread.reread(profile, live=True)
+    senders.connect(profile, account, "synthetic")
+    assert senders.queue(profile, [(case.id, ADDRESS)], actor="you") == 1
+    mail, asked = Recorder(), [1]
+    monkeypatch.setattr(waiting, "unsure_bounce", lambda *_a: asked[0])
+    assert senders.send_queued(profile, lambda _: mail, lambda _: None) == (
+        [],
+        [],
+        1,
+    )  # still to go
+    asked[0] = None  # they have answered
+    assert senders.send_queued(profile, lambda _: mail, lambda _: None)[0] == [case.broker_name]

@@ -15,7 +15,8 @@ from starlette.responses import Response
 from stealth import autopilot
 from stealth.cases import engine
 from stealth.cases.state import all_cases
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import MayHaveGoneError, ProfileError, StealthError
+from stealth.core.watch import Stopped
 from stealth.custom import autosend
 from stealth.custom import store as custom
 from stealth.custom.email_extract import registrable
@@ -25,9 +26,11 @@ from stealth.registry.loader import Broker
 from stealth.scan import results as scans
 from stealth_app import views
 from stealth_app.dashboard import (
+    MAY_HAVE_GONE_TO,
     State,
     changing,
     first,
+    letters_watch,
     not_set_up,
     opened,
     read_form,
@@ -96,6 +99,7 @@ def _auto_send(state: State, profile: Profile, company: custom.CustomCompany, jo
         f"All four checks passed, so Stealth is sending the letter to {verdict.address} by "
         "itself, with your name and email only."
     )
+    watch = letters_watch(state, profile, job)
     try:
         transport, _mailbox = state.workspace.mail(profile)
         report = engine.send_requests(
@@ -105,12 +109,20 @@ def _auto_send(state: State, profile: Profile, company: custom.CustomCompany, jo
             sleep=state.workspace.sleep,
             only=company.id,
             hold_for_approval=True,
+            watch=watch,
         )
+    except Stopped:
+        raise
+    except MayHaveGoneError:
+        job.lines.append(MAY_HAVE_GONE_TO.format(company.name))
+        return
     except StealthError as exc:
         job.lines.append(f"It couldn't go just now ({exc.message}). It'll go with the next check.")
         return
     if company.name in report.sent:
         job.lines.append("Sent. It's listed under Sent automatically.")
+    elif watch.stopped:
+        job.lines.append(f"{watch.stopped} The letter waits for your OK.")
     elif report.held_back:
         job.lines.append("Today's sending limit is reached, so it'll go tomorrow.")
     else:

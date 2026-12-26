@@ -22,11 +22,14 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
+import http.client
 import http.server
 import importlib
 import json
 import os
 import secrets
+import socket
+import ssl
 import threading
 import time
 import urllib.error
@@ -37,7 +40,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from stealth.core import tls
-from stealth.core.errors import MailAuthError, MailConnectionError
+from stealth.core.errors import MailAuthError, MailConnectionError, NotReachedError
 
 AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 TOKEN_URL = "https://oauth2.googleapis.com/token"  # noqa: S105 - a URL, not a password
@@ -102,9 +105,19 @@ def https_request_with_headers(
             found = {k.lower(): v for k, v in response.headers.items()}
             return response.status, found, response.read()
     except urllib.error.HTTPError as exc:
-        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, exc.read()
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
-        raise MailConnectionError(
+        try:
+            said = exc.read()
+        except (OSError, http.client.HTTPException):
+            said = b""  # the number is the answer; this only says more about it
+        return exc.code, {k.lower(): v for k, v in exc.headers.items()}, said
+    except (OSError, http.client.HTTPException) as exc:  # URLError and TimeoutError are OSErrors
+        # No such name, nobody answering, or a certificate nobody trusts: there never was a
+        # connection. Anything else may have happened after the request was sent.
+        why = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+        never = isinstance(
+            why, (socket.gaierror, ConnectionRefusedError, ssl.SSLCertVerificationError)
+        )
+        raise (NotReachedError if never else MailConnectionError)(
             "Stealth couldn't reach Google.",
             hint="Check your internet connection, then try again.",
         ) from exc

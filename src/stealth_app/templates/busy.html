@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{# Not this action's turn yet. Nothing has gone wrong and nothing was changed: the form is kept
+   here just as it was sent, and app.js sends it again as soon as it can. #}
+{% from "_macros.html" import icon, csrf_field %}
+{% block main %}
+<section class="card" aria-labelledby="busy-h">
+  <div class="empty">
+    <span class="glyph l tone-waiting">{{ icon("clock", "xl") }}</span>
+    <h1 id="busy-h">{{ title }}</h1>
+    <p class="lead" role="status" data-busy-now>{{ now }}</p>
+    {% if secret %}
+    <p>Nothing has been saved yet. What you typed includes a password or code, so it isn't kept on
+    this page. Go back and press the button again in a moment.</p>
+    <p class="button-row centred"><button class="button" type="button" data-back hidden>{{ icon("arrow-left") }} Go back</button>
+    <a class="button secondary" href="/">Go to the dashboard</a></p>
+    {% elif final %}
+    <p>Nothing has been sent, deleted or changed yet. This can't be undone, so it goes only when you press the button.</p>
+    <form method="{{ method }}" action="{{ action }}" data-busy{% if alone %} data-alone{% endif %}>
+      {{ csrf_field(csrf) }}
+      {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+      {% endfor %}
+      <div class="button-row centred">
+        <button class="button" type="submit">{{ final }}</button>
+        <a class="button secondary" href="/">Go to the dashboard</a>
+      </div>
+    </form>
+    {% else %}
+    <p>{% if fields or method == "post" %}What you entered is kept here.{% endif %} {% if alone %}This goes ahead as soon as that's done.{% else %}This goes ahead as soon as there's a gap.{% endif %} Keep this page open, or press Try again.</p>
+    <form method="{{ method }}" action="{{ action }}" class="button-row centred" data-busy{% if alone %} data-alone{% endif %}>
+      {% if method == "post" %}{{ csrf_field(csrf) }}{% endif %}
+      {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+      {% endfor %}
+      <button class="button" type="submit">Try again</button>
+      <button class="button secondary" type="button" data-back hidden>{{ icon("arrow-left") }} Go back</button>
+      <a class="button secondary" href="/">Go to the dashboard</a>
+    </form>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

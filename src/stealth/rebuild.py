@@ -16,14 +16,14 @@ yourself, or test letters to your own address) are listed, not guessed at.
 
 from __future__ import annotations
 
-import email
-import email.policy
 import email.utils
 import hashlib
+import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
+from email.message import Message
 from typing import Protocol
 
 from stealth.cases import deadlines
@@ -47,10 +47,12 @@ from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import Jurisdiction
 from stealth.core.secrets import MemoryStore
 from stealth.db import events
-from stealth.inbox import processor
+from stealth.inbox import parsing, processor, sender
 from stealth.mail.base import IncomingMail
 from stealth.profiles.store import Profile, ProfileStore
 from stealth.registry.loader import Broker
+
+log = logging.getLogger(__name__)
 
 REASON = "rebuilt from Gmail"
 REQUEST, COMPLAINT, FOLLOW_UP = "request", "complaint", "response"
@@ -138,27 +140,47 @@ def _kind(subject: str) -> str:
 
 
 def parse_letters(found: list[IncomingMail], own: str) -> list[Letter]:
-    """The Stealth letters among `found`: from you, with a case reference in the subject."""
+    """The Stealth letters among `found`: sent by you, with a case reference in the subject."""
     letters: dict[str, Letter] = {}
     for item in found:
-        message = email.message_from_bytes(item.raw, policy=email.policy.default)
-        subject = str(message.get("Subject", ""))
-        ref = processor.REF_RE.search(subject)
-        sender = email.utils.parseaddr(str(message.get("From", "")))[1].lower()
-        if ref is None or (own and sender != own):
-            continue
+        if not item.sent:
+            continue  # it only says it's from you
         try:
-            sent_at = email.utils.parsedate_to_datetime(str(message.get("Date", "")))
-        except (TypeError, ValueError):
+            letter = _letter(item, own)
+        except Exception as exc:  # nothing Stealth wrote: its own letters can all be read
+            log.warning("A sent email couldn't be read: %s", type(exc).__name__)
             continue
-        if sent_at.tzinfo is None:
-            sent_at = sent_at.replace(tzinfo=UTC)
-        message_id = str(message.get("Message-ID") or hashlib.sha256(item.raw).hexdigest())
-        to = email.utils.parseaddr(str(message.get("To", "")))[1].lower()
-        letters[message_id] = Letter(
-            ref.group(), _kind(subject), sent_at, to, subject, message_id, item.raw, item.thread_id
-        )
+        if letter is not None:
+            letters[letter.message_id] = letter
     return sorted(letters.values(), key=lambda letter: letter.sent_at)
+
+
+def _letter(item: IncomingMail, own: str) -> Letter | None:
+    message = parsing.parse(item.raw)
+    subject = sender.subject(message)
+    ref = processor.REF_RE.search(subject)
+    writer = email.utils.parseaddr(sender.raw_header(message, "From"))[1].lower()
+    sent_at = _date_of(message)
+    if ref is None or sent_at is None or (own and writer != own):
+        return None
+    message_id = sender.raw_header(message, "Message-ID") or hashlib.sha256(item.raw).hexdigest()
+    to = email.utils.parseaddr(sender.raw_header(message, "To"))[1].lower()
+    return Letter(
+        ref.group(), _kind(subject), sent_at, to, subject, message_id, item.raw, item.thread_id
+    )
+
+
+def _date_of(message: Message) -> datetime | None:
+    """When an email says it was sent. None if it doesn't, or if that can't be: a date still to
+    come would put it after everything else, and everything it settles in the future too."""
+    try:
+        moment = email.utils.parsedate_to_datetime(sender.raw_header(message, "Date"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        moment = moment.astimezone(UTC)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return moment if moment <= clock.now() + timedelta(days=1) else None
 
 
 def _broker_for(address: str, brokers: dict[str, Broker]) -> Broker | None:
@@ -348,12 +370,11 @@ def _sent_again(profile: Profile, case: Case, jurisdiction: Jurisdiction) -> Non
 
 
 def _reply_time(raw: bytes) -> datetime | None:
-    message = email.message_from_bytes(raw, policy=email.policy.default)
     try:
-        moment = email.utils.parsedate_to_datetime(str(message.get("Date", "")))
-    except (TypeError, ValueError):
+        return _date_of(parsing.parse(raw))
+    except Exception as exc:  # it is left out, as one with no date is
+        log.warning("An email couldn't be read: %s", type(exc).__name__)
         return None
-    return moment if moment.tzinfo else moment.replace(tzinfo=UTC)
 
 
 def replay(
@@ -396,14 +417,18 @@ def replay(
     inbox = processor.InboxReport()
     for moment, _order, entry in timeline:
         if isinstance(entry, IncomingMail):
-            with _at(moment):
-                processor.handle(profile, matcher, entry.raw, inbox)
+            try:
+                with _at(moment):
+                    processor.handle(profile, matcher, entry.raw, inbox, replayed=True)
+            except Exception as exc:  # one email mustn't cost the person the rest
+                log.warning("An email couldn't be dealt with: %s", type(exc).__name__)
+                inbox.unfinished += 1
         else:
             owner, letter = entry
             _replay_letter(profile, owner, letter, report)
     report.replies_read = len(inbox.replies) + len(inbox.resolved) + len(inbox.acknowledged)
     report.replies_read += len(inbox.bounces)
-    report.replies_unmatched = inbox.unmatched
+    report.replies_unmatched = inbox.unmatched + inbox.unreadable + inbox.unfinished
 
     for ref, case in made.items():
         report.cases.append(_outcome(profile, get_case(profile.conn, case.id), ref, planned))
@@ -413,7 +438,9 @@ def _outcome(profile: Profile, case: Case, ref: str, planned: list[Planned]) -> 
     item = next(p for p in planned if p.ref == ref)
     tz = jurisdiction_of(profile).tz
     replies = profile.conn.execute(
-        "SELECT count(*) AS n FROM message WHERE case_id = ? AND direction = 'in'", (case.id,)
+        "SELECT count(*) AS n FROM message WHERE case_id = ? AND direction = 'in' "
+        "AND kind != 'unmatched_bounce'",
+        (case.id,),
     ).fetchone()["n"]
     return Outcome(
         company=case.broker_name,

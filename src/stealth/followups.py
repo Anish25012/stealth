@@ -33,14 +33,18 @@ import json
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
+from functools import partial
 
 from stealth import autopilot
+from stealth.cases import deliveries, waiting
 from stealth.cases.engine import details_for, jurisdiction_of, sent_today
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case
 from stealth.core import clock
-from stealth.core.errors import StealthError
+from stealth.core.errors import MayHaveGoneError, StealthError
+from stealth.core.watch import SEND_SECONDS, Stopped, Watch
 from stealth.db import events
-from stealth.inbox import classifier, responses
+from stealth.inbox import classifier, parsing, responses
 from stealth.inbox.responses import Reading
 from stealth.mail.base import Transport
 from stealth.profiles.store import Profile
@@ -82,23 +86,24 @@ def vague(reading: Reading) -> bool:
 def _already(profile: Profile, case: Case, kind: str) -> bool:
     """Autopilot has followed up once this round: a second time is the person's call.
 
-    Giving the phone number counts on its own: it answers a different question.
+    Giving the phone number counts on its own: it answers a different question. One that may have
+    gone counts too, even if nobody ever said whether it did.
     """
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
-        if (
-            event["type"] != autopilot.EVENT
-            or payload.get("what") not in ("response", "chase")
-            or payload.get("round") != case.round
-        ):
+        if payload.get("round") != case.round:
             continue
-        if (payload.get("asked") != "phone") == (kind != "phone"):
+        if event["type"] == deliveries.UNSETTLED and payload.get("by") == autopilot.ACTOR:
+            asked = payload.get("what")
+            if asked in (deliveries.REQUEST, deliveries.COMPLAINT):
+                continue
+        elif event["type"] == autopilot.EVENT and payload.get("what") in ("response", "chase"):
+            asked = payload.get("asked")
+        else:
+            continue
+        if (asked != "phone") == (kind != "phone"):
             return True
-        if (
-            kind == "phone"
-            and payload.get("asked") == "info"
-            and _details_give_phone(profile, case)
-        ):
+        if kind == "phone" and asked == "info" and _details_give_phone(profile, case):
             return True  # the details already sent this round gave the number
     return False
 
@@ -171,9 +176,6 @@ def file_repeat(profile: Profile, case: Case, reading: classifier.Classification
 
 def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
     """Whether two stored replies say the same in their own words. Any doubt is a no."""
-    import email
-    import email.policy
-
     from stealth.inbox.processor import _body_text  # it imports this module
 
     said = []
@@ -184,8 +186,12 @@ def _say_the_same(profile: Profile, one: str | None, other: str | None) -> bool:
             raw = (profile.folder / path).read_bytes()
         except OSError:
             return False
-        message = email.message_from_bytes(raw, policy=email.policy.default)
-        said.append(" ".join(classifier.own_words(_body_text(message)).casefold().split()))
+        try:
+            message = parsing.parse(raw)
+            words = classifier.own_words(_body_text(message)[: classifier.MAX_HTML], strict=True)
+        except Exception:  # an email nobody can read says nothing for certain
+            return False
+        said.append(" ".join(words.casefold().split()))
     return bool(said[0]) and said[0] == said[1]
 
 
@@ -229,25 +235,39 @@ def due(profile: Profile) -> list[FollowUp]:
         return []
     today = clock.local_date(jurisdiction_of(profile).tz)
     found = []
+    going = {d.case_id for d in deliveries.under_way(profile.conn)}  # or may have gone
     for case in all_cases(profile.conn):
-        if not case.contact or not case.last_request_on:
+        if not case.contact or not case.last_request_on or case.id in going:
             continue
-        reading = responses.latest_reading(profile, case)
-        if reading is None or not reading.proven:
-            continue
-        overdue = case.deadline_on is not None and today > case.deadline_on
-        kind = _kind(case, reading, overdue)
-        if kind in NEW_KINDS and not responses.can_follow_up(profile, kind):
-            kind = None
-        if kind and not _already(profile, case, kind):
-            found.append(FollowUp(case, kind, reading))
-        if (
-            _phone(profile, case, reading)
-            and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
-            and responses.can_follow_up(profile, "phone")
-            and not _already(profile, case, "phone")
-        ):
-            found.append(FollowUp(case, "phone", reading))
+        try:
+            found += _due_for(profile, case, today)
+        except Exception as exc:  # the reply stays with the person
+            keep_to(exc, "what to answer a company couldn't be worked out")
+    return found
+
+
+def _due_for(profile: Profile, case: Case, today: date) -> list[FollowUp]:
+    if waiting.unsure_bounce(profile.conn, case) is not None:
+        return []  # the letter may never have arrived
+    reading = responses.latest_reading(profile, case)
+    if reading is None or not reading.origin.counts:
+        return []
+    if reading.notice:
+        return []  # it may be a mail system's notice: the person reads it, Stealth answers nothing
+    found = []
+    overdue = case.deadline_on is not None and today > case.deadline_on
+    kind = _kind(case, reading, overdue)
+    if kind in NEW_KINDS and not responses.can_follow_up(profile, kind):
+        kind = None
+    if kind and not _already(profile, case, kind):
+        found.append(FollowUp(case, kind, reading))
+    if (
+        _phone(profile, case, reading)
+        and not (kind == "info" and _details_give_phone(profile, case))  # one answer, not two
+        and responses.can_follow_up(profile, "phone")
+        and not _already(profile, case, "phone")
+    ):
+        found.append(FollowUp(case, "phone", reading))
     return found
 
 
@@ -266,9 +286,15 @@ def _last_chance(item: FollowUp) -> date:
 
 
 def send_due(
-    profile: Profile, transport: Transport, sleep: Callable[[float], None]
+    profile: Profile,
+    transport: Transport,
+    sleep: Callable[[float], None],
+    watch: Watch | None = None,
+    leave: Callable[[Case], bool] = lambda _case: False,
 ) -> tuple[list[str], list[str]]:
-    """Send what's due. Returns (companies followed up, companies where sending failed)."""
+    """Send what's due, but not to companies to `leave`. Returns (companies followed up,
+    companies where sending failed)."""
+    watch = watch or Watch(sleep)
     sent: list[str] = []
     failed: list[str] = []
     settings = profile.settings()
@@ -281,27 +307,78 @@ def send_due(
     # copy in the person's own mailbox, a dropped line can mean the email went, and a server
     # that is down fails them all alike: so a check never tries more than the day has room for.
     room = max(0, settings.daily_send_limit - sent_today(profile, jurisdiction_of(profile)))
-    for number, item in enumerate(sorted(due(profile), key=_last_chance)[:room]):
-        if number:
-            sleep(delay)
-        round_ = item.case.round
+    planned = [item for item in sorted(due(profile), key=_last_chance) if not leave(item.case)]
+    planned = planned[:room]
+
+    def has_room() -> bool:
+        used = sent_today(profile, jurisdiction_of(profile)) + len(failed)
+        return used < profile.settings().daily_send_limit
+
+    for number, listed in enumerate(planned):
+        watch.progress(number, len(planned), delay + SEND_SECONDS)
+        if not watch.next_email(delay):
+            break
+        # The person may have dealt with it meanwhile: only what is due now, as it stands now.
+        item = next(
+            (f for f in due(profile) if (f.case.id, f.kind) == (listed.case.id, listed.kind)), None
+        )
+        if item is None:
+            continue
+        if not has_room():
+            break
+        watch.sent()
+
+        def also(case: Case, item: FollowUp = item) -> None:
+            note(profile, case, item.kind, item.reading, round_=item.case.round)
+
+        send: Callable[..., Case]
+        if item.kind == "chase":
+            send = responses.send_chase
+        elif item.kind in NEW_KINDS:
+            send = partial(responses.send_follow_up, kind=item.kind)
+        else:
+            send = responses.send_response
+        current = get_case(profile.conn, item.case.id)  # a phone answer may follow another
         try:
-            if item.kind == "chase":
-                case = responses.send_chase(profile, item.case, transport, actor=autopilot.ACTOR)
-            elif item.kind in NEW_KINDS:
-                current = get_case(profile.conn, item.case.id)  # a phone answer may follow another
-                case = responses.send_follow_up(
-                    profile, current, item.kind, transport, actor=autopilot.ACTOR
-                )
-            else:
-                case = responses.send_response(profile, item.case, transport, actor=autopilot.ACTOR)
+            send(
+                profile,
+                current,
+                transport=transport,
+                actor=autopilot.ACTOR,
+                also=also,
+                may_go=lambda: (
+                    watch.carry_on()
+                    and not watch.autopilot_off()
+                    and autopilot.is_on(profile.settings())
+                ),
+                room=has_room,
+            )
+        except Stopped:
+            raise
+        except (deliveries.AlreadyGoingError, deliveries.CalledOffError):
+            continue  # somebody else got to it first, or Autopilot is off since the last look
+        except deliveries.DayFullError:
+            break
+        except MayHaveGoneError:
+            # Counted by its note, and the person is asked. Whatever is wrong with the line would
+            # only make the same question of the next company: it goes at the next check.
+            watch.in_doubt = True
+            break
         except StealthError:
             failed.append(item.case.broker_name)
             continue
-        what = "chase" if item.kind == "chase" else "response"
-        reason = REASONS[item.kind]
-        if item.reading.kind == classifier.OPT_OUT_ONLY and item.kind == "chase":
-            reason = "they only listed opt-out choices so Stealth asked them to confirm erasure"
-        autopilot.record(profile, case, what, reason, round=round_, asked=item.kind)
-        sent.append(case.broker_name)
+        except Exception as exc:
+            keep_to(exc, "an answer to a company couldn't be written")
+            failed.append(item.case.broker_name)
+            continue
+        sent.append(item.case.broker_name)
     return sent, failed
+
+
+def note(profile: Profile, case: Case, kind: str, reading: Reading | None, *, round_: int) -> None:
+    """Autopilot's record of a follow-up that has gone, which is also what stops a second one."""
+    reason = REASONS[kind]
+    if kind == "chase" and reading is not None and reading.kind == classifier.OPT_OUT_ONLY:
+        reason = "they only listed opt-out choices so Stealth asked them to confirm erasure"
+    what = "chase" if kind == "chase" else "response"
+    autopilot.record(profile, case, what, reason, round=round_, asked=kind)

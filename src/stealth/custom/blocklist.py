@@ -12,9 +12,9 @@ PhishTank's verified phishing sites and OpenPhish's community feed, which need n
 from __future__ import annotations
 
 import csv
+import http.client
 import io
 import json
-import urllib.error
 import urllib.request
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
@@ -25,12 +25,14 @@ from urllib.parse import urlsplit
 
 from stealth.core import clock, tls
 from stealth.core.errors import StealthError
+from stealth.core.within import within
 from stealth.custom.policy_fetch import USER_AGENT
 
 FRESH_FOR = timedelta(hours=24)  # download again after this
 USABLE_FOR = timedelta(days=7)  # an older copy is still used if a download fails, up to this
 MAX_BYTES = 40_000_000
 TIMEOUT = 60
+WHOLE_LIST = 180
 
 Download = Callable[[str], bytes]
 
@@ -69,21 +71,32 @@ def host_of(value: str) -> str:
     text = value.strip().lower()
     if "://" not in text:
         text = "https://" + text
-    host = (urlsplit(text).hostname or "").strip(".")
+    try:
+        host = (urlsplit(text).hostname or "").strip(".")
+    except ValueError:  # a scam list is full of odd addresses
+        return ""
     return host.removeprefix("www.")
 
 
 def parse(feed: Feed, body: bytes) -> set[str]:
     text = body.decode("utf-8", errors="replace")
     if feed.kind == "csv":
-        urls: Iterable[str] = (row.get("url", "") for row in csv.DictReader(io.StringIO(text)))
+        urls: Iterable[str] = (row.get("url") or "" for row in csv.DictReader(io.StringIO(text)))
     else:
         urls = (line for line in text.splitlines() if line.strip() and not line.startswith("#"))
     return {h for h in (host_of(u) for u in urls) if h}
 
 
 def https_download(url: str) -> bytes:
-    """Fetch a whole list over HTTPS. Redirects are followed only to other HTTPS addresses."""
+    """Fetch a whole list over HTTPS, within `WHOLE_LIST` seconds. Redirects are followed only to
+    other HTTPS addresses."""
+    try:
+        return within(WHOLE_LIST, lambda: _download(url))
+    except TimeoutError as exc:
+        raise BlocklistUnavailable(f"Couldn't download {urlsplit(url).hostname}.") from exc
+
+
+def _download(url: str) -> bytes:
     if not url.startswith("https://"):
         raise BlocklistUnavailable(f"Stealth only downloads lists over HTTPS: {url}")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})  # noqa: S310
@@ -92,7 +105,7 @@ def https_download(url: str) -> bytes:
             if not response.geturl().startswith("https://"):
                 raise BlocklistUnavailable("The list moved to an address that isn't HTTPS.")
             body: bytes = response.read(MAX_BYTES + 1)
-    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+    except (http.client.HTTPException, ValueError, OSError) as exc:
         raise BlocklistUnavailable(f"Couldn't download {urlsplit(url).hostname}.") from exc
     if len(body) > MAX_BYTES:
         raise BlocklistUnavailable(f"The list from {urlsplit(url).hostname} is too big.")
@@ -137,7 +150,7 @@ class FeedBlocklist:
             try:
                 download = self.download or https_download
                 hosts = parse(feed, download(feed.url))
-            except StealthError:
+            except (StealthError, csv.Error):
                 if cached is None or age is None or age >= USABLE_FOR:
                     raise BlocklistUnavailable(
                         f"Stealth couldn't download the {feed.name} list of scam and phishing "

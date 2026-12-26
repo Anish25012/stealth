@@ -1,0 +1,12 @@
+{# An email that was being sent when Stealth was interrupted: only the person can say. #}
+{% from "_macros.html" import icon, csrf_field %}
+<section class="card attention" aria-labelledby="unsure-h">
+  <h2 id="unsure-h">Did this email go?</h2>
+  <p>Sending stopped partway{% if unsure.at %} on {{ unsure.at|day }}{% endif %} while Stealth was sending {{ case.broker_name }} {{ unsure.what }}, so it may or may not have gone. Stealth won't send it again by itself.</p>
+  <p class="muted">Look in your mailbox's Sent folder{% if case.ref %} for {{ case.ref }}{% endif %}, then say what happened.</p>
+  <form method="post" action="/cases/{{ case.broker_id|urlencode }}/unsure" class="button-row">
+    {{ csrf_field(csrf) }}<input type="hidden" name="email" value="{{ unsure.mark }}">{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+    <button class="button" type="submit" name="went" value="yes">{{ icon("check") }} It went</button>
+    <button class="button secondary" type="submit" name="went" value="no">{% if goes_again %}Send it again anyway{% else %}It didn't go{% endif %}</button>
+  </form>
+</section>

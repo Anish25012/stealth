@@ -13,8 +13,10 @@ gets a friendly page with details, scrubbed of personal data, that the person ca
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import platform
+import re
 import secrets
 import socket
 import sys
@@ -35,6 +37,7 @@ from starlette.responses import Response
 from stealth import __version__
 from stealth.core.errors import DatabaseKeyError, StealthError
 from stealth.core.logging_scrub import scrub
+from stealth.db.connection import is_locked
 from stealth_app import (
     dashboard,
     details,
@@ -47,6 +50,7 @@ from stealth_app import (
     setup_wizard,
     styleguide,
 )
+from stealth_app.turn import BusyError, Status
 from stealth_app.workspace import Workspace, unlock_hint
 
 log = logging.getLogger("stealth.app.server")
@@ -92,7 +96,8 @@ class GuardMiddleware(BaseHTTPMiddleware):
         try:
             response = await call_next(request)
         except Exception as exc:
-            response = error_page(request, exc)
+            # In a thread: it looks at the profile, and one held elsewhere keeps it waiting.
+            response = await asyncio.to_thread(error_page, request, exc)
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; img-src 'self' data:; object-src 'none'; "
             "base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
@@ -126,7 +131,46 @@ def diagnostics(exc: BaseException) -> str:
     return scrub("\n".join(lines))
 
 
+# Fields whose value never goes back into a page. By name, and by everything that says "secret".
+SECRET_FIELD = re.compile(r"passw|secret|token|code|(^|_)key$|(^|_)pin$", re.IGNORECASE)
+
+
+def busy_page(request: Request, exc: BusyError) -> Response:
+    """It isn't this action's turn: say so calmly, and keep what was sent so it can go again."""
+    posted = request.method == "POST"
+    form = getattr(request.state, "form", {}) if posted else {}
+    pairs = (
+        [(name, value) for name, values in form.items() for value in values]
+        if posted
+        else list(request.query_params.multi_items())
+    )
+    fields = [(name, value) for name, value in pairs if name != dashboard.CSRF_FIELD]
+    secret = any(SECRET_FIELD.search(name) for name, _value in fields)
+    query = f"?{request.url.query}" if posted and request.url.query else ""
+    return dashboard.render(
+        request,
+        "busy.html",
+        409,
+        title="One moment",
+        now=exc.status.sentence,
+        alone=exc.alone,
+        method="post" if posted else "get",
+        action=request.url.path + query,
+        fields=[] if secret else fields,
+        secret=secret,
+        final=dashboard.final_action(request.url.path, form) if posted else "",
+    )
+
+
 def error_page(request: Request, exc: BaseException) -> Response:
+    # Something else is writing: "not now", never "went wrong". (A `StealthError` says its own.)
+    if is_locked(exc) and not isinstance(exc, StealthError):
+        exc = BusyError(Status(busy=True))
+    if isinstance(exc, BusyError):
+        try:
+            return busy_page(request, exc)
+        except Exception:
+            log.exception("busy page failed")  # then the plain one below
     if isinstance(exc, StealthError):
         status = 403 if isinstance(exc, dashboard.CsrfError) else 400
         heading, message, hint, details = "That didn't work", exc.message, exc.hint, ""
@@ -135,7 +179,7 @@ def error_page(request: Request, exc: BaseException) -> Response:
     else:
         log.exception("page failed: %s", request.url.path, exc_info=exc)
         status, heading = 500, "Something went wrong"
-        message = "Stealth hit a problem it didn't expect. Your data is safe, and nothing was sent."
+        message = "Stealth hit a problem it didn't expect. Your data is safe."
         hint = "Try again. If it keeps happening, copy the details below."
         if type(exc) is sqlcipher3.DatabaseError:
             # The database says it is damaged, or isn't a database: exactly this kind of error,

@@ -499,6 +499,9 @@ def test_a_database_that_is_busy_or_out_of_room_is_not_called_damaged(
     assert "damaged" not in page
     assert "Your data is safe" not in page  # Stealth doesn't know that either
     assert "Nothing was sent" not in page  # nor that
+    if error == "database is locked":  # something else is writing: "one moment", not an error
+        assert "Try again" in page and "went wrong" not in page and "circle-alert" not in page
+        return
     assert "couldn't read or save this person's information just now" in page
     assert "free space" in page and "Close anything else that's using Stealth" in page
 

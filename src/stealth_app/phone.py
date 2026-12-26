@@ -17,6 +17,7 @@ proper mobile app is Phase 4.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import ipaddress
 import logging
@@ -279,7 +280,7 @@ class PhoneGuard(BaseHTTPMiddleware):
 
 def _page(view: PhoneView, template: str, status: int = 200, **context: Any) -> HTMLResponse:
     html = TEMPLATES.get_template(template).render(version=__version__, view=view, **context)
-    return HTMLResponse(html, status_code=status)
+    return HTMLResponse(html.encode("utf-8", "replace"), status_code=status)  # as `render` does
 
 
 def create_phone_app(view: PhoneView, state: State) -> FastAPI:
@@ -388,7 +389,7 @@ def install(app: FastAPI, state: State) -> None:
     @app.post("/phone/start")
     async def phone_start(request: Request) -> Response:
         await read_form(request)
-        start(state)
+        await asyncio.to_thread(start, state)
         return redirect("/settings#phone-h")
 
     @app.post("/phone/stop")

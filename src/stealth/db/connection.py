@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from importlib import resources
 from pathlib import Path
 from typing import Any
 
 import sqlcipher3
 
-from stealth.core.errors import DatabaseKeyError
+from stealth.core.errors import DatabaseKeyError, NewerProfileError
 
 Connection = Any  # sqlcipher3 ships no type stubs; its API mirrors sqlite3.Connection
 KEY_BYTES = 32
@@ -37,6 +39,48 @@ def open_db(path: Path, key: bytes) -> Connection:
     return conn
 
 
+def is_locked(exc: BaseException) -> bool:
+    """Whether this failed only because something else is writing to the database right now."""
+    return any(
+        isinstance(each, sqlcipher3.OperationalError)
+        and any(word in str(each).lower() for word in ("locked", "busy"))
+        for each in (exc, exc.__cause__)
+    )
+
+
+@contextmanager
+def one_step(conn: Connection) -> Iterator[None]:
+    """Everything inside is saved together, or not at all. Inside another one, it's part of that.
+
+    Never send anything in here: nobody else can write to the database until it ends, and a
+    delivery can hang for as long as the mail server likes."""
+    if conn.in_transaction:
+        yield
+        return
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        yield
+        conn.execute("COMMIT")
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute("ROLLBACK")
+        raise
+
+
+RECORD_WITHIN = 30.0  # seconds to wait for a turn to write down that an email went
+
+
+@contextmanager
+def patient(conn: Connection) -> Iterator[None]:
+    """Wait longer than usual for whatever else is writing: for what mustn't be lost."""
+    usual = conn.execute("PRAGMA busy_timeout").fetchone()[0]
+    conn.execute(f"PRAGMA busy_timeout = {int(RECORD_WITHIN * 1000)}")
+    try:
+        yield
+    finally:
+        conn.execute(f"PRAGMA busy_timeout = {int(usual)}")
+
+
 def available_migrations() -> list[tuple[int, str, str]]:
     """Packaged migrations as (version, filename, sql), oldest first."""
     folder = resources.files("stealth.db") / "migrations"
@@ -48,9 +92,14 @@ def available_migrations() -> list[tuple[int, str, str]]:
 
 
 def migrate(conn: Connection) -> int:
-    """Bring the database up to the newest schema. Returns the resulting version."""
+    """Bring the database up to the newest schema. Returns the resulting version. One from a
+    newer Stealth is refused: this one would ignore what it doesn't know, such as the note of an
+    email that may have gone."""
     current: int = conn.execute("PRAGMA user_version").fetchone()[0]
-    for version, _name, sql in available_migrations():
+    migrations = available_migrations()
+    if current > max((version for version, _name, _sql in migrations), default=0):
+        raise NewerProfileError
+    for version, _name, sql in migrations:
         if version <= current:
             continue
         # executescript commits first, so BEGIN lives in the script to make each step atomic.

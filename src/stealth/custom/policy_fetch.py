@@ -9,10 +9,13 @@ person always sees what was found and where, and picks the address themselves.
 from __future__ import annotations
 
 import http.client
+import logging
 import re
 import socket
 import ssl
+import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from html import unescape
 from ipaddress import IPv6Address, ip_address
@@ -21,8 +24,13 @@ from urllib.robotparser import RobotFileParser
 
 from stealth import __version__
 from stealth.core import tls
+from stealth.core.charsets import decoded
 from stealth.core.errors import StealthError
+from stealth.core.watch import Stopped
+from stealth.core.within import within
 from stealth.custom.email_extract import Candidate, find_addresses, registrable
+
+log = logging.getLogger(__name__)
 
 USER_AGENT = (
     f"Stealth/{__version__} (privacy request helper; +https://github.com/Anish25012/stealth)"
@@ -31,8 +39,10 @@ MAX_PAGES = 6
 MAX_ATTEMPTS = 24  # pages asked for in one look-up, whether or not they answered
 MAX_REDIRECTS = 5
 REDIRECTS = (301, 302, 303, 307, 308)
-MAX_BYTES = 2_000_000
-TIMEOUT = 10
+MAX_BYTES = 1_000_000  # of one page: a long policy is a tenth of this
+TIMEOUT = 10  # seconds for one request, from connecting to the last byte
+PAGE_WITHIN = 30  # and for one page, with its redirects
+LOOK_UP_WITHIN = 60  # and for one company's website: after that, what has been read is all
 COMMON_PATHS = ("privacy", "privacy-policy", "privacy-notice", "legal/privacy", "privacy.html")
 POLICY_LINK = re.compile(r"privacy|data[ -]?protection|gdpr|your[ -]data", re.IGNORECASE)
 FORM_LINK = re.compile(
@@ -40,11 +50,13 @@ FORM_LINK = re.compile(
     r"centre|center)|opt[ -]?out|do[ -]not[ -]sell|remove[ -]my|erasure",
     re.IGNORECASE,
 )
-LINK_RE = re.compile(r"<a\b[^>]*\bhref\s*=\s*[\"']([^\"'#]+)[\"'][^>]*>(.*?)</a>", re.I | re.S)
-TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.I | re.S)
-SITE_NAME_RE = re.compile(
-    r"<meta[^>]+property=[\"']og:site_name[\"'][^>]+content=[\"']([^\"']+)", re.IGNORECASE
-)
+# No "<" inside a tag, so the search for its end never goes past the next one: a page takes time
+# in step with its size, whatever is on it.
+TAG_RE = re.compile(r"<(/?)([a-z][a-z0-9]{0,20})\b([^<>]*)>", re.IGNORECASE)
+HREF_RE = re.compile(r"\bhref\s{0,9}=\s{0,9}([\"'])([^\"'#]+)", re.IGNORECASE)
+SITE_NAME_RE = re.compile(r"\bproperty=[\"']og:site_name[\"']", re.IGNORECASE)
+CONTENT_RE = re.compile(r"\bcontent=[\"']([^\"']+)", re.IGNORECASE)
+LINK_WORDS = 300  # characters of a link's own text: enough to know it by
 DOMAIN_RE = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
 
 
@@ -80,9 +92,12 @@ def normalise_domain(site: str) -> str:
         text = text.rsplit("@", 1)[1]  # someone pasted an email address
     if "://" not in text:
         text = f"https://{text}"
-    host = (urlsplit(text).hostname or "").strip(".")
+    try:
+        host = (urlsplit(text).hostname or "").strip(".")
+    except ValueError:  # "[your-site]"
+        host = ""
     host = host.removeprefix("www.")
-    if not DOMAIN_RE.match(host) or "." not in host:
+    if len(host) > 253 or not DOMAIN_RE.match(host) or "." not in host:
         raise StealthError(
             "That doesn't look like a website address.",
             hint="Type the company's website, for example acme.co.uk.",
@@ -147,6 +162,17 @@ class _Pinned(http.client.HTTPSConnection):
 def _send(host: str, port: int, addresses: list[str], target: str) -> _Reply:
     """One GET to checked addresses only. No proxy, no cookies, and no redirect is followed."""
     conn = _Pinned(host, port, addresses, tls.context())
+
+    def hang_up() -> None:
+        sock = conn.sock
+        if sock is not None:
+            with suppress(OSError):
+                sock.shutdown(socket.SHUT_RDWR)
+
+    return within(TIMEOUT, lambda: _ask(conn, target), hang_up)
+
+
+def _ask(conn: _Pinned, target: str) -> _Reply:
     try:
         conn.request("GET", target, headers={"User-Agent": USER_AGENT, "Accept": "text/html"})
         response = conn.getresponse()
@@ -154,23 +180,31 @@ def _send(host: str, port: int, addresses: list[str], target: str) -> _Reply:
         if response.status >= 400 or (response.status in REDIRECTS and location):
             return _Reply(response.status, location, "")  # the body isn't wanted: don't wait
         body = response.read(MAX_BYTES)
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            text = body.decode(charset, errors="replace")
-        except LookupError:
-            text = body.decode("utf-8", errors="replace")
+        text = decoded(body, response.headers.get_content_charset())
         return _Reply(response.status, location, text)
     finally:
         conn.close()
 
 
 def http_get(url: str) -> Page:
-    """One polite HTTPS request: a clear user agent, a timeout and a size limit.
+    """One polite HTTPS request: a clear user agent, a time limit and a size limit.
 
     Only public websites are read. A company's site (or a redirect from it) that points at this
     computer, the home network or a router is refused before anything is sent there, and every
-    redirect is checked the same way.
+    redirect is checked the same way. Whatever goes wrong, it is a `StealthError`.
     """
+    try:
+        return within(PAGE_WITHIN, lambda: _get(url))
+    except StealthError:
+        raise
+    except Exception as exc:  # a redirect to an address that makes no sense, say
+        log.warning("A web page couldn't be read: %s", type(exc).__name__)
+        raise StealthError(
+            "Stealth couldn't read that website.", hint="It may be busy. Try again later."
+        ) from exc
+
+
+def _get(url: str) -> Page:
     for _hop in range(MAX_REDIRECTS + 1):
         parts = urlsplit(url)
         host = (parts.hostname or "").lower()
@@ -211,47 +245,109 @@ def http_get(url: str) -> Page:
     raise StealthError(f"{urlsplit(url).hostname} sent Stealth round in circles.")
 
 
-def _robots(base: str, fetch: Fetch) -> RobotFileParser:
+def read_page(url: str, fetch: Fetch) -> Page | None:
+    """A page, or None if it can't be read, whatever the reason."""
+    try:
+        return fetch(url)
+    except Stopped:
+        raise
+    except StealthError:
+        return None
+    except Exception as exc:
+        log.warning("A web page couldn't be read: %s", type(exc).__name__)
+        return None
+
+
+def robots_of(base: str, fetch: Fetch) -> RobotFileParser:
+    page = read_page(urljoin(base, "/robots.txt"), fetch)
+    # No robots.txt (or an unreadable one) means no rules.
+    return read_robots(page.text if page is not None and page.status < 400 else "")
+
+
+def read_robots(text: str) -> RobotFileParser:
+    lines = text.splitlines()
     parser = RobotFileParser()
     try:
-        page = fetch(urljoin(base, "/robots.txt"))
-    except StealthError:
-        page = Page("", 404, "")
-    # No robots.txt (or an unreadable one) means no rules.
-    parser.parse([] if page.status >= 400 else page.text.splitlines())
+        parser.parse(lines)
+    except ValueError:  # one line has an address that makes no sense: the others are still rules
+        parser = RobotFileParser()
+        parser.parse([line for line in lines if _makes_sense(line)])
     return parser
 
 
+def _makes_sense(line: str) -> bool:
+    try:
+        RobotFileParser().parse(["User-agent: *", line])
+    except ValueError:
+        return False
+    return True
+
+
+def may_read(robots: RobotFileParser, url: str) -> bool:
+    try:
+        return robots.can_fetch(USER_AGENT, url)
+    except ValueError:
+        return False
+
+
+def on_site(url: str, site: str) -> bool:
+    """Whether an address is an HTTPS one on this website (`registrable`)."""
+    try:
+        parts = urlsplit(url)
+        return parts.scheme == "https" and registrable(parts.hostname or "") == site
+    except ValueError:
+        return False
+
+
 def _site_name(html: str, domain: str) -> str:
-    found = SITE_NAME_RE.search(html)
-    if found:
-        return unescape(found.group(1)).strip()[:60]
-    title = TITLE_RE.search(html)
+    title = None
+    for tag in TAG_RE.finditer(html):
+        closing, name, inside = tag.group(1), tag.group(2).lower(), tag.group(3)
+        if name == "meta" and SITE_NAME_RE.search(inside):
+            found = CONTENT_RE.search(inside)
+            if found:
+                return unescape(found.group(1)).strip()[:60]
+        elif name == "title" and not closing and title is None:
+            title = html[tag.end() : tag.end() + LINK_WORDS].partition("<")[0]
     if title:
-        parts = [p.strip() for p in re.split(r"\s[|\-\u2013\u2014:]\s", unescape(title.group(1)))]
+        parts = [p.strip() for p in re.split(r"\s[|\-\u2013\u2014:]\s", unescape(title))]
         parts = [p for p in parts if 1 < len(p) <= 40]
         if parts:
             return min(parts, key=len) if len(parts) > 1 else parts[0]
     return domain
 
 
-def _links(html: str, page_url: str) -> list[tuple[str, str]]:
-    return [
-        (urljoin(page_url, unescape(href.strip())), re.sub(r"<[^>]+>|\s+", " ", text).strip())
-        for href, text in LINK_RE.findall(html)
-    ]
+def links(html: str, page_url: str) -> list[tuple[str, str]]:
+    """The links on a page, each with its text. One with an address that makes no sense, such as
+    a template's "https://[your-site]/privacy" that nobody filled in, isn't one."""
+    found: list[tuple[str, str]] = []
+    href, words, at = None, "", 0
+    for tag in TAG_RE.finditer(html):
+        if href is not None and len(words) < LINK_WORDS:
+            words += html[at : min(tag.start(), at + LINK_WORDS)] + " "
+        at = tag.end()
+        if tag.group(2).lower() != "a":
+            continue
+        if tag.group(1):
+            if href is not None:
+                with suppress(ValueError):
+                    link = urljoin(page_url, unescape(href.strip()))
+                    urlsplit(link)
+                    found.append((link, " ".join(words.split())))
+            href = None
+        elif href is None:
+            link_to = HREF_RE.search(tag.group(3))
+            href, words = link_to.group(2) if link_to else None, ""
+    return found
 
 
 def look_up(site: str, fetch: Fetch = http_get) -> Lookup:
     domain = normalise_domain(site)
     home = f"https://{domain}/"
-    robots = _robots(home, fetch)
+    end = time.monotonic() + LOOK_UP_WITHIN
+    robots = robots_of(home, fetch)
     lookup = Lookup(domain=domain, name=domain)
     own_site = registrable(domain)
-
-    def ours(url: str) -> bool:
-        parts = urlsplit(url)
-        return parts.scheme == "https" and registrable(parts.hostname or "") == own_site
 
     queue = [home, *(urljoin(home, path) for path in COMMON_PATHS)]
     seen: set[str] = set()
@@ -259,20 +355,17 @@ def look_up(site: str, fetch: Fetch = http_get) -> Lookup:
     attempts = 0
     while queue and len(lookup.pages_checked) < MAX_PAGES and attempts < MAX_ATTEMPTS:
         url = queue.pop(0)
-        if url in seen or not ours(url):
+        if url in seen or not on_site(url, own_site):
             continue
         seen.add(url)
-        if not robots.can_fetch(USER_AGENT, url):
+        if attempts and time.monotonic() > end:
+            break
+        if not may_read(robots, url):
             lookup.blocked.append(url)
             continue
         attempts += 1  # a page that fails still counts: a site can't keep Stealth busy
-        try:
-            page = fetch(url)
-        except StealthError:
-            if url == home:
-                raise
-            continue
-        if page.status >= 400 or not ours(page.url):
+        page = fetch(url) if url == home else read_page(url, fetch)
+        if page is None or page.status >= 400 or not on_site(page.url, own_site):
             continue
         lookup.pages_checked.append(page.url)
         if url == home:
@@ -285,13 +378,18 @@ def look_up(site: str, fetch: Fetch = http_get) -> Lookup:
                 lookup.candidates.append(candidate)
             if candidate.score > best_score:
                 best_score, lookup.policy_url = candidate.score, page.url
-        for link, text in _links(page.text, page.url):
+        policies = []
+        for link, text in links(page.text, page.url):
             if FORM_LINK.search(text) or FORM_LINK.search(link):
-                if link.startswith("https://") and link not in lookup.forms:
+                if (
+                    len(lookup.forms) < 4
+                    and link.startswith("https://")
+                    and link not in lookup.forms
+                ):
                     lookup.forms.append(link)
-            elif (POLICY_LINK.search(text) or POLICY_LINK.search(link)) and ours(link):
-                queue.insert(0, link)  # a policy link beats guessing at paths
+            elif (POLICY_LINK.search(text) or POLICY_LINK.search(link)) and on_site(link, own_site):
+                policies.append(link)
+        queue[:0] = reversed(policies)  # a policy link beats guessing at paths
     lookup.candidates.sort(key=lambda c: (-c.score, c.address))
     lookup.candidates = lookup.candidates[:6]
-    lookup.forms = lookup.forms[:4]
     return lookup

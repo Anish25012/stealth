@@ -13,12 +13,13 @@ from contextlib import contextmanager
 from datetime import date
 from typing import Annotated, Any, ParamSpec, TypeVar
 
+import sqlcipher3
 import typer
 
-from stealth import __version__, autopilot, backup, checklist, cycle, emails
+from stealth import __version__, autopilot, backup, checklist, cycle, emails, unsure
 from stealth import rebuild as rebuild_mod
 from stealth.cases import engine
-from stealth.cases.state import Case, Status, all_cases
+from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import paths
 from stealth.core.errors import StealthError
 from stealth.core.jurisdictions import for_country
@@ -461,13 +462,27 @@ def send(
 
 @app.command()
 @guarded
-def inbox(profile_id: ProfileOption = None) -> None:
+def inbox(
+    looked: Annotated[
+        bool,
+        typer.Option(
+            "--looked", help="You have looked yourself at the emails Stealth couldn't read."
+        ),
+    ] = False,
+    profile_id: ProfileOption = None,
+) -> None:
     """Check your mailbox for replies. Your mailbox is only ever read, never changed."""
-    from stealth.inbox.processor import process_inbox
+    from stealth.inbox import stuck
+    from stealth.inbox.processor import MORE_MAIL, SPAM_UNREAD, process_inbox
 
     with _profile(profile_id) as profile:
+        if looked:
+            stuck.looked(profile, [n for mail in stuck.to_look_at(profile) for n in mail.ids])
         _, mailbox = open_mail(profile)
         report = process_inbox(profile, mailbox, _brokers())
+        cases = {case.broker_name: case for case in all_cases(profile.conn)}
+        names = {case.id: name for name, case in cases.items()}
+        couldnt = [m.said(names.get(m.case_id or 0, "")) for m in stuck.to_look_at(profile)]
     # Every reply Stealth matched counts, including the ones it settled by itself: printing only
     # those left for a person said "0 replies" right after a case was closed as removed.
     total = len(report.resolved) + len(report.acknowledged) + len(report.replies)
@@ -477,9 +492,44 @@ def inbox(profile_id: ProfileOption = None) -> None:
     for name in report.acknowledged:
         typer.echo(f"  {name}: acknowledged your request. The deadline still stands.")
     for name in report.replies:
-        typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
+        case = cases.get(name)
+        if (
+            case
+            and case.status is not Status.BOUNCED
+            and Status.REMOVED not in TRANSITIONS[case.status]
+        ):
+            # Settled, or not written to yet: `confirm` has nothing to record.
+            typer.echo(f"  Reply from {name}: read it in your mailbox. There's nothing to confirm.")
+        else:
+            typer.echo(f"  Reply from {name}: read it, then run `stealth confirm`.")
     for name in report.bounces:
         typer.secho(f"  {name}: the address bounced.", fg=typer.colors.YELLOW)
+    for name in report.doubtful:
+        typer.echo(
+            f"  An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
+            "to your letter. Nothing more goes to them until you say whether it's right: "
+            f"`stealth bounce {cases[name].broker_id} --yes` or `--no`."
+        )
+    if report.unreadable:
+        typer.secho(
+            f"{report.unreadable} email{'' if report.unreadable == 1 else 's'} couldn't be read. "
+            "Look in your own mailbox.",
+            fg=typer.colors.YELLOW,
+        )
+    if report.unfinished:
+        typer.secho(
+            f"{report.unfinished} email{'' if report.unfinished == 1 else 's'} will be tried "
+            "again next time.",
+            fg=typer.colors.YELLOW,
+        )
+    for said in couldnt:
+        typer.secho(said, fg=typer.colors.YELLOW)
+    if couldnt:
+        typer.echo("When you have looked, run `stealth inbox --looked`.")
+    if report.left:
+        typer.secho(MORE_MAIL, fg=typer.colors.YELLOW)
+    if report.spam_unread:
+        typer.secho(SPAM_UNREAD, fg=typer.colors.YELLOW)
 
 
 @app.command()
@@ -489,7 +539,8 @@ def confirm(
     outcome: Annotated[
         str,
         typer.Argument(
-            help="removed, no_data, refused, id_requested, extended, info_supplied or escalated"
+            help="removed, no_data, refused, id_requested, extended, info_supplied, "
+            "link_confirmed or escalated"
         ),
     ],
     note: NoteOption = "",
@@ -504,6 +555,26 @@ def confirm(
         typer.echo(
             f"Stealth will ask them again on {case.next_action_on}, in case they re-list you."
         )
+
+
+@app.command()
+@guarded
+def bounce(
+    broker: str,
+    bounced: Annotated[
+        bool, typer.Option("--yes/--no", help="Yes, it bounced, or no, ignore that email.")
+    ],
+    profile_id: ProfileOption = None,
+) -> None:
+    """Say whether an email is right that your letter to a company didn't arrive."""
+    from stealth.inbox.processor import answer_bounce
+
+    with _profile(profile_id) as profile:
+        case = answer_bounce(profile, broker, bounced=bounced)
+    if bounced:
+        typer.echo(f"{case.broker_name}: the address bounced.")
+    else:
+        typer.echo(f"{case.broker_name}: ignored. Stealth carries on as before.")
 
 
 @app.command()
@@ -548,7 +619,13 @@ def autopilot_command(
         if turn is not None:
             if turn not in ("on", "off"):
                 raise StealthError("Say `stealth autopilot on` or `stealth autopilot off`.")
-            profile.save_settings(autopilot=turn == "on", autopilot_explained=True)
+            if turn == "off":
+                profile.hold_autopilot_off()  # at once, whatever the app is writing right now
+            try:
+                profile.save_settings(autopilot=turn == "on", autopilot_explained=True)
+            except sqlcipher3.OperationalError:
+                if turn == "on":
+                    raise
         if start is not None:
             profile.save_settings(autopilot_from=None if start == "now" else _iso_date(start))
         settings = profile.settings()
@@ -565,6 +642,38 @@ def autopilot_command(
         for item in done:
             when = item.at.astimezone().strftime("%Y-%m-%d %H:%M")
             typer.echo(f"  {when}  {item.case.broker_name}: {item.label.lower()} ({item.detail})")
+
+
+@app.command("unsure")
+@guarded
+def unsure_command(
+    broker: Annotated[str | None, typer.Argument(help="Broker id. Leave out to list.")] = None,
+    went: Annotated[
+        bool | None,
+        typer.Option("--went/--again", help="It went, or send it again."),
+    ] = None,
+    profile_id: ProfileOption = None,
+) -> None:
+    """Emails that may or may not have gone, because sending stopped partway."""
+    with _profile(profile_id) as profile:
+        found = unsure.find(profile)
+        if broker is not None:
+            found = [u for u in found if u.case.broker_id == broker]
+            if not found:
+                raise StealthError(f"No email to '{broker}' is in doubt.")
+        if broker is not None and went is not None:
+            if went:
+                unsure.it_went(profile, found[0])
+                typer.echo(f"Recorded: it went to {found[0].case.broker_name}.")
+            else:
+                unsure.send_again(profile, found[0])
+                typer.echo(f"{found[0].case.broker_name} can be sent it again.")
+            return
+    if not found:
+        typer.echo("No email is in doubt.")
+    for item in found:
+        typer.echo(f"{item.case.broker_name}: {item.what} may or may not have gone.")
+        typer.echo(f"  stealth unsure {item.case.broker_id} --went   (or --again)")
 
 
 @app.command("cycle")
@@ -595,6 +704,8 @@ def cycle_command(live: LiveOption = False, profile_id: ProfileOption = None) ->
         typer.echo(f"{waiting} held back by your daily limit, for later runs.")
     if report.needs_you:
         typer.secho(f"Needs you: {', '.join(report.needs_you)}", fg=typer.colors.YELLOW)
+    for line in report.warnings():
+        typer.secho(line, fg=typer.colors.YELLOW)
     _print_complaints_waiting(to_approve)
 
 

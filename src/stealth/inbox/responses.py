@@ -12,23 +12,29 @@ import email
 import email.policy
 import json
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from email.message import EmailMessage
+from typing import Any
 
-from stealth.cases import deadlines
+from stealth.cases import deadlines, waiting
 from stealth.cases.engine import (
+    MayGo,
     _account,
     _clock_restarted,
-    _deliver,
     apply_outcome,
     details_for,
     jurisdiction_of,
+    send_once,
 )
 from stealth.cases.state import TRANSITIONS, Case, Status, find_case, transition
 from stealth.core import clock
 from stealth.core.errors import ProfileError
+from stealth.db import events
 from stealth.inbox import classifier
-from stealth.mail.base import Transport, compose
+from stealth.inbox.sender import Origin
+from stealth.mail.base import Transport, compose, thread_under
 from stealth.profiles.store import Profile
 from stealth.templates.render import (
     format_date,
@@ -53,7 +59,7 @@ class Reading:
     rfc_message_id: str | None
     scores: dict[str, float] = field(default_factory=dict)
     documents: bool = True  # unknown (stored before this was kept) counts as "asks for documents"
-    proven: bool = False  # it provably answers our letter
+    origin: Origin = field(default_factory=Origin)  # who sent it, and how sure that is
     phone_format: bool = False  # they asked for the phone number with its country code
     addresses: tuple[str, ...] = ()  # email addresses in their own words
     # Those given where the reply says who controls the data. Empty for a reply read before
@@ -62,9 +68,28 @@ class Reading:
 
     expects_link: bool = False
     marketing_only: bool = False  # a reply read before this was kept goes to the person
+    unreadable: bool = False
+    cut: bool = False
+    notice: bool = False  # from an address mail systems write from
+
+    @property
+    def only_marketing(self) -> bool:
+        """ "Removed", but what decided it only stops marketing emails: never called a deletion.
+        Goes by the sentence itself too, for a reply read before `marketing_only` was kept."""
+        return (
+            self.kind == classifier.REMOVED
+            and not self.confident
+            and (
+                self.marketing_only
+                or self.scores.get(self.kind, classifier.STRONG) < classifier.STRONG
+                or classifier.list_only(self.quote.lower())
+            )
+        )
 
     @property
     def label(self) -> str:
+        if self.only_marketing:
+            return classifier.MARKETING_STOPPED
         return classifier.LABELS.get(self.kind, classifier.LABELS[classifier.UNKNOWN])
 
 
@@ -75,8 +100,54 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         "ORDER BY occurred_at DESC, id DESC LIMIT 1",
         (case.id,),
     ).fetchone()
-    if row is None or not row["classification"]:
+    return reading_of(row) if row is not None and row["classification"] else None
+
+
+def message_to_read(profile: Profile, case: Case) -> int | None:
+    """The reply to put in front of the person: the newest that nobody has dealt with, or, when
+    none is waiting, the newest. None if the case is theirs because nobody answered in time."""
+    unread = waiting.replies(profile.conn, case)
+    if unread:
+        return unread[-1].message_id
+    if waiting.silent(profile.conn, case):
         return None
+    rows = profile.conn.execute(
+        "SELECT id, rfc_message_id, classification FROM message "
+        "WHERE case_id = ? AND direction = 'in' AND kind = 'reply' "
+        "ORDER BY occurred_at DESC, id DESC",
+        (case.id,),
+    ).fetchall()
+    if case.status is Status.ID_REQUESTED:  # what they asked for, not a link that came later
+        for row in rows:
+            if row["classification"] and reading_of(row).kind in ASKS:
+                return int(row["id"])
+    return int(rows[0]["id"]) if rows else None
+
+
+def reading_to_show(profile: Profile, case: Case) -> Reading | None:
+    """The reading of `message_to_read`."""
+    return _reading(profile, message_to_read(profile, case))
+
+
+def link_to_confirm(profile: Profile, case: Case) -> Reading | None:
+    """The newest "click to confirm" email that nobody has dealt with."""
+    links = [email for email in waiting.replies(profile.conn, case) if email.link]
+    return _reading(profile, links[-1].message_id) if links else None
+
+
+def reading_of_message(profile: Profile, message_id: int) -> Reading | None:
+    return _reading(profile, message_id)
+
+
+def _reading(profile: Profile, message_id: int | None) -> Reading | None:
+    row = profile.conn.execute(
+        "SELECT id, rfc_message_id, classification FROM message WHERE id = ?", (message_id,)
+    ).fetchone()
+    return reading_of(row) if row is not None and row["classification"] else None
+
+
+def reading_of(row: Any) -> Reading:
+    """The reading kept with a stored reply."""
     data = json.loads(row["classification"])
     return Reading(
         kind=str(data.get("kind", classifier.UNKNOWN)),
@@ -87,9 +158,12 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
         rfc_message_id=row["rfc_message_id"],
         scores={str(k): float(v) for k, v in data.get("scores", {}).items()},
         documents=bool(data.get("documents", True)),
-        proven=bool(data.get("proven", False)),
+        origin=Origin.of(data),
         expects_link=bool(data.get("expects_link", False)),
         marketing_only=bool(data.get("marketing_only", False)),
+        unreadable=bool(data.get("unreadable", False)),
+        cut=bool(data.get("cut", False)),
+        notice=bool(data.get("notice", False)),
         phone_format=bool(data.get("phone_format", False)),
         addresses=tuple(str(a) for a in data.get("addresses", ())),
         controllers=tuple(str(a) for a in data.get("controllers", ())),
@@ -100,7 +174,7 @@ def what_they_asked(profile: Profile, case: Case) -> str | None:
     """ "id" or "info" when a drafted answer fits this case right now, otherwise None."""
     if not case.contact or not case.last_request_on:
         return None
-    reading = latest_reading(profile, case)
+    reading = reading_to_show(profile, case)
     if reading and reading.kind in ASKS and case.status in (Status.REPLIED, Status.ID_REQUESTED):
         return ASKS[reading.kind]
     if case.status is Status.ID_REQUESTED:
@@ -131,22 +205,54 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
         ),
     )
     message = compose(letter, account.address, case.contact)
-    reading = latest_reading(profile, case)
-    if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
-        message["In-Reply-To"] = reading.rfc_message_id  # threads under their email
-        message["References"] = reading.rfc_message_id
+    reading = reading_to_show(profile, case)
+    thread_under(message, reading.rfc_message_id if reading else None)
     return message
 
 
+Also = Callable[[Case], None]  # something more to note in the step that records it went
+
+
+def _then(moved: Case, also: Also | None) -> Case:
+    if also is not None:
+        also(moved)
+    return moved
+
+
 def send_response(
-    profile: Profile, case: Case, transport: Transport, *, actor: str = "you"
+    profile: Profile,
+    case: Case,
+    transport: Transport,
+    *,
+    actor: str = "you",
+    also: Also | None = None,
+    may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
 ) -> Case:
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never answer twice
     asked = what_they_asked(profile, case)
     if asked is None:
         raise ProfileError(f"{case.broker_name} hasn't asked for anything Stealth can answer.")
     message = response_message(profile, case, asked)
-    _deliver(profile, case, message, "response", transport, _account(profile))
+    return send_once(
+        profile,
+        case,
+        message,
+        transport,
+        kind="response",
+        what=asked,
+        actor=actor,
+        went=lambda now: _then(answered(profile, now, asked, actor=actor), also),
+        may_go=may_go,
+        room=room,
+    )
+
+
+def answered(
+    profile: Profile, case: Case, asked: str, *, actor: str, on: date | None = None
+) -> Case:
+    """The answer to what they asked has gone, today or `on` an earlier day: their clock
+    starts again from then."""
     if case.status is not Status.ID_REQUESTED and Status.ID_REQUESTED in TRANSITIONS[case.status]:
         case = apply_outcome(
             profile, case, "id_requested", actor=actor, reason="they asked for details"
@@ -159,22 +265,68 @@ def send_response(
         jurisdiction_of(profile),
         reason=f"{who} answered their request for {what}",
         actor=actor,
+        on=on,
     )
 
 
-def send_chase(profile: Profile, case: Case, transport: Transport, *, actor: str) -> Case:
+def send_chase(
+    profile: Profile,
+    case: Case,
+    transport: Transport,
+    *,
+    actor: str,
+    also: Also | None = None,
+    may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
+) -> Case:
     """Ask a company whose reply was vague to confirm the erasure. Their deadline doesn't move."""
     case = find_case(profile.conn, case.broker_id)  # as it stands now: never chase twice
     if case.status is not Status.REPLIED or not case.deadline_on:
         raise ProfileError(f"{case.broker_name} has no reply to chase.")
     message = response_message(profile, case, "chase")
-    _deliver(profile, case, message, "chase", transport, _account(profile))
-    return transition(
-        profile.conn,
+    return send_once(
+        profile,
         case,
-        Status.SENT,
+        message,
+        transport,
+        kind="chase",
+        what="chase",
         actor=actor,
-        reason=f"asked them to confirm the erasure, reply still due {case.deadline_on.isoformat()}",
+        went=lambda now: _then(followed_up(profile, now, "chase", actor=actor), also),
+        may_go=may_go,
+        room=room,
+    )
+
+
+# What the history says once each kind has gone. "phone" leaves the case where it is.
+FOLLOWED_UP = {
+    "chase": "asked them to confirm the erasure",
+    "form": "told them an email request is valid",
+    "relationship": "told them you know of no relationship, and asked them to search everything",
+}
+
+
+PHONE_GIVEN = "phone_given"
+
+
+def _phone_given(profile: Profile, case: Case) -> bool:
+    """Whether they've been given the phone number since the latest request."""
+    return any(
+        e["type"] == PHONE_GIVEN and e["payload"].get("round") == case.round
+        for e in events.for_case(profile.conn, case.id)
+    )
+
+
+def followed_up(profile: Profile, case: Case, kind: str, *, actor: str) -> Case:
+    """An answer that doesn't restart their clock has gone: back to waiting for a reply."""
+    if kind == "phone":
+        events.append(profile.conn, PHONE_GIVEN, case_id=case.id, actor=actor, round=case.round)
+        return case
+    if Status.SENT not in TRANSITIONS[case.status]:
+        return case
+    due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
+    return transition(
+        profile.conn, case, Status.SENT, actor=actor, reason=f"{FOLLOWED_UP[kind]}{due}"
     )
 
 
@@ -271,14 +423,20 @@ def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
     )
     message = compose(letter, account.address, case.contact)
     reading = latest_reading(profile, case)
-    if reading and reading.rfc_message_id and reading.rfc_message_id.startswith("<"):
-        message["In-Reply-To"] = reading.rfc_message_id
-        message["References"] = reading.rfc_message_id
+    thread_under(message, reading.rfc_message_id if reading else None)
     return message
 
 
 def send_follow_up(
-    profile: Profile, case: Case, kind: str, transport: Transport, *, actor: str
+    profile: Profile,
+    case: Case,
+    kind: str,
+    transport: Transport,
+    *,
+    actor: str,
+    also: Also | None = None,
+    may_go: MayGo | None = None,
+    room: Callable[[], bool] | None = None,
 ) -> Case:
     """Send one of Autopilot's other answers. "form" and "relationship" put the case back to
     waiting for a reply, with the deadline unchanged; "phone" leaves the case where it is."""
@@ -290,26 +448,17 @@ def send_follow_up(
     if kind == "phone" and not phone_allowed(profile, case):
         raise ProfileError(f"Stealth doesn't send your phone number to {case.broker_name}.")
     message = follow_up_message(profile, case, kind)
-    _deliver(
+    return send_once(
         profile,
         case,
         message,
-        kind if kind != "phone" else "response",
         transport,
-        _account(profile),
-    )
-    if kind == "phone":
-        return case
-    assert case.deadline_on
-    what = (
-        "told them an email request is valid"
-        if kind == "form"
-        else "told them you know of no relationship, and asked them to search everything"
-    )
-    return transition(
-        profile.conn,
-        case,
-        Status.SENT,
+        kind=kind if kind != "phone" else "response",
+        what=kind,
         actor=actor,
-        reason=f"{what}, reply still due {case.deadline_on.isoformat()}",
+        went=lambda now: _then(followed_up(profile, now, kind, actor=actor), also),
+        may_go=may_go,
+        room=room,
+        # This one leaves the case as it was, so the case can't tell a second sender that it went.
+        still_due=lambda: kind != "phone" or not _phone_given(profile, case),
     )

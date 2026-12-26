@@ -10,7 +10,7 @@ from typing import Any
 from stealth.core import clock
 from stealth.core.errors import InvalidTransitionError, ProfileError
 from stealth.db import events
-from stealth.db.connection import Connection
+from stealth.db.connection import Connection, one_step
 
 
 class Status(StrEnum):
@@ -37,8 +37,10 @@ S = Status
 _OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.REFUSED, S.NEEDS_YOU}
 
 TRANSITIONS: dict[Status, set[Status]] = {
-    S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
-    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED},
+    # BOUNCED, from DRAFT or QUEUED: a second letter called off, as the first was answered.
+    S.DRAFT: {S.QUEUED, S.AWAITING_FORM, S.SKIPPED, S.BOUNCED},
+    # DRAFT: Autopilot queued it and was switched off before it went (`autopilot.stand_down`).
+    S.QUEUED: {S.SENT, S.AWAITING_FORM, S.SKIPPED, S.DRAFT, S.BOUNCED},
     # QUEUED: Stealth found a privacy address on their site, so the letter goes by email.
     S.AWAITING_FORM: {S.SENT, S.SKIPPED, S.QUEUED},
     # ICO_READY from SENT or EXTENDED: waiting again after this round's formal complaint, and
@@ -57,7 +59,8 @@ TRANSITIONS: dict[Status, set[Status]] = {
     # A repeat request or a retry goes back to DRAFT when the person approves each send.
     S.REMOVED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
     S.NO_DATA: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
-    S.BOUNCED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.SKIPPED},
+    # SENT: the company answered the letter, so it arrived after all.
+    S.BOUNCED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.SKIPPED, S.SENT},
     S.NEEDS_YOU: {S.SENT, S.COMPLAINT_SENT, S.ICO_READY} | (_OUTCOMES - {S.NEEDS_YOU}),
     S.SKIPPED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
 }
@@ -171,6 +174,17 @@ def create_case(
     return get_case(conn, case_id)
 
 
+class MovedOnError(ProfileError):
+    """The case isn't where it was when this was decided: somebody dealt with it since. What
+    they did stands, and whatever was going to be done has to be thought about again."""
+
+    def __init__(self, case: Case) -> None:
+        super().__init__(
+            f"{case.broker_name} has been dealt with since, so nothing more was done.",
+            hint="Open the company's page to see where it stands now.",
+        )
+
+
 def transition(
     conn: Connection,
     case: Case,
@@ -180,7 +194,10 @@ def transition(
     reason: str = "",
     **updates: Any,
 ) -> Case:
-    """Move a case, recording why, and optionally update its dates in the same step."""
+    """Move a case, recording why, and optionally update its dates in the same step. `case` has
+    to be how it stands now: `MovedOnError`, and nothing changes, if it has moved since."""
+    from stealth.cases import deliveries  # it imports this module
+
     if to not in TRANSITIONS[case.status]:
         raise InvalidTransitionError(
             f"{case.broker_name} is '{case.status.value}' and can't become '{to.value}'."
@@ -190,12 +207,14 @@ def transition(
         raise ValueError(f"not case columns: {sorted(unknown)}")
     columns = {"status": to.value, **{k: _stored(v) for k, v in updates.items()}}
     assignments = ", ".join(f"{name} = ?" for name in columns)
-    conn.execute("BEGIN")
-    try:
-        conn.execute(
-            f"UPDATE cases SET {assignments} WHERE id = ?",  # noqa: S608 - fixed column names
-            (*columns.values(), case.id),
+    with one_step(conn):
+        moved = conn.execute(
+            f"UPDATE cases SET {assignments} "  # noqa: S608 - fixed column names
+            "WHERE id = ? AND status = ? AND round = ?",
+            (*columns.values(), case.id, case.status.value, case.round),
         )
+        if moved.rowcount != 1:
+            raise MovedOnError(case)
         events.append(
             conn,
             "status_changed",
@@ -205,10 +224,28 @@ def transition(
             after=to.value,
             reason=reason,
         )
-        conn.execute("COMMIT")
-    except Exception:
-        conn.execute("ROLLBACK")
-        raise
+        now = get_case(conn, case.id)
+        deliveries.drop_outlived(conn, now)
+    return now
+
+
+def set_aside(conn: Connection, case: Case) -> Case:
+    """Show a case under Needs you before a step that might not finish, so that if Stealth is
+    stopped in the middle the person still sees the reply. `put_back`, or a `status_changed`
+    event for the reply, follows once the step ends. A case that is the person's already stays
+    where it is."""
+    if Status.REPLIED in TRANSITIONS[case.status]:
+        conn.execute("UPDATE cases SET status = ? WHERE id = ?", (Status.REPLIED.value, case.id))
+    return get_case(conn, case.id)
+
+
+def put_back(conn: Connection, case: Case) -> Case:
+    """Undo `set_aside`: `case` is the case as it was before. A case that has moved since, by
+    the person's own answer for one, stays as it is."""
+    conn.execute(
+        "UPDATE cases SET status = ? WHERE id = ? AND status = ? AND round = ?",
+        (case.status.value, case.id, Status.REPLIED.value, case.round),
+    )
     return get_case(conn, case.id)
 
 

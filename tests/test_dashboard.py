@@ -327,10 +327,11 @@ def test_a_second_job_waits_for_the_first(client, demo):
     demo.lock.acquire()
     try:
         response = post(client, "/cycle")
-        assert response.status_code == 400
-        assert "busy" in response.text
+        assert response.status_code == 409
+        assert "Stealth is finishing something else" in response.text
         response = post(client, "/cases/chatty-data/outcome", outcome="removed")
-        assert response.status_code == 400
+        assert response.status_code == 409
+        assert statuses(demo)["chatty-data"] is Status.REPLIED
     finally:
         demo.lock.release()
 

@@ -8,7 +8,8 @@ long it takes, and one main button. Tasks fall into three groups:
 - **Needs a decision**: only the person can judge. A request for ID, a reply Stealth couldn't
   read, a refusal, a form that asks for something Stealth won't give.
 - **Optional**: nothing is lost by leaving these. A site that probably doesn't list the person,
-  an address that stopped working with no replacement on the company's website.
+  an address that stopped working with no replacement on the company's website, an email that
+  came after a company had already deleted the data.
 
 The technical detail (the status, Stealth's reading, the sentence that decided it) stays
 behind "Why am I seeing this?".
@@ -17,15 +18,16 @@ behind "Why am I seeing this?".
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from urllib.parse import quote, urlsplit
 
-from stealth import autopilot, relevance, senders
-from stealth.cases.state import Case, Status
+from stealth import addresses, autopilot, relevance, senders, unsure
+from stealth.cases import waiting
+from stealth.cases.state import Case, Status, get_case
 from stealth.custom import store as custom
 from stealth.db import events
 from stealth.forms import flow
-from stealth.inbox import classifier, responses, verify
+from stealth.inbox import classifier, responses, sender, stuck, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker, load_registry
 from stealth_app import views
@@ -51,6 +53,8 @@ class Task:
     external: bool = False  # the button opens a website in the person's browser
     why: list[str] = field(default_factory=list)  # behind "Why am I seeing this?"
     more: str = ""  # a second, quieter link: the company's page
+    other: str = ""  # a second button, for the other answer to a question...
+    other_post: dict[str, str] = field(default_factory=dict)  # ...posted to the same place
 
     @property
     def time(self) -> str:
@@ -105,13 +109,60 @@ def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) 
     return links[0] if parts.scheme == "https" and parts.hostname else None
 
 
+def _confirm_form(profile: Profile, case: Case, latest: responses.Reading, why: list[str]) -> Task:
+    """The web-form task once a "click to confirm" email is waiting. It never carries its link."""
+    name = case.broker_name
+    if latest.origin.trusted:
+        text = f"{name} emailed you a link to confirm its web form. Read the email and decide."
+    elif latest.origin.sender == sender.CONFIRMED:
+        text = f"{name} emailed you a link to confirm its web form. Read it before you use it."
+    else:
+        text = (
+            f"An email that says it's from {name} asks you to confirm its web form with a link. "
+            "Read it before you do anything."
+        )
+        why = [*why, "Stealth couldn't confirm who sent the email."]
+    text = _warned(text, latest)
+    why = [*why, *_link_notes(profile, case, latest)]
+    return Task(
+        f"form-{case.id}",
+        name,
+        DECISION,
+        text,
+        2,
+        "Read the email",
+        f"{_case_url(case)}/messages/{latest.message_id}",
+        more=_case_url(case),
+        why=why,
+    )
+
+
+def _warned(text: str, reading: responses.Reading | None) -> str:
+    """What to do, with a warning when nothing vouches for the email it's about."""
+    warning = reading.origin.warning if reading else ""
+    return f"{text} {warning}" if warning else text
+
+
+def _link_notes(profile: Profile, case: Case, reading: responses.Reading) -> list[str]:
+    """Why Stealth left the email's link, and how to use it."""
+    note, link = views.link_to_use(case, reading)
+    lines = [f"{note} {link}".strip()] if note else []
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        if event["type"] == "verify_skipped":
+            return [f"Why Stealth left the link for you: {event['payload'].get('reason')}.", *lines]
+        if event["type"] == "reply_received":
+            break
+    return lines
+
+
 def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
     lines = [f"Status: {row.info.label}.", row.explanation]
     if reading is not None:
         lines.append(f"Stealth's reading of their last reply: {reading.label.lower()}.")
         if reading.quote:
-            lines.append(f"The sentence that decided it: \u201c{reading.quote}\u201d")
-        if not reading.proven:
+            says = "The sentence that decided it" if reading.origin.counts else "The email says"
+            lines.append(f"{says}: \u201c{reading.quote}\u201d")
+        if not reading.origin.proven and reading.origin.sender in ("", sender.UNCHECKED):
             lines.append(
                 "The email wasn't in the same conversation as your letter, so Stealth can't be "
                 "sure who sent it."
@@ -119,9 +170,31 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
     return lines
 
 
+def _who(name: str, reading: responses.Reading | None) -> str:
+    """Whose words these are: the company's only when something says so."""
+    if reading is None or reading.origin.counts or reading.origin.sender == sender.CONFIRMED:
+        return name
+    return f"Someone who says they're {name}"
+
+
 def _reply(profile: Profile, row: views.Row) -> Task:
+    reading = responses.reading_to_show(profile, row.case)
+    task = _about(profile, row, reading)
+    link = responses.link_to_confirm(profile, row.case)
+    if link and reading and reading.kind != classifier.VERIFY_LINK:
+        also = "An earlier email of theirs asks you to click a link, and is waiting too."
+        task = replace(task, why=[*task.why, also])
+    if reading is None:
+        return task
+    notes = (
+        _link_notes(profile, row.case, reading) if reading.kind == classifier.VERIFY_LINK else []
+    )
+    return replace(task, text=_warned(task.text, reading), why=[*task.why, *notes])
+
+
+def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) -> Task:
     case, name = row.case, row.case.broker_name
-    reading = responses.latest_reading(profile, case)
+    who = _who(name, reading)
     why = _why(row, reading)
     link = _link_left(profile, case, reading)
     if link:
@@ -145,7 +218,7 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             f"sender-{case.id}",
             name,
             DECISION,
-            f"{name} only searched the address your letter came from. If you use other "
+            f"{who} only searched the address your letter came from. If you use other "
             "email addresses, add them to Your details so Stealth can ask about those too.",
             3,
             "Add an address",
@@ -153,10 +226,26 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             more=_case_url(case),
             why=why,
         )
+    if reading and reading.only_marketing:
+        return Task(
+            f"read-{case.id}",
+            name,
+            DECISION,
+            f"{who} only says it has stopped marketing emails. Read it and say what happened."
+            if reading.marketing_only
+            else f"{who} says it has stopped marketing emails. Read it and say what happened.",
+            2,
+            "Read the reply",
+            _case_url(case),
+            why=why,
+        )
     if reading and reading.kind in READINGS and reading.kind != classifier.REFUSED:
         says, outcome = READINGS[reading.kind]
         allowed = {value for value, _label in views.outcomes_for(case)}
-        if outcome in allowed and (reading.confident or reading.kind == classifier.REMOVED):
+        # Nor to one from an address mail systems write from: it may be about something else.
+        sure = (reading.confident or reading.kind == classifier.REMOVED) and not reading.notice
+        # One click is too easy an answer to an email that may not be from them.
+        if outcome in allowed and sure and reading.origin.counts:
             return Task(
                 f"confirm-{case.id}",
                 name,
@@ -176,7 +265,9 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             f"form-{case.id}",
             name,
             DECISION,
-            f"{name} wants you to use its web form instead of email.",
+            f"{who} wants you to use a web form instead of email."
+            if who != name
+            else f"{name} wants you to use its web form instead of email.",
             5,
             "See what they said",
             _case_url(case),
@@ -187,7 +278,7 @@ def _reply(profile: Profile, row: views.Row) -> Task:
             f"refused-{case.id}",
             name,
             DECISION,
-            f"{name} has refused. Decide whether to complain.",
+            f"{who} has refused. Decide whether to complain.",
             3,
             "Read their reply",
             _case_url(case),
@@ -196,25 +287,31 @@ def _reply(profile: Profile, row: views.Row) -> Task:
     if reading is None and views.latest_reply(profile, case) is None:
         # Nothing arrived: it is here for another reason (a missed deadline with no address
         # to chase, say), so don't send the person looking for a reply.
+        silent = waiting.silent(profile.conn, case)
         return Task(
             f"stuck-{case.id}",
             name,
             DECISION,
-            f"{name} needs you: {row.explanation[0].lower()}{row.explanation[1:]}",
+            f"{name} hasn't answered in time."
+            if silent
+            else f"{name} needs you: {row.explanation[0].lower()}{row.explanation[1:]}",
             3,
             "See what to do",
             _case_url(case),
             why=why,
         )
+    if reading and reading.unreadable:
+        text = f"{who} replied, but Stealth couldn't read the email."
+    elif reading and reading.kind != classifier.UNKNOWN:
+        text = f"{who} replied. Stealth's reading: {reading.label.lower()}"
+        text += "." if reading.confident else ", but it isn't sure."
+    else:
+        text = f"{who} replied and Stealth couldn't tell what it means."
     return Task(
         f"read-{case.id}",
         name,
         DECISION,
-        f"{name} replied. Stealth's reading: {reading.label.lower()}, but it isn't sure. "
-        "Read it and say what happened."
-        if reading and reading.kind != classifier.UNKNOWN
-        else f"{name} replied and Stealth couldn't tell what it means. "
-        "Read it and say what happened.",
+        f"{text} Read it and say what happened.",
         2,
         "Read the reply",
         _case_url(case),
@@ -234,7 +331,7 @@ def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
         f"id-{case.id}",
         name,
         DECISION,
-        f"{name} wants {wants} before it acts. {decide}",
+        f"{_who(name, reading)} wants {wants} before it acts. {decide}",
         5,
         "See what they asked for",
         _case_url(case),
@@ -242,9 +339,25 @@ def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
     )
 
 
-def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: set[int]) -> Task:
+def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set[int]) -> Task:
     case, name, status = row.case, row.case.broker_name, row.case.status
     plain = [f"Status: {row.info.label}.", row.explanation]
+    if row.info is views.MAY_NOT_HAVE_ARRIVED:
+        return Task(
+            f"arrived-{case.id}",
+            name,
+            DECISION,
+            f"An email says your letter to {name} didn't arrive, but Stealth couldn't match it "
+            "to your letter. Is that right?",
+            1,
+            "Yes, it bounced",
+            f"{_case_url(case)}/bounce",
+            {"bounced": "yes"},
+            why=plain,
+            more=_case_url(case),
+            other="No, ignore it",
+            other_post={"bounced": "no"},
+        )
     if row.info is views.COMPLAINT_WAITING:
         return Task(
             f"late-{case.id}",
@@ -257,6 +370,9 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
             why=plain,
         )
     if status is Status.AWAITING_FORM:
+        link = responses.link_to_confirm(profile, case)
+        if link:
+            return _confirm_form(profile, case, link, plain)
         reason = unlikely(case) if unlikely else None
         if reason:
             return Task(
@@ -269,7 +385,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
                 _case_url(case),
                 why=[reason, *plain],
             )
-        if case.id in waiting:
+        if case.id in forms:
             url = f"/forms/{quote(case.broker_id)}"
             latest = next(
                 (
@@ -314,14 +430,15 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
     if status in views.READS_REPLIES:
         return _reply(profile, row)
     if status is Status.ID_REQUESTED:
-        return _identity(row, responses.latest_reading(profile, case))
+        reading = responses.reading_to_show(profile, case)
+        task = _identity(row, reading)
+        return replace(task, text=_warned(task.text, reading))
     if status is Status.BOUNCED:
         return Task(
             f"bounced-{case.id}",
             name,
             OPTIONAL,
-            f"{name}'s email address stopped working, and its website gives no other. "
-            "There's nothing you need to do.",
+            f"{name}'s email address stopped working. {_another_address(profile, case)}",
             3,
             "See the details",
             _case_url(case),
@@ -359,6 +476,99 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, waiting: s
         _case_url(case),
         why=plain,
     )
+
+
+def _another_address(profile: Profile, case: Case) -> str:
+    """What is being done about an address that stopped working. Only on Autopilot does Stealth
+    look for another by itself, once."""
+    looked = addresses.looked_for(profile, case)
+    if looked == addresses.FAILED:
+        return "Stealth couldn't look for another. You can look on its website yourself."
+    if looked is not None:
+        return "Stealth found no other it can be sure of. There's nothing you need to do."
+    if autopilot.is_on(profile.settings()):
+        return "Stealth looks on its website for another. There's nothing you need to do."
+    return "Look on its website for another, or turn on Autopilot and Stealth will look for you."
+
+
+def _later(profile: Profile, case: Case, message_id: int) -> Task:
+    """An email from a company that nothing was waiting for. It moves nothing by itself."""
+    name = case.broker_name
+    reading = responses.reading_of_message(profile, message_id)
+    who = _who(name, reading)
+    unread = " Stealth couldn't read the email." if reading and reading.unreadable else ""
+    why = [f"Status: {views.STATUS[case.status].label}."]
+    if reading and reading.kind != classifier.UNKNOWN and not reading.unreadable:
+        why.append(f"Stealth's reading of the email: {reading.label.lower()}.")
+    if case.status is Status.BOUNCED:
+        return Task(
+            f"read-{case.id}",
+            name,
+            DECISION,
+            _warned(
+                f"{who} wrote to you after your letter bounced.{unread} Read it and say what "
+                "happened.",
+                reading,
+            ),
+            2,
+            "Read the reply",
+            _case_url(case),
+            why=why,
+        )
+    text = (
+        f"{who} wrote again after this was settled."
+        if case.status in SETTLED
+        else f"{who} wrote to you."
+    )
+    return Task(
+        f"later-{case.id}",
+        name,
+        OPTIONAL,
+        _warned(f"{text}{unread}", reading),
+        1,
+        "Read the email",
+        f"{_case_url(case)}/read",
+        post={"message": str(message_id)},
+        more=_case_url(case),
+        why=[*why, "Nothing has changed because of it."],
+    )
+
+
+def _waiting_for_them(case: Case) -> bool:
+    return case.status in (Status.SENT, Status.EXTENDED, Status.COMPLAINT_SENT)
+
+
+def _look_at(profile: Profile, mail: stuck.ToLookAt) -> Task:
+    """Emails that couldn't be fetched or kept, however often Stealth tried."""
+    case = get_case(profile.conn, mail.case_id) if mail.case_id is not None else None
+    n = len(mail.ids)
+    why = [
+        f"Stealth tried on {stuck.TRIES} different days. It tries again at each check, and this "
+        "goes away if it can read the email."
+    ]
+    if n > 1:
+        shown = [f"One {known}." for known in mail.each[:10]]
+        why += [*shown, *([f"And {n - len(shown)} more."] if n > len(shown) else [])]
+    if case is not None:
+        why.append(
+            f"Until you have looked, Stealth won't chase {case.broker_name} or complain to it. "
+            "If it's a reply, say on the company's page what they told you."
+        )
+    return Task(
+        f"look-{mail.ids[0]}",
+        case.broker_name if case else "Your mailbox",
+        DECISION,
+        mail.said(case.broker_name if case else ""),
+        3,
+        "I've looked" if n == 1 else "I've looked at them",
+        "/needs/looked",
+        post={"emails": " ".join(map(str, mail.ids))},
+        more=_case_url(case) if case else "",
+        why=why,
+    )
+
+
+SETTLED = (Status.REMOVED, Status.NO_DATA, Status.ESCALATED, Status.SKIPPED)
 
 
 def build(
@@ -399,12 +609,33 @@ def build(
                 why=[f"Not sent automatically: {company.auto_reason}"],
             )
         )
-    waiting = (
+    waits_later = waiting.later_replies(profile.conn)
+    forms = (
         {c.id for c in flow.waiting(profile, brokers if brokers is not None else load_registry())}
         if flow.mode(profile.settings()) != "off"
         else set()
     )
     handled = set()
+    for mail in stuck.to_look_at(profile):
+        found.append(_look_at(profile, mail))
+        if mail.case_id is not None and _waiting_for_them(get_case(profile.conn, mail.case_id)):
+            handled.add(mail.case_id)  # a complaint, say, would be about a silence that isn't one
+    for email in unsure.find(profile):
+        handled.add(email.case.id)
+        name = email.case.broker_name
+        found.append(
+            Task(
+                f"unsure-{email.case.id}",
+                name,
+                DECISION,
+                f"Sending stopped partway for {name}, so the email may or may not have gone. "
+                "Say what happened.",
+                1,
+                "Open",
+                _case_url(email.case),
+                why=[f"It was {email.what}. Stealth won't send it again by itself."],
+            )
+        )
     for item in senders.wanted(profile):
         case = item.case
         if item.missing:
@@ -428,9 +659,14 @@ def build(
             )
         if item.missing or autopilot.is_on(profile.settings()):
             handled.add(case.id)
+    for case_id, wrote in waits_later.items():
+        case = get_case(profile.conn, case_id)
+        found.append(_later(profile, case, wrote.message_id))
+        if case.status is Status.BOUNCED:
+            handled.add(case_id)
     for key in ("you", "problem"):
         found += [
-            _for_row(profile, row, unlikely, waiting)
+            _for_row(profile, row, unlikely, forms)
             for row in groups[key]
             if row.case.id not in handled
         ]

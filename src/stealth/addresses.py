@@ -19,22 +19,33 @@ Every attempt is in the audit trail, with the reason, whether or not a letter we
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, field
 from urllib.parse import urlsplit
-from urllib.robotparser import RobotFileParser
 
 from stealth import autopilot
 from stealth.cases import engine
-from stealth.cases.state import Case, Status, all_cases, get_case, transition
+from stealth.cases.fence import keep_to
+from stealth.cases.state import Case, MovedOnError, Status, all_cases, get_case, transition
 from stealth.core import clock
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import StealthError
+from stealth.core.watch import Stopped, Watch
 from stealth.custom import autosend
 from stealth.custom import store as custom
 from stealth.custom.blocklist import Blocklist
 from stealth.custom.email_extract import EMAIL_RE, registrable
-from stealth.custom.policy_fetch import USER_AGENT, Fetch, Lookup, Page, look_up
+from stealth.custom.policy_fetch import (
+    LOOK_UP_WITHIN,
+    Fetch,
+    Lookup,
+    Page,
+    look_up,
+    may_read,
+    read_robots,
+)
 from stealth.db import events
+from stealth.db.connection import one_step
 from stealth.inbox import classifier, responses
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
@@ -55,6 +66,7 @@ class Lookups:
 class Report:
     readdressed: list[str] = field(default_factory=list)  # bounced, written to at a new address
     redirected: list[str] = field(default_factory=list)  # a reply named them: written to
+    passed_on: list[str] = field(default_factory=list)  # ...and whose reply it was that did
     held: list[str] = field(default_factory=list)  # left for the person, with the reason logged
 
 
@@ -63,6 +75,16 @@ def _tried(profile: Profile, case: Case, event_type: str, key: str, value: str) 
         e["type"] == event_type and e["payload"].get(key) == value
         for e in events.for_case(profile.conn, case.id)
     )
+
+
+def looked_for(profile: Profile, case: Case) -> str | None:
+    """What came of Autopilot's look for another address than the one that bounced, in words
+    ("" if it found one), or None if it hasn't looked."""
+    for event in reversed(events.for_case(profile.conn, case.id)):
+        payload = event["payload"]
+        if event["type"] == SEARCH_EVENT and payload.get("contact") == (case.contact or "").lower():
+            return str(payload.get("reason") or "")
+    return None
 
 
 def bounced_before(profile: Profile, case: Case) -> set[str]:
@@ -120,16 +142,16 @@ def privacy_contact(
     """Judge only addresses printed literally on a page read during this attempt."""
     reads: dict[tuple[str, str], str] = {}
 
-    robots = RobotFileParser()
-    robots.parse([])
+    robots = read_robots("")
 
     def fetch(url: str) -> Page:
+        nonlocal robots
         page = lookups.fetch(url)
         if not 200 <= page.status < 300:
             return Page(page.url, 404, "")
         if url.endswith("/robots.txt"):
-            robots.parse(page.text.splitlines())
-        elif not robots.can_fetch(USER_AGENT, page.url):
+            robots = read_robots(page.text)
+        elif not may_read(robots, page.url):
             # look_up checks the requested URL. A redirect can land on a blocked page.
             return Page(page.url, 403, "")
         else:
@@ -175,6 +197,8 @@ def readdress(
     skip = bounced_before(profile, case) | {old}
     try:
         verdict, fetched_at = privacy_contact(case, brokers, lookups, skip)
+    except Stopped:
+        raise
     except StealthError as exc:
         _log(profile, case, SEARCH_EVENT, contact=old, sent=False, reason=exc.message)
         return None
@@ -182,35 +206,40 @@ def readdress(
         reason = verdict.reason or "No working privacy address was found on their website."
         _log(profile, case, SEARCH_EVENT, contact=old, sent=False, reason=reason)
         return verdict
-    _log(
-        profile,
-        case,
-        SEARCH_EVENT,
-        contact=old,
-        sent=True,
-        address=verdict.address,
-        source=verdict.page,
-        fetched_at=fetched_at,
-        reason=f"found {verdict.address} on {verdict.page}",
-    )
-    queued = transition(
-        profile.conn,
-        case,
-        Status.QUEUED,
-        actor=autopilot.ACTOR,
-        reason=f"{old} bounced; writing again to {verdict.address}",
-        contact=verdict.address,
-    )
-    autopilot.record(
-        profile,
-        queued,
-        "readdress",
-        f"{old} bounced; {verdict.address} was found on {verdict.page} and passed every check",
-        address=verdict.address,
-        page=verdict.page,
-        source=verdict.page,
-        fetched_at=fetched_at,
-    )
+    try:
+        with one_step(profile.conn):
+            _log(
+                profile,
+                case,
+                SEARCH_EVENT,
+                contact=old,
+                sent=True,
+                address=verdict.address,
+                source=verdict.page,
+                fetched_at=fetched_at,
+                reason=f"found {verdict.address} on {verdict.page}",
+            )
+            queued = transition(
+                profile.conn,
+                case,
+                Status.QUEUED,
+                actor=autopilot.ACTOR,
+                reason=f"{old} bounced; writing again to {verdict.address}",
+                contact=verdict.address,
+            )
+            autopilot.record(
+                profile,
+                queued,
+                "readdress",
+                f"{old} bounced; {verdict.address} was found on {verdict.page} "
+                "and passed every check",
+                address=verdict.address,
+                page=verdict.page,
+                source=verdict.page,
+                fetched_at=fetched_at,
+            )
+    except MovedOnError:
+        return None  # dealt with another way while their website was being read: that stands
     return verdict
 
 
@@ -240,7 +269,7 @@ def named_controller(profile: Profile, case: Case, brokers: dict[str, Broker]) -
     if case.status is not Status.REPLIED:
         return None
     reading = responses.latest_reading(profile, case)
-    if reading is None or not reading.proven or reading.kind != classifier.PROCESSOR:
+    if reading is None or not reading.origin.counts or reading.kind != classifier.PROCESSOR:
         return None
     if not reading.confident:
         return None  # a mixed or doubtful reply is the person's to read, like any other
@@ -271,7 +300,11 @@ def _hosts(urls: Iterable[str]) -> list[str]:
 def controllers_due(profile: Profile, brokers: dict[str, Broker]) -> list[tuple[Case, str]]:
     due = []
     for case in all_cases(profile.conn):
-        domain = named_controller(profile, case, brokers)
+        try:
+            domain = named_controller(profile, case, brokers)
+        except Exception as exc:  # the reply stays with the person
+            keep_to(exc, "a reply naming another company couldn't be read")
+            continue
         if domain and not _tried(profile, case, REDIRECT_EVENT, "domain", domain):
             due.append((case, domain))
     return due
@@ -304,25 +337,29 @@ def redirect(
     try:
         found = look_up(domain, fetch=lookups.fetch)
         company = custom.save_lookup(profile, found, category="other")
+    except Stopped:
+        raise
     except StealthError as exc:
         _log(profile, case, REDIRECT_EVENT, domain=domain, sent=False, reason=exc.message)
         return None
     verdict = autosend.judge(
         company, parents=autosend.parent_groups(brokers.values()), blocklist=lookups.blocklist
     )
-    company, new_case = autosend.apply(profile, company, verdict)
-    if new_case is None:
-        _log(profile, case, REDIRECT_EVENT, domain=domain, sent=False, reason=verdict.reason or "")
-        return None
-    _log(
-        profile,
-        case,
-        REDIRECT_EVENT,
-        domain=domain,
-        sent=True,
-        reason=f"wrote to {company.name} at {verdict.address}",
-    )
-    _settle(profile, case, f"they only process data for {company.name}; Stealth wrote to them")
+    with one_step(profile.conn):
+        company, new_case = autosend.apply(profile, company, verdict)
+        if new_case is None:
+            why = verdict.reason or ""
+            _log(profile, case, REDIRECT_EVENT, domain=domain, sent=False, reason=why)
+            return None
+        _log(
+            profile,
+            case,
+            REDIRECT_EVENT,
+            domain=domain,
+            sent=True,
+            reason=f"wrote to {company.name} at {verdict.address}",
+        )
+        _settle(profile, case, f"they only process data for {company.name}; Stealth wrote to them")
     return new_case
 
 
@@ -339,26 +376,72 @@ def _log(profile: Profile, case: Case, event_type: str, **payload: object) -> No
 # The daily check ------------------------------------------------------------------------------
 
 
-def run(profile: Profile, brokers: dict[str, Broker], lookups: Lookups) -> Report:
-    """Both kinds, for today's check. Only on Autopilot, from its start date."""
+FAILED = "Stealth couldn't look for an address."
+STEP_WITHIN = 5 * LOOK_UP_WITHIN  # seconds of reading websites in one check, for each kind
+
+
+def run(
+    profile: Profile,
+    brokers: dict[str, Broker],
+    lookups: Lookups,
+    watch: Watch | None = None,
+    leave: Callable[[Case], bool] = lambda _case: False,
+) -> Report:
+    """Both kinds, for today's check. Only on Autopilot, from its start date, and not for
+    companies to `leave`. Whatever goes wrong with a company counts as its one try, so nothing
+    on its website can hold up the check, or be met again tomorrow."""
     report = Report()
-    settings = profile.settings()
-    today = clock.local_date(engine.jurisdiction_of(profile).tz)
-    if not autopilot.sends_letters(settings, today):
+    watch = watch or Watch()
+    end = time.monotonic() + STEP_WITHIN
+
+    def allowed() -> bool:
+        today = clock.local_date(engine.jurisdiction_of(profile).tz)
+        return autopilot.sends_letters(profile.settings(), today)
+
+    if not allowed():
         return report
-    for case in bounced_due(profile):
-        verdict = readdress(profile, case, brokers, lookups)
+    # The person may deal with a company between one and the next, so each is looked at again.
+    for listed in bounced_due(profile):
+        if leave(listed):
+            continue
+        if time.monotonic() > end or not watch.step() or not allowed():
+            return report  # any others are looked for at the next check
+        case = next((c for c in bounced_due(profile) if c.id == listed.id), None)
+        if case is None:
+            continue
+        try:
+            verdict = readdress(profile, case, brokers, lookups)
+        except Exception as exc:
+            keep_to(exc, "a new address couldn't be looked for")
+            old = (case.contact or "").lower()
+            _log(profile, case, SEARCH_EVENT, contact=old, sent=False, reason=FAILED)
+            verdict = None
         if verdict is not None and verdict.send:
             report.readdressed.append(case.broker_name)
         else:
             report.held.append(case.broker_name)
-    for case, domain in controllers_due(profile, brokers):
+    for listed, domain in controllers_due(profile, brokers):
+        if leave(listed):
+            continue
+        if time.monotonic() > end or not watch.step() or not allowed():
+            return report
+        case = next(
+            (c for c, d in controllers_due(profile, brokers) if (c.id, d) == (listed.id, domain)),
+            None,
+        )
+        if case is None:
+            continue
         try:
             new_case = redirect(profile, case, domain, brokers, lookups)
-        except ProfileError:
+        except MovedOnError:
+            continue
+        except Exception as exc:
+            keep_to(exc, "a company named in a reply couldn't be looked up")
+            _log(profile, case, REDIRECT_EVENT, domain=domain, sent=False, reason=FAILED)
             new_case = None
         if new_case is not None:
             report.redirected.append(new_case.broker_name)
+            report.passed_on.append(case.broker_name)
         else:
             report.held.append(case.broker_name)
     return report

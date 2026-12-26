@@ -7,30 +7,39 @@ HTML, and evidence paths are checked to stay inside the profile's folder.
 
 from __future__ import annotations
 
-import email
-import email.policy
 import hashlib
 import io
 import json
 import re
 import zipfile
+from collections.abc import Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from email.message import EmailMessage
+from email.message import EmailMessage, Message
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
 
-from stealth import __version__, autopilot, score
+from stealth import __version__, autopilot, score, unsure
+from stealth.cases import deliveries, waiting
 from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
 from stealth.core import clock
+from stealth.core.charsets import decoded
 from stealth.core.errors import ProfileError
 from stealth.core.jurisdictions import UK, Jurisdiction, for_country
 from stealth.custom import store as custom
 from stealth.db import events
-from stealth.inbox import classifier, verify
-from stealth.inbox.responses import latest_reading, what_they_asked
+from stealth.inbox import classifier, parsing, sender, verify
+from stealth.inbox.responses import (
+    Reading,
+    message_to_read,
+    reading_of,
+    reading_to_show,
+    what_they_asked,
+)
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
@@ -131,12 +140,25 @@ COMPLAINED = (
 )
 # A missed deadline, when complaints wait for the person's OK (the default).
 COMPLAINT_WAITING = StatusInfo("Deadline passed", "you", "action")
+# Sent, and an email nothing ties to our letter says it didn't arrive: `waiting.unsure_bounce`.
+MAY_NOT_HAVE_ARRIVED = StatusInfo("May not have arrived", "you", "action")
+MAY_NOT_HAVE_ARRIVED_TEXT = "Stealth sends this company nothing more until you answer."
 # On Autopilot: letters to core companies, and complaints after a refusal, go by themselves.
 AUTOPILOT_SENDS = StatusInfo("Autopilot sends soon", "progress", "waiting")
 AUTOPILOT_COMPLAINS = StatusInfo("Complaint going out", "progress", "waiting")
 AUTOPILOT_DRAFT = "Autopilot sends this letter at the next daily check, within your daily limit."
 AUTOPILOT_REFUSED = "They refused. Autopilot sends them a formal complaint at the next daily check."
 FORM_LATE = "Their time limit has passed, and they can only be chased through their website."
+
+
+# A letter or a complaint that may have gone (`stealth.unsure`): only the person can say.
+IN_DOUBT = StatusInfo("May have gone", "you", "action")
+IN_DOUBT_TEXT = "It may have gone. Stealth is asking you what happened."
+
+
+def in_doubt(email: unsure.Unsure | None) -> bool:
+    """Whether what the case's status says is coming may have happened already."""
+    return email is not None and email.kind in (unsure.REQUEST, deliveries.COMPLAINT)
 
 
 def overdue(case: Case, today: date) -> bool:
@@ -150,7 +172,8 @@ def overdue(case: Case, today: date) -> bool:
 def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
     """The badge and list for a case. A missed deadline needs the person, unless complaints
     go automatically; on Autopilot, core drafts and refusals don't need them either."""
-    if can_complain(case, today) and not autopilot.complaints_automatic(settings):
+    late = overdue(case, today) and can_complain(case, today)
+    if late and not autopilot.complaints_automatic(settings):
         return COMPLAINT_WAITING
     if autopilot.handles_draft(settings, case):
         return AUTOPILOT_SENDS
@@ -203,15 +226,20 @@ READS_REPLIES = (Status.REPLIED, Status.NEEDS_YOU)
 def rows(profile: Profile) -> list[Row]:
     today = today_for(profile)
     settings = profile.settings()
+    asked = {email.case.id for email in unsure.find(profile) if in_doubt(email)}
     result = []
     for case in all_cases(profile.conn):
         late = overdue(case, today)
         explanation = explain(case, today, settings)
         if case.status in READS_REPLIES:
-            reading = latest_reading(profile, case)
+            reading = reading_to_show(profile, case)
             if reading and reading.kind != classifier.UNKNOWN:
                 explanation = f"Stealth's reading: {reading.label.lower()}. Check it and confirm."
         info = status_info(case, today, settings)
+        if waiting.unsure_bounce(profile.conn, case) is not None:
+            info, explanation = MAY_NOT_HAVE_ARRIVED, MAY_NOT_HAVE_ARRIVED_TEXT
+        elif case.id in asked:
+            info, explanation = IN_DOUBT, IN_DOUBT_TEXT
         result.append(Row(case, info, explanation, late))
     return result
 
@@ -289,7 +317,7 @@ class LastRun:
 def last_run(settings: Any) -> LastRun:
     """When Stealth last checked by itself, in words, in this computer's time zone."""
     if not settings.last_auto_run:
-        return LastRun("", "")
+        return LastRun("", settings.last_auto_result)  # none has got to its end
     when = datetime.fromisoformat(settings.last_auto_run).astimezone()
     today = clock.now().astimezone().date()
     if when.date() == today:
@@ -327,6 +355,8 @@ def today_for(profile: Profile) -> date:
 
 # Reply outcomes, in the words a person would use.
 OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
+    # For an email that asks for a click on a link, and only while one is waiting.
+    ("link_confirmed", None, "I've confirmed it myself with the link they sent"),
     ("removed", Status.REMOVED, "They've deleted my data"),
     ("no_data", Status.NO_DATA, "They hold no data about me"),
     ("refused", Status.REFUSED, "They refused"),
@@ -337,14 +367,22 @@ OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
 ]
 
 
-def outcomes_for(case: Case) -> list[tuple[str, str]]:
-    """The reply outcomes that make sense for this case right now."""
+def outcomes_for(case: Case, *, link: bool = True, heard: bool = False) -> list[tuple[str, str]]:
+    """The reply outcomes that make sense for this case right now. `link`: a "click to confirm"
+    email is waiting (`responses.link_to_confirm`). `heard`: they have written since the letter
+    bounced (`waiting.later_replies`), so it can be said what they meant."""
     if case.status in (Status.DRAFT, Status.QUEUED, Status.AWAITING_FORM, Status.SKIPPED):
         return []
-    allowed = TRANSITIONS[case.status]
+    bounced = case.status is Status.BOUNCED
+    if bounced and not heard:
+        return []
+    allowed = TRANSITIONS[Status.SENT if bounced else case.status]
     choices = []
     for value, target, label in OUTCOME_CHOICES:
-        if target is None:
+        if value == "link_confirmed":
+            if link and case.status in READS_REPLIES and case.last_request_on:
+                choices.append((value, label))
+        elif target is None:
             if case.status is Status.ID_REQUESTED:
                 choices.append((value, label))
         elif target is Status.ESCALATED:
@@ -409,25 +447,45 @@ class Suggestion:
     confident: bool
     outcome: str | None  # the answer to preselect, if it's one of the choices
     advice: str
-    link: str | None  # a web-form link, only when it's on the company's own website
+    link: str | None  # a web form's address, where `can_show` allows it
+    theirs: bool = True  # the email counts as the company's own words
+
+
+def _own_domains(case: Case, known: Iterable[str] = ()) -> set[str]:
+    """The company's own: its website, others Stealth's list gives it, and its contact's."""
+    domains = {d.lower() for d in (*known, case.broker_domain) if d}
+    if case.contact:
+        domains.add(case.contact.rsplit("@", 1)[-1].lower())
+    return {d for d in domains if not classifier.PUBLIC_MAIL.fullmatch(d)}
+
+
+def can_show(url: str, origin: sender.Origin, domains: set[str]) -> bool:
+    """Whether an address in an email may be shown for the person to use, as a link or as text.
+
+    Only when the email is vouched for, addressed to them and answers our letter, and the address
+    is on the company's own website. The first isn't enough: a contact form on that website
+    signs, and sends to anyone, whatever a stranger types in it."""
+    # The same test the inbox makes before it opens a link itself: plain HTTPS on the
+    # company's own name, with no sign-in part, odd port or backslash. A browser reads
+    # "https://elsewhere.test\\@company.example/" as elsewhere.test.
+    return origin.trusted and origin.proven and verify.safe_url(url, domains, reserved=True)
 
 
 def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | None:
     """What Stealth thinks the latest reply means, for a case waiting on the person."""
     if case.status not in (*READS_REPLIES, Status.ID_REQUESTED):
         return None
-    reading = latest_reading(profile, case)
+    reading = reading_to_show(profile, case)
     if reading is None or reading.kind == classifier.UNKNOWN:
         return None
     choices = {value for value, _label in outcomes_for(case)}
-    outcome = SUGGESTED_OUTCOME.get(reading.kind)
-    domains = {d.lower() for d in domains} | {case.broker_domain.lower()}
-    if case.contact:
-        domains.add(case.contact.rsplit("@", 1)[-1].lower())
-    # The same test the inbox makes before it opens a link itself: plain HTTPS on the
-    # company's own name, with no sign-in part, odd port or backslash. A browser reads
-    # "https://elsewhere.test\\@company.example/" as elsewhere.test.
-    link = next((u for u in reading.urls if verify.safe_url(u, domains, reserved=True)), None)
+    # A reply that only stops marketing emails is an opt-out, whatever word it uses.
+    kind = classifier.OPT_OUT_ONLY if reading.only_marketing else reading.kind
+    outcome = SUGGESTED_OUTCOME.get(kind)
+    link = None
+    if reading.kind == classifier.FORM_REQUIRED:
+        own = _own_domains(case, domains)
+        link = next((u for u in reading.urls if can_show(u, reading.origin, own)), None)
     return Suggestion(
         kind=reading.kind,
         label=reading.label,
@@ -437,8 +495,9 @@ def suggestion(profile: Profile, case: Case, domains: set[str]) -> Suggestion | 
         advice=MAY_NEED_YOU
         if reading.kind in (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
         and not reading.confident
-        else ADVICE.get(reading.kind, ""),
-        link=link if reading.kind == classifier.FORM_REQUIRED else None,
+        else ADVICE.get(kind, ""),
+        link=link,
+        theirs=reading.origin.counts,
     )
 
 
@@ -489,10 +548,22 @@ EVENT_TEXT = {
     "sender_request_queued": "A request from your other address is waiting to go",
     "sender_request_sent": "Stealth wrote again from your other address",
     "sender_request_skipped": "You chose not to write from your other address",
+    "link_opening": "Autopilot went to open their confirmation link",
+    "link_replayed": "Stealth left the link in this old email unopened",
+    "link_repeated": "They sent a confirmation link that had already been used",
     "verify_skipped": "Autopilot left their confirmation link for you",
     "auto_send_held": "Autopilot didn't write to them: a check didn't pass",
     "send_failed": "Sending failed",
+    "delivery_went": "You said an email that may not have gone did go",
+    "delivery_shown": "Stealth found that an email that may not have gone did go",
+    "delivery_again": "An email that may not have gone is to be sent again",
+    "delivery_failed": "You said an email that may have gone didn't go",
+    deliveries.UNSETTLED: "Nobody said whether an email that may have gone did go",
     "ico_complaint_drafted": "ICO complaint drafted",
+    waiting.LINK_CONFIRMED: "You confirmed the request with the link they sent",
+    waiting.BOUNCE_ANSWERED: "You said your letter to them didn't arrive",
+    waiting.BOUNCE_FILED: "An email said your letter couldn't be delivered, but nothing changed",
+    waiting.REPLY_READ: "You read an email they sent later",
     "note": "Your note",
 }
 MESSAGE_TEXT = {
@@ -502,6 +573,7 @@ MESSAGE_TEXT = {
     ("out", "extra_email"): "Told them about your other email address",
     ("in", "reply"): "Reply received",
     ("in", "bounce"): "Email bounced",
+    ("in", "unmatched_bounce"): "An email says your letter didn't arrive",
 }
 
 
@@ -527,6 +599,8 @@ def timeline(profile: Profile, case: Case) -> list[Entry]:
     entries = []
     for event in events.for_case(profile.conn, case.id):
         payload = event["payload"]
+        if event["type"] == waiting.BOUNCE_UNSURE:
+            continue  # the email itself is in the list
         if event["type"] == "status_changed":
             text, detail = _status_text(payload), str(payload.get("reason", ""))
         elif event["type"] == autopilot.EVENT:
@@ -542,6 +616,8 @@ def timeline(profile: Profile, case: Case) -> list[Entry]:
                 EVENT_TEXT.get(event["type"], event["type"]),
                 str(payload.get("reason", "")),
             )
+        if event["type"] == waiting.BOUNCE_ANSWERED and not payload.get("bounced"):
+            text = "You said that email could be ignored"
         who = "You" if event["actor"] == "you" else "Stealth"
         entries.append(Entry(datetime.fromisoformat(event["at"]), text, detail, who))
     for message in messages(profile, case):
@@ -601,8 +677,12 @@ class _TextOnly(HTMLParser):
 
 def html_to_text(html: str) -> str:
     parser = _TextOnly()
-    parser.feed(html)
-    lines = (line.strip() for line in "".join(parser.parts).splitlines())
+    try:
+        parser.feed(html)
+        text = "".join(parser.parts)
+    except AssertionError:  # broken HTML: the page must still open
+        text = classifier.without_tags(html)
+    lines = (line.strip() for line in text.splitlines())
     return "\n".join(line for line in lines if line)
 
 
@@ -615,6 +695,63 @@ class ReadableMessage:
     body: str
     sha256: str
     verified: bool  # the file still matches the hash recorded when it was saved
+    warning: str = ""  # when nothing vouches for who sent it
+    link_note: str = ""  # what to do with the link it asks the person to use...
+    link: str = ""  # ...and its address, to copy: shown as text, never as a link
+    missing: bool = False  # its file is gone: only what the database says of it is known
+
+
+def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
+    """What to tell the person about a confirmation link left for them, and its address if it's
+    one Stealth can show (`can_show`)."""
+    if (
+        reading is None
+        or reading.kind != classifier.VERIFY_LINK
+        or case.status not in (*READS_REPLIES, Status.AWAITING_FORM)
+    ):
+        return "", ""
+    if not (reading.origin.trusted and reading.origin.proven):
+        return (
+            "This email has a link that Stealth won't show you, because it can't be sure who wrote "
+            "it. Go to their website yourself instead, from your own bookmarks or a search.",
+            "",
+        )
+    domains = _own_domains(case)
+    try:
+        link = verify.link_to_copy(reading.urls, domains)
+    except ValueError:
+        link = None
+    if link is None or not can_show(link, reading.origin, domains):
+        return "Open the email in your own mailbox to use its link.", ""
+    return "To use the link in this email, copy this address into your web browser:", link
+
+
+def _words(message: EmailMessage) -> str:
+    """The words of an email, to show. Raises if they can't be made out."""
+    part = message.get_body(preferencelist=("plain", "html"))
+    if part is None:
+        return ""
+    payload = part.get_payload(decode=True)
+    if not isinstance(payload, bytes):
+        return ""
+    content = decoded(payload, part.get_content_charset())
+    if len(content) > classifier.MAX_HTML:
+        content = content[: classifier.MAX_HTML] + "\n(Only the start is shown.)"
+    return html_to_text(content) if part.get_content_type() == "text/html" else content
+
+
+def _date_shown(message: Message, raw: bytes) -> str:
+    value = sender.raw_header(message, "Date") or parsing.top_header(raw, "Date")
+    try:
+        parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return value  # shown as it is
+    except Exception:  # one the page would fail on
+        return ""
+    return value
+
+
+MISSING_FILE = "This email's file is missing from this computer."
 
 
 def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
@@ -623,32 +760,46 @@ def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
     ).fetchone()
     if row is None:
         raise ProfileError("That message isn't part of this case.")
-    raw = _evidence_path(profile, row["path"]).read_bytes()
-    parsed: EmailMessage = email.message_from_bytes(raw, policy=email.policy.default)
-    body_part = parsed.get_body(preferencelist=("plain", "html"))
-    body = ""
-    if body_part is not None:
-        content = body_part.get_content()
-        body = html_to_text(content) if body_part.get_content_type() == "text/html" else content
+    try:
+        raw = _evidence_path(profile, row["path"]).read_bytes()
+    except OSError:  # deleted, or somebody else's program has it
+        return ReadableMessage(
+            subject=row["subject"] or "",
+            sender=row["sender"] or "",
+            to="",
+            date="",
+            body=MISSING_FILE,
+            sha256=row["sha256"],
+            verified=False,
+            missing=True,
+        )
+    body = "(Stealth couldn't read this email. Open it in your own mailbox to read it.)"
+    # Nothing an email holds may stop the page being drawn, so its headers are read as they
+    # arrived, and any failure is only that part's.
+    message = Message()
+    with suppress(Exception):
+        message = parsing.parse(raw)
+        body = _words(message)
+    reading = reading_of(row) if row["direction"] == "in" and row["classification"] else None
+    link_note, link = link_to_use(case, reading)
     return ReadableMessage(
-        subject=str(parsed.get("Subject", "")),
-        sender=str(parsed.get("From", "")),
-        to=str(parsed.get("To", "")),
-        date=str(parsed.get("Date", "")),
+        subject=sender.shown(message, "Subject") or parsing.top_header(raw, "Subject"),
+        sender=sender.shown(message, "From") or parsing.top_header(raw, "From"),
+        to=sender.shown(message, "To") or parsing.top_header(raw, "To"),
+        date=_date_shown(message, raw),
         body=body.strip() or "(This message has no readable text.)",
         sha256=row["sha256"],
         verified=hashlib.sha256(raw).hexdigest() == row["sha256"],
+        warning=reading.origin.warning if reading else "",
+        link_note=link_note,
+        link=link,
     )
 
 
 def latest_reply(profile: Profile, case: Case) -> ReadableMessage | None:
-    """The newest reply, shown where the person decides what it meant."""
-    row = profile.conn.execute(
-        "SELECT id FROM message WHERE case_id = ? AND direction = 'in' AND kind = 'reply' "
-        "ORDER BY occurred_at DESC, id DESC LIMIT 1",
-        (case.id,),
-    ).fetchone()
-    return readable(profile, case, row["id"]) if row else None
+    """The reply to deal with, shown where the person decides what it meant."""
+    message_id = message_to_read(profile, case)
+    return readable(profile, case, message_id) if message_id else None
 
 
 def evidence_pack(profile: Profile, case: Case) -> bytes:
@@ -818,6 +969,9 @@ class Step:
     tone: str  # "good", "waiting", "action", "problem", "accent" or ""
     glyph: str
     message_id: int | None = None
+    # The latest email, if it says the letter didn't arrive and carries nothing of ours: anyone
+    # could have sent it, so the person is told and nothing else happens.
+    doubtful: ReadableMessage | None = None
 
 
 def _look(entry: Entry) -> tuple[str, str]:
@@ -865,8 +1019,24 @@ def story(profile: Profile, case: Case) -> list[Step]:
         for e in entries
         if e.message_id and e.who != "Stealth"
     }
+    # An email that says our letter didn't arrive: the one the person is asked about, or else
+    # the newest of all, if they haven't been asked about any.
+    latest = messages(profile, case)[-1:]
+    doubtful = waiting.unsure_bounce(profile.conn, case)
+    if (
+        doubtful is None
+        and latest
+        and latest[0]["kind"] == "unmatched_bounce"
+        and not any(e.text == EVENT_TEXT[waiting.BOUNCE_ANSWERED] for e in entries)
+        and not any(e.text == "You said that email could be ignored" for e in entries)
+    ):
+        doubtful = latest[0]["id"]
     steps = []
+    opening, before = EVENT_TEXT["link_opening"], ""
     for entry in entries:
+        again, before = entry.text == before == opening, entry.text
+        if again:
+            continue  # one link, by way of a page or two
         change = entry.text.startswith("Now: ")
         minute = entry.at.replace(second=0, microsecond=0)
         if change and minutes.get(minute):
@@ -894,6 +1064,9 @@ def story(profile: Profile, case: Case) -> list[Step]:
                 tone=tone,
                 glyph=glyph,
                 message_id=entry.message_id,
+                doubtful=readable(profile, case, doubtful)
+                if doubtful and entry.message_id == doubtful
+                else None,
             )
         )
     steps.reverse()

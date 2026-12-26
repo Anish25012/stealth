@@ -8,7 +8,7 @@ from datetime import timedelta
 
 import pytest
 
-from stealth import addresses, autopilot, cycle, followups
+from stealth import addresses, autopilot, cycle, followups, unsure
 from stealth.cases import engine
 from stealth.cases.state import Status, all_cases, find_case, transition
 from stealth.core.errors import MailAuthError, MailConnectionError, MailSendError
@@ -306,8 +306,12 @@ def test_a_mailbox_that_is_not_working_is_tried_no_more_than_the_day_has_room_fo
         mailbox = Failing(error)
         sent, failed = followups.send_due(profile, mailbox, NO_SLEEP)
         assert sent == []
-        assert len(mailbox.asked) == 2
-        assert len(failed) == 2
+        # A line that drops says nothing about whether the email went, so it is asked about. One
+        # question is enough: the rest wait for a line that works.
+        dropped = error is MailConnectionError
+        assert len(mailbox.asked) == (1 if dropped else 2)
+        assert len(failed) == (0 if dropped else 2)
+        assert len(unsure.on_its_way(profile)) == (1 if dropped else 0)
 
 
 def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeypatch):
@@ -326,8 +330,9 @@ def test_answers_that_may_have_gone_count_towards_the_days_room(profile, monkeyp
             raise smtplib.SMTPServerDisconnected("The line dropped.")
 
         monkeypatch.setattr(smtplib.SMTP, "data", send_then_lose_the_line)
-        sent, failed = followups.send_due(profile, w.transport, NO_SLEEP)
-        assert sent == [] and len(failed) == 2
+        for _ in range(3):  # each check ends its answers at the first that may have gone
+            assert followups.send_due(profile, w.transport, NO_SLEEP) == ([], [])
+        assert len(unsure.on_its_way(profile)) == 2
         assert len(smtp.delivered) - before == 2
 
 
@@ -699,6 +704,7 @@ def test_a_named_controller_is_written_to_with_name_and_email_only(profile):
         world = make_world(profile, smtp, imap, site=site)
         report = answer(world, NAMED)
         assert report.addresses.redirected
+        assert report.inbox.replies and report.to_read == []  # nothing of theirs is left to read
         letter = flat(world.bodies_to("privacy@retail.example")[-1])
         assert "Name: Test Person" in letter and "Phone:" not in letter and "Address:" not in letter
         assert world.case().status is Status.NO_DATA  # they only process it for Retail
@@ -1631,9 +1637,9 @@ def test_a_very_long_reply_is_read_quickly():
     import time
 
     for words in ("we don't really have ", "we we we we ", "there is nothing else that you "):
-        started = time.perf_counter()
+        started = time.process_time()  # the work itself, however busy the computer is
         classifier.WHAT_THEY_HAVE.search(words * 20000 + "x")
-        assert time.perf_counter() - started < 2
+        assert time.process_time() - started < 2
 
 
 @pytest.mark.parametrize("text", DELETED_WITH_A_DOUBT + SAYS_MORE_THAN_MARKETING)

@@ -4,18 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
+from datetime import datetime
 from email.message import EmailMessage
+from functools import partial
 
 from stealth import autopilot
-from stealth.cases import engine
+from stealth.cases import deliveries, engine
+from stealth.cases import waiting as in_question
+from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, get_case, transition
 from stealth.core import clock
-from stealth.core.errors import ProfileError, StealthError
+from stealth.core.errors import MayHaveGoneError, ProfileError, StealthError
+from stealth.core.watch import SEND_SECONDS, Stopped, Watch
 from stealth.db import events
+from stealth.db.connection import one_step
 from stealth.inbox import classifier
 from stealth.inbox.responses import latest_reading
 from stealth.mail import providers
-from stealth.mail.base import Mailbox, Transport
+from stealth.mail.base import Mailbox, Transport, get_ready, let_go
 from stealth.mail.smtp_imap import ImapMailbox, SmtpTransport
 from stealth.profiles.models import MailAccount
 from stealth.profiles.store import Profile
@@ -97,7 +103,10 @@ def _wanted(profile: Profile, case: Case) -> Wanted | None:
         return None
     reading = latest_reading(profile, case)
     if not (
-        reading and reading.kind == classifier.SENDER_ONLY and reading.confident and reading.proven
+        reading
+        and reading.kind == classifier.SENDER_ONLY
+        and reading.confident
+        and reading.origin.counts
     ):
         return None
     first = profile.conn.execute(
@@ -199,73 +208,176 @@ def message_for(profile: Profile, case: Case, account: MailAccount) -> EmailMess
 
 
 def send_queued(
-    profile: Profile, open_transport: Callable[[MailAccount], Transport], sleep: engine.Sleep
+    profile: Profile,
+    open_transport: Callable[[MailAccount], Transport],
+    sleep: engine.Sleep,
+    watch: Watch | None = None,
 ) -> tuple[list[str], list[str], int]:
+    """As `emails.send_queued`, and like it, one that may have gone ends the run."""
+    watch = watch or Watch(sleep)
     conn = profile.conn
     sent: list[str] = []
     failed: list[str] = []
     law = engine.jurisdiction_of(profile)
     pending = "SELECT case_id, address FROM sender_request WHERE state = 'queued' ORDER BY rowid"
-    attempted = False
+
+    def room() -> bool:
+        # One that was turned away uses one of the day's places too.
+        used = engine.sent_today(profile, law) + len(failed)
+        return used < profile.settings().daily_send_limit
 
     def ready(case: Case, address: str) -> bool:
         item = _wanted(profile, case)
+        return bool(item and address.lower() in {a.lower() for a in item.connected} and room())
+
+    listed = conn.execute(pending).fetchall()
+    for number, (case_id, address) in enumerate(listed):
+        delay = profile.settings().send_delay_seconds
+        watch.progress(number, len(listed), delay + SEND_SECONDS)
+        if not watch.next_email(delay, room=room()):
+            break
+        case = get_case(conn, case_id)
+        try:
+            with one_step(conn):
+                case = get_case(conn, case_id)
+                if not ready(case, address) or in_question.unsure_bounce(conn, case) is not None:
+                    continue
+                by_autopilot = autopilot.asked_for(profile, case_id, address)
+                account = next(
+                    a for a in connected(profile) if a.address.lower() == address.lower()
+                )
+                message, transport = message_for(profile, case, account), open_transport(account)
+        except StealthError:
+            failed.append(case.broker_name)
+            continue
+        except Exception as exc:
+            keep_to(exc, "a request from another address couldn't be written")
+            failed.append(case.broker_name)
+            continue
+        try:
+            get_ready(transport)
+            # Saved before it goes: if Stealth stops before the record that it went, it stays
+            # "sending", which means it may have gone, and it is never sent again by itself.
+            if not _take(profile, case, address, message, room):
+                continue  # taken by another sender, or the case has moved on, or the day is full
+            watch.sent()
+            engine._deliver(
+                profile,
+                case,
+                message,
+                "sender_request",
+                transport,
+                account,
+                record=partial(went, profile, case, address),
+                put_back=partial(_give_back, profile, case, address),
+                may_go=lambda its_own=by_autopilot: (  # type: ignore[misc]
+                    watch.carry_on()
+                    and (
+                        not its_own
+                        or (not watch.autopilot_off() and autopilot.is_on(profile.settings()))
+                    )
+                ),
+            )
+        except Stopped:
+            raise
+        except deliveries.CalledOffError:
+            continue  # it goes back to the person
+        except MayHaveGoneError:
+            watch.in_doubt = True
+            break
+        except StealthError:
+            failed.append(case.broker_name)
+            continue
+        except Exception as exc:
+            keep_to(exc, "a request from another address couldn't be sent")
+            failed.append(case.broker_name)
+            continue
+        finally:
+            let_go(transport)
+        sent.append(case.broker_name)
+    return sent, failed, len(conn.execute(pending).fetchall())
+
+
+def _take(
+    profile: Profile, case: Case, address: str, message: EmailMessage, room: Callable[[], bool]
+) -> bool:
+    with one_step(profile.conn):
         return bool(
-            item
-            and address.lower() in {a.lower() for a in item.connected}
-            and engine.sent_today(profile, law) < profile.settings().daily_send_limit
+            get_case(profile.conn, case.id) == case
+            and room()
+            and profile.conn.execute(
+                "UPDATE sender_request SET state = 'sending', sent_at = ?, raw = ? "
+                "WHERE case_id = ? AND address = ? AND state = 'queued'",
+                (clock.now().isoformat(), message.as_bytes(), case.id, address),
+            ).rowcount
         )
 
-    for case_id, address in conn.execute(pending).fetchall():
-        if attempted and engine.sent_today(profile, law) < profile.settings().daily_send_limit:
-            sleep(profile.settings().send_delay_seconds)
-            attempted = False
-        with conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if not ready(get_case(conn, case_id), address):
-                continue
-            if not conn.execute(
-                "UPDATE sender_request SET state = 'sending', sent_at = ? "
-                "WHERE case_id = ? AND address = ? AND state = 'queued'",
-                (clock.now().isoformat(), case_id, address),
-            ).rowcount:
-                continue
-            # Commit before delivery. Only undo the claim inside the locked recheck.
-            conn.commit()
-            conn.execute("BEGIN IMMEDIATE")
-            pair = (case_id, address)
-            conn.execute(
-                "UPDATE sender_request SET state = 'queued', sent_at = NULL "
-                "WHERE case_id = ? AND address = ?",
-                pair,
+
+def _give_back(profile: Profile, case: Case, address: str) -> bool:
+    """It didn't go, or it is to go again."""
+    return bool(
+        profile.conn.execute(
+            "UPDATE sender_request SET state = 'queued', sent_at = NULL, raw = NULL "
+            "WHERE case_id = ? AND address = ? AND state = 'sending'",
+            (case.id, address),
+        ).rowcount
+    )
+
+
+def went(profile: Profile, case: Case, address: str, *, actor: str = "stealth") -> None:
+    """A request from another of the person's addresses has gone: the company has a new letter
+    to answer, so a reply waiting to be read no longer is."""
+    conn = profile.conn
+    conn.execute(
+        "UPDATE sender_request SET state = 'sent', raw = NULL, sent_at = COALESCE(sent_at, ?) "
+        "WHERE case_id = ? AND address = ? AND state IN ('sending', 'queued')",
+        (clock.now().isoformat(), case.id, address),
+    )
+    events.append(conn, "sender_request_sent", case_id=case.id, actor=actor, address=address)
+    now = get_case(conn, case.id)
+    if now.status is Status.REPLIED and now.round == case.round:
+        reason = "wrote again from your other address"
+        transition(conn, now, Status.SENT, actor=actor, reason=reason)
+        if actor != "you":
+            autopilot.record(profile, now, "response", reason)
+
+
+@dataclass(frozen=True)
+class Sending:
+    """One request that is being sent, or may have gone."""
+
+    case: Case
+    address: str
+    at: datetime | None
+    raw: bytes | None  # the email itself
+
+
+def unsure(profile: Profile, *, on_the_way: bool = False) -> list[Sending]:
+    """Requests that were being sent when Stealth stopped, or that the mail server never
+    answered about: they may have gone, so they are never sent again by themselves. Or,
+    `on_the_way`, those being sent right now."""
+    found = []
+    for row in profile.conn.execute(
+        "SELECT case_id, address, sent_at, raw FROM sender_request WHERE state = 'sending' "
+        "ORDER BY rowid"
+    ).fetchall():
+        started = datetime.fromisoformat(row["sent_at"]) if row["sent_at"] else None
+        if deliveries.in_doubt(started) is not on_the_way:
+            case = get_case(profile.conn, row["case_id"])
+            found.append(Sending(case, row["address"], started, row["raw"]))
+    return found
+
+
+def retry(profile: Profile, case: Case, address: str) -> bool:
+    """The person's decision to send again a request that may or may not have gone."""
+    with one_step(profile.conn):
+        taken = (case.id, address) in [(s.case.id, s.address) for s in unsure(profile)]
+        if taken and _give_back(profile, case, address):
+            events.append(
+                profile.conn,
+                "sender_request_queued",
+                case_id=case.id,
+                actor="you",
+                addresses=[address],
             )
-            case = get_case(conn, case_id)
-            if not ready(case, address):
-                continue
-            account = next(a for a in connected(profile) if a.address.lower() == address.lower())
-            conn.execute(
-                "UPDATE sender_request SET state = 'sending', sent_at = ? "
-                "WHERE case_id = ? AND address = ?",
-                (clock.now().isoformat(), *pair),
-            )
-            attempted = True
-            try:
-                message = message_for(profile, case, account)
-                engine._deliver(
-                    profile, case, message, "sender_request", open_transport(account), account
-                )
-            except StealthError:
-                failed.append(case.broker_name)
-                continue
-            conn.execute(
-                "UPDATE sender_request SET state = 'sent', sent_at = ? "
-                "WHERE case_id = ? AND address = ?",
-                (clock.now().isoformat(), *pair),
-            )
-            events.append(conn, "sender_request_sent", case_id=case.id, address=address)
-            sent.append(case.broker_name)
-        if case.status is Status.REPLIED:
-            reason = "wrote again from your other address"
-            transition(conn, case, Status.SENT, reason=reason)
-            autopilot.record(profile, case, "response", reason)
-    return sent, failed, len(conn.execute(pending).fetchall())
+        return taken

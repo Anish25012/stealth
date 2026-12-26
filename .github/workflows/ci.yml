@@ -201,9 +201,9 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
-      FROM_VERSION: "0.4.1"
-      # Stealth-0.4.1-windows-setup.exe, from that release's signed SHA256SUMS.
-      FROM_SHA256: 3a87f568f6d34c46309b10ee3084f7358327d9e32913eacce984e6994ac75fa4
+      FROM_VERSION: "0.5.0"
+      # Stealth-0.5.0-windows-setup.exe, from that release's signed SHA256SUMS.
+      FROM_SHA256: 4dba7c7a388dc97ec44b95622265f6f43d6bae05855e72590e0acaf48f2e4eff
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4
