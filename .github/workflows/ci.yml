@@ -195,15 +195,16 @@ jobs:
   # every email it sends goes to mail servers on the machine itself, which pass nothing on.
   # The same day is spent with the released version too, on a copy, to show what changed.
   # A release waits for this. The report and every email are kept as the `upgrade-check`
-  # artifact. When a version is released, move FROM_VERSION and FROM_SHA256 on to it.
+  # artifact. When a version is released, move FROM_VERSION and FROM_SHA256 on to it in the
+  # change that gives the next version its number: an update to the same version is refused.
   upgrade:
     needs: package
     runs-on: windows-latest
     timeout-minutes: 120
     env:
-      FROM_VERSION: "0.5.2"
-      # Stealth-0.5.2-windows-setup.exe, from that release's signed SHA256SUMS.
-      FROM_SHA256: c0212651b89732119fde345bacfbdd45a1ac6fa20c534beadb8ecd6c00d41363
+      FROM_VERSION: "0.5.1"
+      # Stealth-0.5.1-windows-setup.exe, from that release's signed SHA256SUMS.
+      FROM_SHA256: 236f84647fb57d5234295b5d67b648d6a4b09e1228873a002f2a425a5053c349
     steps:
       - uses: actions/checkout@v4
       - uses: actions/checkout@v4

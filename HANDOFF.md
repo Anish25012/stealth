@@ -160,8 +160,12 @@ replies taken for old ones if the new one's numbers and UIDVALIDITY repeat the o
 
 **How it was released.** As 0.5.1 was (below): pull request, GitHub's runs, the
 `upgrade-check` report read, merge, tag, the draft's files checked with the last release's
-code and key, publish, the after-publish check, then `FROM_VERSION` and `FROM_SHA256` moved
-on to 0.5.2 in `.github/workflows/ci.yml`.
+code and key, publish, the after-publish check.
+
+**For whoever starts 0.5.3:** in the change that sets the version to 0.5.3, move
+`FROM_VERSION` to 0.5.2 and `FROM_SHA256` to the hash above in `.github/workflows/ci.yml`.
+Not before: while `main` is still 0.5.2 the check stops with "still 0.5.2 after the update"
+(tried on pull request #49, and taken out again).
 
 ## 0.5.1 is live: 26 December 2026
 
