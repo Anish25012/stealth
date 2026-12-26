@@ -16,7 +16,7 @@ below.
 
 **What it is.** The speed work, and nothing else: no change to what Stealth sends or how
 it reads replies. Branch `release-0.5.2`, worktree `C:\Users\anish\projects\stealth-052`,
-made from `main` after 0.5.1 (a8a7aaf). Not pushed yet.
+made from `main` after 0.5.1 (a8a7aaf).
 
 **Done.**
 
@@ -39,44 +39,95 @@ made from `main` after 0.5.1 (a8a7aaf). Not pushed yet.
 
 **Measured in the real window on the laptop** (150 made-up companies with four months of
 history, `tools/big_profile.py`; ms from the pointer going down to the first frame of the
-new page; typical then worst of 10; script
-`C:\Users\anish\AppData\Local\Temp\claude\s\103895546114\scratchpad\timing-052.sh`):
+new page; typical then worst of 10; 0.5.2 at 3d228b8, after both rounds of fixes;
+`python tools/page_timer.py <profile> --only window --only window-check --runs 10`; it
+opens the real window):
 
 | Page | 0.5.1 idle | 0.5.2 idle | 0.5.1 in a check | 0.5.2 in a check |
 |------|-----------|-----------|------------------|------------------|
-| Dashboard | 512 / 567 | 87 / 105 | 535 / 548 | 102 / 230 |
-| Requests | 535 / 561 | 104 / 136 | 550 / 703 | 115 / 131 |
-| Data brokers | 1402 / 1419 | 101 / 113 | 1844 / 2467 | 112 / 147 |
-| Exposure | 461 / 477 | 69 / 75 | 488 / 629 | 76 / 126 |
-| Protect yourself | 411 / 418 | 68 / 71 | 418 / 499 | 70 / 101 |
-| Needs you | 447 / 454 | 68 / 80 | 453 / 522 | 72 / 81 |
-| Reports | 553 / 567 | 99 / 131 | 608 / 933 | 104 / 147 |
-| Settings | 433 / 469 | 73 / 92 | 443 / 595 | 90 / 130 |
-| Help | 398 / 421 | 49 / 54 | 404 / 484 | 50 / 91 |
-| Requests to a company | 468 / 471 | 67 / 77 | 490 / 607 | 92 / 141 |
-| Back to Requests | 524 / 541 | 41 / 64 | 540 / 752 | 38 / 49 |
-| A company to a message | 404 / 417 | 51 / 63 | 395 / 459 | 44 / 65 |
-| Needs you to one by one | 433 / 454 | 47 / 48 | 432 / 583 | 48 / 55 |
-| Reports to a month | 456 / 473 | 93 / 133 | 468 / 489 | 99 / 142 |
-| Settings to Your details | 594 / 599 | 241 / 245 | 678 / 744 | 312 / 467 |
+| Dashboard | 512 / 567 | 87 / 96 | 535 / 548 | 88 / 110 |
+| Requests | 535 / 561 | 110 / 119 | 550 / 703 | 127 / 187 |
+| Data brokers | 1402 / 1419 | 107 / 109 | 1844 / 2467 | 123 / 160 |
+| Exposure | 461 / 477 | 76 / 112 | 488 / 629 | 85 / 124 |
+| Protect yourself | 411 / 418 | 67 / 75 | 418 / 499 | 76 / 94 |
+| Needs you | 447 / 454 | 74 / 98 | 453 / 522 | 74 / 86 |
+| Reports | 553 / 567 | 101 / 112 | 608 / 933 | 116 / 161 |
+| Settings | 433 / 469 | 70 / 76 | 443 / 595 | 77 / 109 |
+| Help | 398 / 421 | 51 / 54 | 404 / 484 | 55 / 90 |
+| Requests to a company | 468 / 471 | 73 / 112 | 490 / 607 | 86 / 186 |
+| Back to Requests | 524 / 541 | 48 / 58 | 540 / 752 | 39 / 43 |
+| A company to a message | 404 / 417 | 59 / 67 | 395 / 459 | 46 / 78 |
+| Needs you to one by one | 433 / 454 | 48 / 50 | 432 / 583 | 49 / 64 |
+| Reports to a month | 456 / 473 | 99 / 125 | 468 / 489 | 105 / 110 |
+| Settings to Your details | 594 / 599 | 57 / 63 | 678 / 744 | 81 / 121 |
 
-(Your details was measured before its fix; to be timed again.) Against the target (under
-100 ms typical, under 200 ms at worst, also in a check): most pages meet it; Requests,
-Data brokers and, in a check, the Dashboard and Reports are a few ms over 100 typical, and
-the Dashboard's worst in a check was 230.
+Against the target (under 100 ms typical, under 200 ms at worst, also in a check): every
+worst time is under 200 (the highest is 187, Requests in a check). Typical times are under
+100 except the three pages with a 150-line table or list: Requests (110 idle, 127 in a
+check), Data brokers (107, 123) and Reports (101, 116), and a month's report in a check
+(105). What is left there is the browser drawing 150 rows (about 40 ms) and Python making
+them. The timer presses and lets go at once; a real press is held 80 to 120 ms, and the
+page is asked for when the button comes up, so a person feels that much more.
 
-**In progress.** Three fresh testers on the big profile, dark and light (a normal user, a
-designer, a speed reviewer), through
-`C:\Users\anish\AppData\Local\Temp\claude\s\103895546114\scratchpad\lab052\big_lab.py`.
-Two rounds at most.
+**The three testers, two rounds (fresh Claude agents each round; Codex in cooldown).**
 
-**Next, in order.** Fix what the testers find, worst first; second round with fresh
-testers if the first found anything a person would notice; time every page again on a
-quiet machine; whole suite; push `release-0.5.2`, open the pull request, read the
-`upgrade-check` report (0.5.1 to 0.5.2 with the real installers: the two versions must
-send exactly the same emails); if every check passes, merge, tag `v0.5.2`, check the
-release's files with 0.5.1's code and key, publish (the maintainer's yes of 24 December
-covers 0.5.2). Then move `FROM_VERSION` on again.
+- Round one (at 616ec8d): no blockers. Fixed in aa18168: the "Checking for replies" note
+  pushed the light/dark switch towards the middle of the top bar (also in released 0.5.1);
+  search boxes and sort menus not matching the list after Back; "Saved" following to the
+  next page; open sections fading in again on Back; focus leaving the search box after
+  Enter; a whole page restored by the browser not brought up to date; templates made ready
+  a second after starting (`server._warm_up`: first visits cost 150 to 550 ms); the
+  Autopilot-off note worked out on every Dashboard and Settings view; "in 14 March 2023".
+- Round two (at aa18168): no blockers. Fixed in 3d228b8: a button at the end of a list
+  line that waits for a check had its note put beside it, which squeezed the line and made
+  Your details scroll sideways (in released 0.5.1 too; `placeNote`); Settings gone back to
+  showed a switch changed and never saved, or the value from between two saves
+  (`data-as-saved`, `asSaved`); "You left that page before it was done" removed with
+  "Saved"; People could show a deleted person's two sidebar numbers (`nav_seen` now tied
+  to the person); going back to an error page showed `{"detail":"Method Not Allowed"}`
+  (a GET to a form's address now goes to the Dashboard); open sections fading in on every
+  visit to Protect yourself; Activity showing "form" as a title; letters typed while a
+  search loads; `emails._names` hardened. Each fix has a test that fails without it.
+- Whole suite after round two: one failure, `test_bounces.py::
+  test_giving_up_after_days_of_trying_is_a_bounce[gmail]`, a random flake in the test (it
+  rewrote "550" inside the letter's random reference); the test is fixed, 3/3 alone before
+  and the file passes after. ruff, ruff format, mypy pass. The six held-back switches are
+  still `False`.
+
+**Left for later (found by the testers, not fixed in 0.5.2).**
+
+- Speed: ask for a sidebar page when the pointer goes down, not when it comes up (hides
+  80 to 120 ms of a real press; keep it to the sidebar, since `GET /cases/<id>` clears a
+  form's confirmation); clicks abandoned in a row still cost full server time each (one
+  abandoned 130 ms, five 479 ms: let in-place requests through one at a time and skip the
+  ones whose caller has gone); draw only the first 50 rows of a long table, with "Show
+  all" (300+ companies would miss the target: Requests is estimated at 205 ms server time
+  with 500); `waiting.later_replies` builds a second `Mail` on every page (3 to 4 ms);
+  `cases` is read 5 times on the Dashboard and Settings; `tools/page_timer.py --only
+  server-check` can stop with `ConnectionAbortedError`.
+- Whether WebView2 keeps whole pages in memory for Back was not tried in the real window.
+- Wording and behaviour that isn't about speed: the Dashboard's "In progress" (69) and the
+  Requests filter (54) count differently, and "Waiting on you" (63) differs from the
+  sidebar (55); "about 297 minutes in all"; "Quick clicks: about a minute each" over a
+  3-minute item; "Connect it" under Needs you leads only to the top of Your details; "This
+  email has a link that Stealth won't show you" sits under text that shows the address;
+  Skip on a company's page asks nothing first; "Don't add them" lands on Add a company
+  with no message; "Nothing is sent until you've seen the letter" on Add a company reads
+  wrongly with Autopilot on; a recovery step ticked but not saved looks done under
+  "Saved"; in "Delete <person>?", Enter closes the box and deletes nothing, silently; Back
+  after deleting a recovery log is a red page with "Go back and try again"; Activity shows
+  only the newest 200 entries and doesn't say so; deleting a recovery log says "Saved";
+  deleting a person or adding an email says nothing; two Cancel buttons while "Delete for
+  good" waits; a month's report at 1024 x 640 and 150% breaks "They asked for ID" rows one
+  word a line (in 0.5.0 too); Sent automatically's date column wraps; Find my old accounts
+  and Sent automatically have no back link; a row marked new could rise again on Back
+  (now cleared); jargon in places ("tamper-evident log", "SHA-256", "09:00 UTC").
+
+**Next, in order.** Push `release-0.5.2`, open the pull request, read the `upgrade-check`
+report (0.5.1 to 0.5.2 with the real installers: the two versions must send exactly the
+same emails); if every check passes, merge, tag `v0.5.2`, check the release's files with
+0.5.1's code and key, publish (the maintainer's yes of 24 December covers 0.5.2). Then
+move `FROM_VERSION` on again. Codex is to look at 0.5.1 and 0.5.2 afterwards.
 
 ## 0.5.1 is live: 26 December 2026
 
