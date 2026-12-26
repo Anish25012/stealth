@@ -1547,12 +1547,11 @@ def test_our_own_copy_isnt_an_answer(echo):
 
 
 def test_what_came_meanwhile_is_read_again_once_the_person_says_it_went(echo):
-    """A reply that carries nothing to prove it (another subject, no Message-ID of ours): stored
-    against the letter that was still "to be sent", and read as nothing."""
-    case = echo.case("echo")
+    """A reply that carries nothing to prove it (another subject, no reference and no Message-ID
+    of ours): stored against the letter that was still "to be sent", and read as nothing."""
     answer = EmailMessage()
     answer["From"], answer["To"] = "privacy@echo.example", "test.person@example.org"
-    answer["Subject"] = f"Your request [Ref {case.ref}]"
+    answer["Subject"] = "Your request"
     answer["Date"], answer["Message-ID"] = format_datetime(clock.now()), "<answer@echo.example>"
     answer.set_content(DELETED)
     echo.imap.add(checked_by_gmail(answer.as_bytes(), "echo.example"))
