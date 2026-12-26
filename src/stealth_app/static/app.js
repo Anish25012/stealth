@@ -298,7 +298,13 @@ function placeNote(form, button, note) {
   // Right under the button pressed, or under the form if its buttons have no row of their own.
   document.querySelectorAll(".called-off").forEach((old) => old.remove());
   const row = button?.closest(".button-row");
-  (row && row !== form && form.contains(row) ? row : form).after(note);
+  const under = row && row !== form && form.contains(row) ? row : form;
+  // A button at the end of a line in a list: the note is the line's last part, on a line of
+  // its own (app.css). Beside the button, it took the line's room and squeezed its words to
+  // one a line.
+  const line = under.closest(".row:not(a)");
+  if (line) line.append(note);
+  else under.after(note);
 }
 // The page for a form that was sent but had to wait: it goes again by itself when it can. Not
 // for ever, though, if it keeps coming back here: then it's up to "Try again". And never by
@@ -383,6 +389,8 @@ addEventListener("pageshow", (event) => {
   }
   const back = event.persisted || performance.getEntriesByType("navigation")[0]?.type === "back_forward";
   const [path, index] = place.split(" ");
+  // (Back from "that didn't work" is the exception: what was entered is there to put right.)
+  if (back && path !== location.pathname) asSaved(document);
   if (!back || path !== location.pathname || document.activeElement !== document.body) return;
   const form = document.forms[Number(index)];
   const field =
@@ -932,11 +940,21 @@ function keep() {
 }
 
 // A page gone back to shows what its address asks for: a search box or a sort menu that was
-// changed on the way out goes back to what the list beside it shows. And what was open is
-// simply open, without opening again.
+// changed on the way out goes back to what the list beside it shows.
 function asLeft(main) {
   main.querySelectorAll("form").forEach((form) => form.method === "get" && form.reset());
-  main.querySelectorAll("details[open]").forEach((open) => (open.dataset.shown = ""));
+  asSaved(main);
+  main.querySelectorAll(".fresh").forEach((row) => row.classList.remove("fresh")); // new then
+}
+// A section that is open as its page arrives is simply open: opening is for a press.
+function shownOpen(within) {
+  within.querySelectorAll("details[open]").forEach((open) => (open.dataset.shown = ""));
+}
+shownOpen(document);
+// A switch says how things are. Gone back to, it shows what is saved: not a change that was
+// never saved, nor one that was saved and has been changed again since.
+function asSaved(within) {
+  within.querySelectorAll("form[data-as-saved]").forEach((form) => form.reset());
 }
 document.addEventListener(
   "toggle",
@@ -959,13 +977,15 @@ function put(page) {
     form.removeAttribute("aria-busy");
   });
   document.documentElement.classList.remove("arriving"); // only the first page does
-  // What was said about the page being left ("Saved") isn't about the next one.
-  document.querySelectorAll(".toasts:not(.static) .toast").forEach((said) => said.remove());
+  // What was said about the page being left ("Saved") isn't about the next one. Anything else
+  // ("You left that page before it was done") is news that is nowhere else: it stays its time.
+  document.querySelectorAll(".toasts:not(.static) .toast:has(.tone-good)").forEach((said) => said.remove());
   scrolled.clear();
   shown = page.address;
   chosen = page.link;
   pressed = false;
   mark(chosen); // before the content changes, while there is nothing to lay out again
+  shownOpen(page.main);
   main.replaceWith(page.main);
   document.querySelector(".toolbar-start")?.replaceChildren(...page.start);
   document.querySelector('.theme-switch input[name="back"]')?.setAttribute("value", location.pathname);
@@ -1013,6 +1033,8 @@ async function go(url, id, field) {
   if (!found) return void whole(url, id);
   const { doc, at } = found;
   const hash = new URL(url).hash;
+  const typing = document.activeElement;
+  const typed = field && typing?.name === field && typing.localName === "input" ? typing.value : null;
   halt();
   keep();
   if (id) {
@@ -1040,6 +1062,7 @@ async function go(url, id, field) {
   const box = !spot && field && document.querySelector(`main form [name="${CSS.escape(field)}"]`);
   land(spot || box);
   if (box && typeof box.value === "string" && box.setSelectionRange) {
+    if (typed !== null && box.localName === "input") box.value = typed; // typed since it was sent
     try {
       box.setSelectionRange(box.value.length, box.value.length); // carry on typing at the end
     } catch {
@@ -1225,5 +1248,4 @@ addEventListener("pageshow", (event) => {
   // The browser kept the whole page in memory and shows it as it was: see whether it still is.
   settle();
   if (swaps) refresh();
-  else afresh();
 });

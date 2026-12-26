@@ -628,6 +628,66 @@ def test_what_was_open_isnt_opened_again_and_what_was_said_stays_behind(page):
     assert stamped(page) and page.problems == []
 
 
+def test_settings_gone_back_to_shows_what_is_saved_not_a_change_never_saved(page):
+    open_page(page, "/settings")
+    saved = page.is_checked("#f-autopilot")
+    page.click("#f-autopilot")  # and no Save
+    assert page.is_checked("#f-autopilot") is not saved
+    page.click('.sidebar .nav a[href="/help"]')
+    there(page, "/help")
+    page.evaluate("history.back()")
+    page.wait_for_function("() => document.title.startsWith('Settings')")
+    assert page.is_checked("#f-autopilot") is saved
+    page.wait_for_timeout(400)  # nor once the page has been brought up to date
+    assert page.is_checked("#f-autopilot") is saved and stamped(page)
+
+
+def test_a_setting_saved_twice_isnt_shown_as_it_was_in_between(page):
+    """The browser puts a form back as it was left. Left at "on" and since saved as "off", the
+    switch said "on": for Autopilot, the opposite of what Stealth was doing."""
+    box, save = "#f-auto_complaints", 'form[action="/settings/complaints"] button[type=submit]'
+    page.goto(page.base + "/settings")
+    saved = page.is_checked(box)
+    for _ in range(2):  # changed and saved, then changed back and saved
+        page.click(box)
+        with page.expect_navigation():
+            page.click(save)
+    assert page.is_checked(box) is saved
+    for _ in range(2):
+        with page.expect_navigation():
+            page.evaluate("history.back()")
+        page.wait_for_function("() => document.readyState === 'complete'")
+        page.wait_for_timeout(200)
+        assert page.is_checked(box) is saved
+
+
+def test_news_that_is_nowhere_else_outlasts_a_change_of_page(page):
+    open_page(page, "/cases")
+    page.evaluate("toast('Saved')")
+    page.evaluate("toast('You left that page before it was done.', 'waiting')")
+    page.click('.sidebar .nav a[href="/help"]')
+    there(page, "/help")
+    assert page.locator(".toast").count() == 1
+    assert "before it was done" in page.inner_text(".toast")
+
+
+def test_a_section_open_as_its_page_arrives_doesnt_open_before_your_eyes(page):
+    opening = (
+        "[...document.querySelectorAll('main details[open]')].flatMap((d) => "
+        "d.getAnimations({subtree: true})).filter((a) => a.animationName === 'reveal').length"
+    )
+    page.goto(page.base + "/protect")  # its first unfinished step arrives open
+    assert page.locator("main details[open]").count() > 0 and page.evaluate(opening) == 0
+    page.click('.sidebar .nav a[href="/help"]')
+    there(page, "/help")
+    page.click('.sidebar .nav a[href="/protect"]')
+    there(page, "/protect")
+    assert page.locator("main details[open]").count() > 0 and page.evaluate(opening) == 0
+    shut = page.locator("main details:not([open]) > summary").first
+    shut.click()  # opened by a press, it opens as ever
+    assert page.evaluate(opening) > 0
+
+
 LIVE = """<!doctype html><html lang="en-GB"><head><title>Step {n}</title>{meta}</head>
 <body class="{body}"><nav class="sidebar"><ul class="nav"></ul></nav><main id="main">
 <h1>Working</h1><p id="n">{n}</p></main></body></html>"""

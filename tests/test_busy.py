@@ -853,6 +853,43 @@ def test_the_note_never_moves_the_theme_switch_however_wide_the_window(tab, widt
         hold.release()
 
 
+IN_A_LINE = "main .row form:not([data-anytime]) button[type=submit]"
+
+
+@pytest.mark.parametrize("width", [1024, 1400])
+def test_a_button_at_the_end_of_a_line_waits_without_squeezing_the_line(tab, width):
+    """The note went in beside the button, took the line's room, and left its words one to a
+    line with the button on top of them (and the page scrolling sideways)."""
+    tab.set_viewport_size({"width": width, "height": 700})
+    tab.goto(tab.base + "/scan")  # "Open", at the end of each site's line
+    tab.wait_for_function("() => document.getAnimations().length === 0")
+    button = tab.locator(IN_A_LINE).first
+    line = button.locator("xpath=ancestor::*[contains(concat(' ', @class, ' '), ' row ')][1]")
+    places = """(row) => {
+      const top = row.getBoundingClientRect().top;  // wherever the page is scrolled to
+      return [...row.querySelectorAll(":scope > :not(.waiting-turn), .row-end > *")].map((e) => {
+        const at = e.getBoundingClientRect();
+        return [at.left, Math.round(at.top - top), at.width, at.height].join();
+      });
+    }"""
+    tall = line.bounding_box()["height"]
+    before = line.evaluate(places)
+    hold = tab.lock.take(READING)
+    try:
+        button.click()
+        note = tab.locator(".waiting-turn")
+        note.wait_for()
+        assert note.evaluate("(note) => note.parentElement.matches('.row')")
+        assert line.evaluate(places) == before  # nothing in the line has moved
+        assert tab.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert note.bounding_box()["y"] >= line.bounding_box()["y"] + tall - 20  # under it
+        note.locator("button").click()  # called off: nothing is changed
+        tab.wait_for_function("() => !document.querySelector('.waiting-turn')")
+    finally:
+        hold.release()
+    assert tab.problems == []
+
+
 def test_a_form_waits_on_the_same_page_and_then_saves_itself(tab):
     tab.goto(tab.base + "/details")
     assert tab.locator("[data-at-work]").inner_text() == ""

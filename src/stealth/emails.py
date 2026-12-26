@@ -273,7 +273,9 @@ def _names(path: Path, wanted: tuple[str, ...]) -> frozenset[str] | None:
     except OSError:
         return None
     key = (str(path), about.st_mtime_ns, about.st_size, wanted)
-    if key not in _NAMES:
+    try:
+        return _NAMES[key]
+    except KeyError:
         letter = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
         body = letter.get_body(preferencelist=("plain",))
         found = None
@@ -288,7 +290,7 @@ def _names(path: Path, wanted: tuple[str, ...]) -> frozenset[str] | None:
         if len(_NAMES) >= NAMES_KEPT:
             _NAMES.clear()
         _NAMES[key] = found
-    return _NAMES[key]
+        return found
 
 
 def _named(profile: Profile, letters: list[str], addresses: list[str]) -> set[str] | None:

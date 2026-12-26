@@ -280,6 +280,18 @@ def create_app(
         on_quit()
         return JSONResponse({"ok": True})
 
+    @app.exception_handler(405)
+    async def not_a_page(request: Request, exc: Exception) -> Response:
+        """Going back to the answer to a form asks for the form's own address, where there is
+        nothing to show: the first page, not a line of code."""
+        if request.method == "GET":
+            return RedirectResponse("/", status_code=303)
+        return JSONResponse(
+            {"detail": "Method Not Allowed"},
+            status_code=405,
+            headers=getattr(exc, "headers", None),
+        )
+
     @app.get("/static/{name}")
     def static_file(name: str) -> Response:
         return dashboard.static_response(name)

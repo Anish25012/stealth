@@ -323,3 +323,13 @@ def test_pages_while_another_thread_writes(client, store, profile):
         thread.join()
     assert not failed
     assert len(all_cases(profile.conn)) > 5
+
+
+def test_every_kind_of_letter_has_its_words_under_activity():
+    """Without them the page showed the kind's own name: "form"."""
+    from stealth import followups
+    from stealth_app import views
+
+    sent = {"request", "complaint", "response", "extra_email", "chase", *followups.NEW_KINDS}
+    sent.discard("phone")  # kept as an answer to their request
+    assert all(("out", kind) in views.MESSAGE_TEXT for kind in sent)

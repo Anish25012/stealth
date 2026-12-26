@@ -201,6 +201,14 @@ def offered_update(state: State) -> str | None:
 FULL_LOAD = ("/setup", "/settings/google", "/styleguide")
 
 
+def _on_show(state: State) -> str | None:
+    """Whose pages the window shows now; None if nobody's, or it can't be told."""
+    try:
+        return state.workspace.store.active_id()
+    except Exception:  # no profile yet, or the list can't be read: no numbers then
+        return None
+
+
 def render(
     request: Request,
     name: str,
@@ -216,8 +224,9 @@ def render(
             "/needs": tasks.count(tasks.for_profile(profile, brokers=state.workspace.brokers())),
             "/protect": len(alerts.open_alerts(profile)),
         }
-        state.nav_seen = (state.workspace, context["nav_counts"])
-    elif state.nav_seen and state.nav_seen[0] is state.workspace:
+        state.nav_seen = ((state.workspace, profile.id), context["nav_counts"])
+    elif state.nav_seen and state.nav_seen[0] == (state.workspace, _on_show(state)):
+        # A page about nobody in particular: the numbers last worked out for the person on show.
         context.setdefault("nav_counts", state.nav_seen[1])
     jurisdiction = views.jurisdiction_for(profile)
     page = TEMPLATES.get_template(name).render(
