@@ -563,7 +563,8 @@ def test_setup_and_downloads_are_never_swapped_in(page):
 def test_a_link_opened_with_a_key_held_is_the_browsers(page):
     open_page(page, "/")
     with page.context.expect_page() as other:
-        page.click('.sidebar .nav a[href="/help"]', modifiers=["Control"])
+        # Ctrl on Windows and Linux, Cmd on a Mac: the key that opens a link somewhere else.
+        page.click('.sidebar .nav a[href="/help"]', modifiers=["ControlOrMeta"])
     other.value.close()
     assert page.url == page.base + "/" and active(page) == ["/"]
 
