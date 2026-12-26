@@ -19,9 +19,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from typing import Any
 from urllib.parse import quote, urlsplit
 
-from stealth import addresses, autopilot, relevance, senders, unsure
+from stealth import addresses, autopilot, relevance, senders
 from stealth.cases import waiting
 from stealth.cases.state import Case, Status, get_case
 from stealth.custom import store as custom
@@ -30,7 +31,8 @@ from stealth.forms import flow
 from stealth.inbox import classifier, responses, sender, stuck, verify
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker, load_registry
-from stealth_app import views
+from stealth.scan import results
+from stealth_app import snapshot, views
 
 QUICK, DECISION, OPTIONAL = "quick", "decision", "optional"
 GROUPS: dict[str, tuple[str, str]] = {
@@ -85,13 +87,20 @@ def _case_url(case: Case) -> str:
 LINK_BUTTON = False
 
 
+def _history(profile: Profile, case: Case) -> list[dict[str, Any]]:
+    """`events.for_case`, read at once for every company whose task turns on them."""
+    snap = snapshot.of(profile)
+    found = snap.mail.events.get(case.id)
+    return events.for_case(snap.conn, case.id) if found is None else found
+
+
 def _link_left(profile: Profile, case: Case, reading: responses.Reading | None) -> str | None:
     """The confirmation link Autopilot left for the person, if that's the latest word on the
     case. It comes from the reply itself (the audit trail keeps no link, since links carry
     tokens), and only when there is exactly one candidate, over HTTPS."""
     if not LINK_BUTTON or reading is None:
         return None
-    for event in reversed(events.for_case(profile.conn, case.id)):
+    for event in reversed(_history(profile, case)):
         if event["type"] == "verify_skipped":
             break
         if event["type"] in ("reply_received", "status_changed", "autopilot"):
@@ -147,7 +156,7 @@ def _link_notes(profile: Profile, case: Case, reading: responses.Reading) -> lis
     """Why Stealth left the email's link, and how to use it."""
     note, link = views.link_to_use(case, reading)
     lines = [f"{note} {link}".strip()] if note else []
-    for event in reversed(events.for_case(profile.conn, case.id)):
+    for event in reversed(_history(profile, case)):
         if event["type"] == "verify_skipped":
             return [f"Why Stealth left the link for you: {event['payload'].get('reason')}.", *lines]
         if event["type"] == "reply_received":
@@ -178,9 +187,10 @@ def _who(name: str, reading: responses.Reading | None) -> str:
 
 
 def _reply(profile: Profile, row: views.Row) -> Task:
-    reading = responses.reading_to_show(profile, row.case)
+    mail = snapshot.of(profile).mail
+    reading = responses.reading_to_show(profile, row.case, mail)
     task = _about(profile, row, reading)
-    link = responses.link_to_confirm(profile, row.case)
+    link = responses.link_to_confirm(profile, row.case, mail)
     if link and reading and reading.kind != classifier.VERIFY_LINK:
         also = "An earlier email of theirs asks you to click a link, and is waiting too."
         task = replace(task, why=[*task.why, also])
@@ -194,6 +204,7 @@ def _reply(profile: Profile, row: views.Row) -> Task:
 
 def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) -> Task:
     case, name = row.case, row.case.broker_name
+    mail = snapshot.of(profile).mail
     who = _who(name, reading)
     why = _why(row, reading)
     link = _link_left(profile, case, reading)
@@ -284,10 +295,10 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             _case_url(case),
             why=why,
         )
-    if reading is None and views.latest_reply(profile, case) is None:
+    if responses.message_to_read(profile, case, mail) is None:
         # Nothing arrived: it is here for another reason (a missed deadline with no address
         # to chase, say), so don't send the person looking for a reply.
-        silent = waiting.silent(profile.conn, case)
+        silent = waiting.silent(profile.conn, case, mail)
         return Task(
             f"stuck-{case.id}",
             name,
@@ -370,7 +381,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
             why=plain,
         )
     if status is Status.AWAITING_FORM:
-        link = responses.link_to_confirm(profile, case)
+        link = responses.link_to_confirm(profile, case, snapshot.of(profile).mail)
         if link:
             return _confirm_form(profile, case, link, plain)
         reason = unlikely(case) if unlikely else None
@@ -390,7 +401,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
             latest = next(
                 (
                     e
-                    for e in reversed(events.for_case(profile.conn, case.id))
+                    for e in reversed(_history(profile, case))
                     if e["type"] in {"form_blocked", "form_ready", "form_attempt", "form_filled"}
                 ),
                 None,
@@ -430,7 +441,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
     if status in views.READS_REPLIES:
         return _reply(profile, row)
     if status is Status.ID_REQUESTED:
-        reading = responses.reading_to_show(profile, case)
+        reading = responses.reading_to_show(profile, case, snapshot.of(profile).mail)
         task = _identity(row, reading)
         return replace(task, text=_warned(task.text, reading))
     if status is Status.BOUNCED:
@@ -481,7 +492,7 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
 def _another_address(profile: Profile, case: Case) -> str:
     """What is being done about an address that stopped working. Only on Autopilot does Stealth
     look for another by itself, once."""
-    looked = addresses.looked_for(profile, case)
+    looked = addresses.looked_for(profile, case, _history(profile, case))
     if looked == addresses.FAILED:
         return "Stealth couldn't look for another. You can look on its website yourself."
     if looked is not None:
@@ -491,10 +502,9 @@ def _another_address(profile: Profile, case: Case) -> str:
     return "Look on its website for another, or turn on Autopilot and Stealth will look for you."
 
 
-def _later(profile: Profile, case: Case, message_id: int) -> Task:
+def _later(case: Case, message_id: int, reading: responses.Reading | None) -> Task:
     """An email from a company that nothing was waiting for. It moves nothing by itself."""
     name = case.broker_name
-    reading = responses.reading_of_message(profile, message_id)
     who = _who(name, reading)
     unread = " Stealth couldn't read the email." if reading and reading.unreadable else ""
     why = [f"Status: {views.STATUS[case.status].label}."]
@@ -538,9 +548,13 @@ def _waiting_for_them(case: Case) -> bool:
     return case.status in (Status.SENT, Status.EXTENDED, Status.COMPLAINT_SENT)
 
 
-def _look_at(profile: Profile, mail: stuck.ToLookAt) -> Task:
+def _case(snap: snapshot.Snapshot, case_id: int) -> Case:
+    """`get_case`, from the companies the page has read if it is among them."""
+    return next((c for c in snap.cases if c.id == case_id), None) or get_case(snap.conn, case_id)
+
+
+def _look_at(mail: stuck.ToLookAt, case: Case | None) -> Task:
     """Emails that couldn't be fetched or kept, however often Stealth tried."""
-    case = get_case(profile.conn, mail.case_id) if mail.case_id is not None else None
     n = len(mail.ids)
     why = [
         f"Stealth tried on {stuck.TRIES} different days. It tries again at each check, and this "
@@ -579,6 +593,7 @@ def build(
     brokers: flow.Brokers | None = None,
 ) -> list[Task]:
     """Everything waiting on the person, quickest first."""
+    profile = snapshot.of(profile)
     groups = views.grouped(views.rows(profile)) if groups is None else groups
     found: list[Task] = []
     drafts = len(groups["approve"])
@@ -617,10 +632,11 @@ def build(
     )
     handled = set()
     for mail in stuck.to_look_at(profile):
-        found.append(_look_at(profile, mail))
-        if mail.case_id is not None and _waiting_for_them(get_case(profile.conn, mail.case_id)):
-            handled.add(mail.case_id)  # a complaint, say, would be about a silence that isn't one
-    for email in unsure.find(profile):
+        about = _case(profile, mail.case_id) if mail.case_id is not None else None
+        found.append(_look_at(mail, about))
+        if about is not None and _waiting_for_them(about):
+            handled.add(about.id)  # a complaint, say, would be about a silence that isn't one
+    for email in profile.unsure:
         handled.add(email.case.id)
         name = email.case.broker_name
         found.append(
@@ -636,7 +652,7 @@ def build(
                 why=[f"It was {email.what}. Stealth won't send it again by itself."],
             )
         )
-    for item in senders.wanted(profile):
+    for item in senders.wanted(profile, profile.cases, profile.replies):
         case = item.case
         if item.missing:
             action = (
@@ -659,9 +675,14 @@ def build(
             )
         if item.missing or autopilot.is_on(profile.settings()):
             handled.add(case.id)
+    readings = (
+        responses.readings_of_messages(profile, [w.message_id for w in waits_later.values()])
+        if waits_later
+        else {}
+    )
     for case_id, wrote in waits_later.items():
-        case = get_case(profile.conn, case_id)
-        found.append(_later(profile, case, wrote.message_id))
+        case = _case(profile, case_id)
+        found.append(_later(case, wrote.message_id, readings.get(wrote.message_id)))
         if case.status is Status.BOUNCED:
             handled.add(case_id)
     for key in ("you", "problem"):
@@ -684,11 +705,20 @@ def for_profile(
 
     Pass the workspace's broker list: reading and checking it afresh takes about a second.
     """
+    return snapshot.of(profile).once(_for_profile, groups, brokers)
+
+
+def _for_profile(
+    profile: snapshot.Snapshot,
+    groups: dict[str, list[views.Row]] | None,
+    brokers: dict[str, Broker] | None,
+) -> list[Task]:
     brokers = custom.with_custom(profile, brokers if brokers is not None else load_registry())
+    decided = results.decided_by_company(profile)
 
     def unlikely(case: Case) -> str | None:
         broker = brokers.get(case.broker_id)
-        return (relevance.reason(profile, case, broker) or None) if broker else None
+        return (relevance.reason(profile, case, broker, decided) or None) if broker else None
 
     return build(profile, groups, unlikely=unlikely, brokers=brokers)
 

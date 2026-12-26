@@ -16,6 +16,7 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.message import EmailMessage
 from functools import partial
+from pathlib import Path
 
 from stealth.cases import deliveries, engine
 from stealth.cases import waiting as in_question
@@ -245,35 +246,72 @@ _OVER = {*_SETTLED, Status.SKIPPED, Status.BOUNCED, Status.REFUSED}
 def _told(profile: Profile, case: Case, addresses: list[str]) -> set[str] | None:
     """Which of these addresses (lower-cased) the letters already sent to this company name.
     None when a stored letter can't be read, so there's no telling."""
-    found: set[str] = set()
     rows = profile.conn.execute(
         "SELECT path FROM message WHERE case_id = ? AND direction = 'out'", (case.id,)
-    ).fetchall()
-    for row in rows:
-        path = profile.folder / row["path"]
+    )
+    return _named(profile, [row["path"] for row in rows], addresses)
+
+
+# Which of some addresses a letter on file names. A letter never changes once it is written, so
+# a page needn't read every letter again each time it is shown: the answer is kept, under the
+# file's size and time in case one ever does change. Only the answer is kept, never the letter.
+_NAMES: dict[tuple[str, int, int, tuple[str, ...]], frozenset[str] | None] = {}
+NAMES_KEPT = 5_000
+
+
+def forget() -> None:
+    """Drop what is kept about letters on file, as when a person is deleted."""
+    _NAMES.clear()
+
+
+def _names(path: Path, wanted: tuple[str, ...]) -> frozenset[str] | None:
+    """Which of `wanted` (lower-cased) this letter names; None if it can't be read."""
+    try:
         if not path.is_file():
             return None
+        about = path.stat()
+    except OSError:
+        return None
+    key = (str(path), about.st_mtime_ns, about.st_size, wanted)
+    try:
+        return _NAMES[key]
+    except KeyError:
         letter = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
         body = letter.get_body(preferencelist=("plain",))
-        if body is None:
+        found = None
+        if body is not None:
+            text = str(body.get_content()).lower()
+            # Don't mistake ann@example.test for joann@example.test.
+            found = frozenset(
+                a
+                for a in wanted
+                if re.search(r"(?<![\w.+%-])" + re.escape(a) + r"(?![\w-]|\.\w)", text)
+            )
+        if len(_NAMES) >= NAMES_KEPT:
+            _NAMES.clear()
+        _NAMES[key] = found
+        return found
+
+
+def _named(profile: Profile, letters: list[str], addresses: list[str]) -> set[str] | None:
+    found: set[str] = set()
+    wanted = tuple(sorted({a.lower() for a in addresses}))
+    for letter_path in letters:
+        named = _names(profile.folder / letter_path, wanted)
+        if named is None:
             return None
-        text = str(body.get_content()).lower()
-        # Don't mistake ann@example.test for joann@example.test.
-        found |= {
-            a.lower()
-            for a in addresses
-            if re.search(r"(?<![\w.+%-])" + re.escape(a.lower()) + r"(?![\w-]|\.\w)", text)
-        }
+        found |= named
     return found
 
 
+def _can_tell(case: Case, states: set[Status]) -> bool:
+    return bool(
+        case.status in states and case.method != "form" and case.contact and case.last_request_on
+    )
+
+
 def _missing(profile: Profile, case: Case, states: set[Status], addresses: list[str]) -> list[str]:
-    if (
-        case.status not in states
-        or case.method == "form"
-        or not case.contact
-        or not case.last_request_on
-    ):
+    if not _can_tell(case, states):
         return []
     requests = profile.conn.execute(
         "SELECT 1 FROM message WHERE case_id = ? AND direction = 'out' AND kind = 'request'",
@@ -296,12 +334,31 @@ def _missing(profile: Profile, case: Case, states: set[Status], addresses: list[
 
 
 def _find(profile: Profile, states: set[Status]) -> list[Missing]:
-    addresses = profile.person().emails
-    return [
-        Missing(case, found)
-        for case in all_cases(profile.conn)
-        if (found := _missing(profile, case, states, addresses))
-    ]
+    """`_missing` for every case, with the same few queries however many there are."""
+    conn, addresses = profile.conn, profile.person().emails
+    cases = [case for case in all_cases(conn) if _can_tell(case, states)]
+    letters: dict[int, list[str]] = {}
+    requested: set[int] = set()
+    for row in conn.execute("SELECT case_id, kind, path FROM message WHERE direction = 'out'"):
+        letters.setdefault(row["case_id"], []).append(row["path"])
+        if row["kind"] == "request":
+            requested.add(row["case_id"])
+    excluded: dict[int, set[str]] = {}
+    for row in conn.execute(
+        "SELECT case_id, address FROM email_followup WHERE state IN ('sending', 'sent', 'skipped')"
+    ):
+        excluded.setdefault(row["case_id"], set()).add(row["address"].lower())
+    result = []
+    for case in cases:
+        if case.id not in requested:
+            continue
+        left = [a for a in addresses if a.lower() not in excluded.get(case.id, ())]
+        if not left:
+            continue  # nothing to ask about, so their letters needn't be read
+        told = _named(profile, letters[case.id], left)
+        if told is not None and (found := [a for a in left if a.lower() not in told]):
+            result.append(Missing(case, found))
+    return result
 
 
 def missing(profile: Profile) -> list[Missing]:

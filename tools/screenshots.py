@@ -308,11 +308,15 @@ def _shoot_theme(
                 page.locator('form:has(#add-email) button[type="submit"]').click()
         if name == "message":
             page.locator('a[href*="/messages/"]').first.click()
+            page.wait_for_url("**/messages/*")  # it comes in place of the company's page
         elif name == "job":
             page.get_by_role("button", name="Check now").click()
             # The job page refreshes itself until the cycle is done; shoot the result.
             page.get_by_role("link", name="Continue").wait_for(timeout=30_000)
         page.wait_for_load_state("networkidle")
+        # A page put in place of another brings its pictures after the document was last idle:
+        # wait for those too, or leaving cancels them and the next page is blamed.
+        page.wait_for_function("() => [...document.images].every((picture) => picture.complete)")
         expected = EXPECTED_STATUS.get(name)
         if expected:  # the browser reports the page's own status as a failed load
             problems[:] = [p for p in problems if f"{expected}" not in p]

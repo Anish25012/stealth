@@ -174,6 +174,15 @@ def main(out: Path) -> None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(d.data)
                 letters.append({"file": str(path), "to": list(d.recipients)})
+            # The mailbox as the history leaves it. The first day's servers start with the same
+            # emails in the same places (serve.py): a mailbox's numbers for its emails last, and
+            # Stealth goes by them to know which it has read.
+            inbox = []
+            for i, mail in enumerate(imap.state.mail):
+                path = out / "seed" / profile_id / "inbox" / f"{i:04d}.eml"
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(mail.raw)
+                inbox.append(str(path))
             people.append(
                 {
                     "id": profile_id,
@@ -191,6 +200,7 @@ def main(out: Path) -> None:
                         for role, broker in roles.items()
                     },
                     "letters": letters,
+                    "inbox": inbox,
                 }
             )
     common.write_json(

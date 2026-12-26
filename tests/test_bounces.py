@@ -181,9 +181,16 @@ def test_a_folded_message_id_in_the_returned_letter_counts(world):
     assert process_inbox(world.profile, world.mailbox, world.brokers).bounces == ["acme Ltd"]
 
 
+def try_later(raw):
+    """The mail system's codes changed to "try again later" (451 4.4.1), as whole words only:
+    the returned letter's reference and Message-ID are random, and now and then hold "550"."""
+    raw = re.sub(r"(?<![\w.@<-])5\.1\.1(?![\w.@-])", "4.4.1", raw)
+    return re.sub(r"(?<![\w.@<-])550(?![\w.@-])", "451", raw)
+
+
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_delay_is_no_bounce_whoever_it_is_from(world, shape):
-    raw = shape(COMPANY, letter_to(world)).replace("5.1.1", "4.4.1").replace("550", "451")
+    raw = try_later(shape(COMPANY, letter_to(world)))
     raw = raw.replace("Action: failed", "Action: delayed")
     add(world, raw)
     report = process_inbox(world.profile, world.mailbox, world.brokers)
@@ -194,7 +201,7 @@ def test_a_delay_is_no_bounce_whoever_it_is_from(world, shape):
 @pytest.mark.parametrize("shape", [s for s in SHAPES if "Action: failed" in s(COMPANY, "x")])
 def test_giving_up_after_days_of_trying_is_a_bounce(world, shape):
     """The report still carries the last "try again later" (4.4.1), and says it has failed."""
-    add(world, shape(COMPANY, letter_to(world)).replace("5.1.1", "4.4.1").replace("550", "451"))
+    add(world, try_later(shape(COMPANY, letter_to(world))))
     assert process_inbox(world.profile, world.mailbox, world.brokers).bounces == ["acme Ltd"]
     assert world.case().status is Status.BOUNCED
 

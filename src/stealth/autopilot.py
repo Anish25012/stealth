@@ -42,7 +42,6 @@ from stealth.cases.state import (
     MovedOnError,
     Status,
     all_cases,
-    find_case,
     get_case,
     transition,
 )
@@ -178,13 +177,15 @@ def sent_automatically(profile: Profile, limit: int = 500) -> list[Done]:
         "WHERE e.type = ? ORDER BY e.id DESC LIMIT ?",
         (EVENT, limit),
     ).fetchall()
+    # Read after the events, so every company named there is among them.
+    cases = {case.broker_id: case for case in all_cases(profile.conn)}
     done = []
     for row in rows:
         payload: dict[str, Any] = json.loads(row["payload"])
         what = str(payload.get("what", ""))
         done.append(
             Done(
-                case=find_case(profile.conn, row["broker_id"]),
+                case=cases[row["broker_id"]],
                 what=what,
                 label=WHAT.get(what, what),
                 detail=str(payload.get("reason", "")),

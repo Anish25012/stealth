@@ -6,11 +6,10 @@ from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from stealth.cases import deadlines
-from stealth.cases.engine import jurisdiction_of
-from stealth.cases.state import Case, Status, all_cases
+from stealth.cases.state import Case, Status
 from stealth.core import clock
 from stealth.profiles.store import Profile
-from stealth_app import monthly, views
+from stealth_app import monthly, newest, snapshot, views
 from stealth_app.monthly import MONTH_NAMES, _histories, _status_at, _tz, _when
 
 
@@ -31,6 +30,10 @@ def _indices(size: int, limit: int) -> list[int]:
 
 def _first_requests(profile: Profile) -> list[datetime]:
     """When each company was first written to: by letter, or by the person filling in its form."""
+    return snapshot.of(profile).once(_read_first_requests)
+
+
+def _read_first_requests(profile: snapshot.Snapshot) -> list[datetime]:
     first: dict[int, datetime] = {}
     for row in profile.conn.execute(
         "SELECT case_id, occurred_at FROM message WHERE case_id IS NOT NULL "
@@ -47,6 +50,7 @@ def _first_requests(profile: Profile) -> list[datetime]:
 
 
 def progress(profile: Profile, today: date, max_points: int = 60) -> list[Point]:
+    profile = snapshot.of(profile)
     histories = _histories(profile)
     if not histories:
         return []
@@ -81,6 +85,7 @@ class Totals:
 
 
 def totals(profile: Profile, today: date) -> Totals:
+    profile = snapshot.of(profile)
     rows = views.rows(profile)
     summary = views.summary(views.grouped(rows))
     counts = Counter(row.case.status for row in rows)
@@ -119,7 +124,7 @@ class Activity:
 
 def recent(profile: Profile, limit: int = 8) -> list[Activity]:
     """The newest things that happened, across every company, in each company page's words."""
-    activities = [
+    return [
         Activity(
             step.at if step.at.tzinfo else step.at.replace(tzinfo=UTC),
             case.broker_name,
@@ -132,11 +137,8 @@ def recent(profile: Profile, limit: int = 8) -> list[Activity]:
             step.time,
             step.glyph,
         )
-        for case in all_cases(profile.conn)
-        for step in views.story(profile, case)
+        for case, step in newest.steps(profile, limit)
     ]
-    activities.sort(key=lambda item: item.at, reverse=True)
-    return activities[: max(0, limit)]
 
 
 @dataclass(frozen=True)
@@ -178,9 +180,9 @@ def record(profile: Profile, case: Case) -> Record:
     moves the case on, missed when the deadline passes first, and left out when it bounced, unless
     the company answered it after all.
     """
-    jurisdiction = jurisdiction_of(profile)
-    today = views.today_for(profile)
-    history = _histories(profile).get(case.id)
+    snap = snapshot.of(profile)
+    jurisdiction, today = snap.jurisdiction, snap.today
+    history = _histories(snap).get(case.id)
     changes = history.changes if history else []
     starts = [
         i
@@ -390,6 +392,7 @@ def outcomes(profile: Profile, month: monthly.Month) -> tuple[int, int]:
 
 def by_month(profile: Profile, limit: int = 12) -> list[MonthFigures]:
     """What happened in each month Stealth has records for, oldest first."""
+    profile = snapshot.of(profile)
     figures = []
     for month in monthly.available(profile)[:limit][::-1]:
         report = monthly.build(profile, month)

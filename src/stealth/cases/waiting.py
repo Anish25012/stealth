@@ -8,13 +8,13 @@ nothing is kept twice: the audit log already says what came and what was done ab
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from stealth import autopilot
-from stealth.cases.state import Case, Status, get_case
+from stealth.cases.state import Case, Status, all_cases
 from stealth.db import events
 from stealth.db.connection import Connection
 from stealth.inbox import classifier
@@ -71,12 +71,18 @@ class Email:
 
 
 def _emails(conn: Connection, case: Case) -> list[Email]:
+    return _read(
+        conn.execute(
+            "SELECT id, classification FROM message WHERE case_id = ? AND direction = 'in' "
+            "AND kind = 'reply' ORDER BY id",
+            (case.id,),
+        )
+    )
+
+
+def _read(rows: Iterable[Any]) -> list[Email]:
     found = []
-    for row in conn.execute(
-        "SELECT id, classification FROM message WHERE case_id = ? AND direction = 'in' "
-        "AND kind = 'reply' ORDER BY id",
-        (case.id,),
-    ):
+    for row in rows:
         data = json.loads(row["classification"] or "{}")
         found.append(
             Email(
@@ -92,13 +98,65 @@ def _emails(conn: Connection, case: Case) -> list[Email]:
     return found
 
 
-def _history(conn: Connection, case: Case) -> list[tuple[dict[str, Any], Email | None]]:
-    """Every event, with the reply that a "reply_received" one is about. Each reply is saved in
-    the same step as its event, so the two lists run side by side."""
-    emails, log = _emails(conn, case), events.for_case(conn, case.id)
+History = list[tuple[dict[str, Any], Email | None]]
+
+
+class Mail:
+    """The replies and the events of many cases, read with the same few queries however many
+    there are. The functions below that take one read nothing more for a case that is in it, and
+    say what they would without it."""
+
+    def __init__(self, conn: Connection, case_ids: Iterable[int]) -> None:
+        # Of every case: those an email says our letter didn't reach, and those with a question
+        # about one. Both are few.
+        self.unmatched = {
+            row["case_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT case_id FROM message "
+                "WHERE case_id IS NOT NULL AND kind = 'unmatched_bounce'"
+            )
+        }
+        self.asked = {
+            row["case_id"]
+            for row in conn.execute(
+                "SELECT DISTINCT case_id FROM event WHERE case_id IS NOT NULL AND type = ?",
+                (BOUNCE_UNSURE,),
+            )
+        }
+        ids = sorted({*case_ids, *self.unmatched, *self.asked})
+        self.replies: dict[int, list[Any]] = {case_id: [] for case_id in ids}
+        for row in conn.execute(
+            "SELECT id, case_id, rfc_message_id, classification, occurred_at FROM message "
+            "WHERE case_id IN (SELECT value FROM json_each(?)) AND direction = 'in' "
+            "AND kind = 'reply' ORDER BY id",
+            (json.dumps(ids),),
+        ):
+            self.replies[row["case_id"]].append(row)
+        self.events = events.for_cases(conn, ids)
+        self._histories: dict[int, History] = {}
+
+    def __contains__(self, case: Case) -> bool:
+        return case.id in self.events
+
+    def history(self, case: Case) -> History:
+        if case.id not in self._histories:
+            emails = _read(self.replies[case.id])
+            self._histories[case.id] = _side_by_side(emails, self.events[case.id])
+        return self._histories[case.id]
+
+
+def _history(conn: Connection, case: Case, mail: Mail | None = None) -> History:
+    """Every event, with the reply that a "reply_received" one is about."""
+    if mail is not None and case in mail:
+        return mail.history(case)
+    return _side_by_side(_emails(conn, case), events.for_case(conn, case.id))
+
+
+def _side_by_side(emails: list[Email], log: list[dict[str, Any]]) -> History:
+    """Each reply is saved in the same step as its event, so the two lists run side by side."""
     came = sum(event["type"] == "reply_received" for event in log)
     at = len(emails) - came
-    found: list[tuple[dict[str, Any], Email | None]] = []
+    found: History = []
     for event in log:
         email = None
         if event["type"] == "reply_received":
@@ -112,7 +170,7 @@ def _confirmed_by_visit(event: dict[str, Any]) -> bool:
     return bool(event["type"] == autopilot.EVENT and event["payload"].get("what") == "verify")
 
 
-def replies(conn: Connection, case: Case) -> list[Email]:
+def replies(conn: Connection, case: Case, mail: Mail | None = None) -> list[Email]:
     """The replies nobody has dealt with yet, oldest first.
 
     A reply is dealt with when the case moves on: the person said what it meant, Stealth recorded
@@ -122,7 +180,7 @@ def replies(conn: Connection, case: Case) -> list[Email]:
     status = Status.DRAFT.value
     newest: Email | None = None
     new: Email | None = None  # came while the case was waiting for a reply: filed, unless it moves
-    for event, email in _history(conn, case):
+    for event, email in _history(conn, case, mail):
         payload = event["payload"]
         if email is not None:
             newest = email
@@ -174,15 +232,16 @@ def bounced(conn: Connection, case: Case) -> bool:
     return False
 
 
-def silent(conn: Connection, case: Case) -> bool:
+def silent(conn: Connection, case: Case, mail: Mail | None = None) -> bool:
     """The case is the person's because the deadline passed with nothing to read."""
-    if case.status is not Status.NEEDS_YOU or replies(conn, case):
+    if case.status is not Status.NEEDS_YOU or replies(conn, case, mail):
         return False
-    moves = [e["payload"] for e in events.for_case(conn, case.id) if e["type"] == "status_changed"]
+    log = [event for event, _email in _history(conn, case, mail)]
+    moves = [e["payload"] for e in log if e["type"] == "status_changed"]
     return bool(moves) and moves[-1].get("before") in (Status.SENT.value, Status.EXTENDED.value)
 
 
-def unsure_bounce(conn: Connection, case: Case) -> int | None:
+def unsure_bounce(conn: Connection, case: Case, mail: Mail | None = None) -> int | None:
     """The email that says the letter to this company's present address didn't arrive, when
     nothing ties it to our letter and the person hasn't said whether it's right.
 
@@ -193,11 +252,14 @@ def unsure_bounce(conn: Connection, case: Case) -> int | None:
     letter goes there."""
     if case.status not in CAN_BOUNCE or not case.contact:
         return None
-    if not conn.execute(
+    if mail is not None:
+        if case.id not in mail.unmatched:
+            return None
+    elif not conn.execute(
         "SELECT 1 FROM message WHERE case_id = ? AND kind = 'unmatched_bounce'", (case.id,)
     ).fetchone():
         return None
-    return bounces(conn, case).asked
+    return bounces(conn, case, mail=mail).asked
 
 
 @dataclass
@@ -209,13 +271,15 @@ class Bounces:
     answered: bool = False  # a reply to our letter has come since it went: it arrived
 
 
-def bounces(conn: Connection, case: Case, until: datetime | None = None) -> Bounces:
+def bounces(
+    conn: Connection, case: Case, until: datetime | None = None, mail: Mail | None = None
+) -> Bounces:
     """Worked out whatever the case's status, which `unsure_bounce` looks at too. `until`: as it
     stood then, whatever has happened since."""
     contact = (case.contact or "").lower()
     found = Bounces()
     heard = False  # from anyone who says they're the company, since the question
-    for event, email in _history(conn, case):
+    for event, email in _history(conn, case, mail):
         payload = event["payload"]
         if until is not None and datetime.fromisoformat(event["at"]) >= until:
             break
@@ -267,12 +331,17 @@ def later_replies(conn: Connection) -> dict[int, Email]:
         "HAVING came IS NOT NULL AND (dealt_with IS NULL OR came > dealt_with)",
         (REPLY_READ,),
     ).fetchall()
+    if not rows:
+        return {}
+    known = {case.id: case for case in all_cases(conn)}
+    cases = [known[row["case_id"]] for row in rows]
+    cases = [case for case in cases if case.status.value not in HEARD]
+    if not cases:
+        return {}
+    mail = Mail(conn, [case.id for case in cases])
     found = {}
-    for row in rows:
-        case = get_case(conn, row["case_id"])
-        if case.status.value in HEARD:
-            continue
-        for event, email in reversed(_history(conn, case)):
+    for case in cases:
+        for event, email in reversed(_history(conn, case, mail)):
             if event["type"] in ("status_changed", REPLY_READ):
                 break
             link = case.status is Status.AWAITING_FORM and email is not None and email.link

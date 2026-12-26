@@ -58,7 +58,7 @@
       OK.{% endif %}</p>
     </div>
   </div>
-  <form method="post" action="/settings/automation" data-anytime>
+  <form method="post" action="/settings/automation" data-anytime data-as-saved>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-auto_run">Check every day</label>
@@ -96,7 +96,7 @@
     </div>
   </div>
   {% include "_autopilot_text.html" %}
-  <form method="post" action="/settings/autopilot" data-anytime="always">
+  <form method="post" action="/settings/autopilot" data-anytime="always" data-as-saved>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-autopilot">Autopilot</label>
@@ -115,7 +115,7 @@
 
 <section class="card" aria-labelledby="forms-h">
   <h2 id="forms-h">Web forms</h2>
-  <form class="stack" method="post" action="/settings/forms" data-anytime>
+  <form class="stack" method="post" action="/settings/forms" data-anytime data-as-saved>
     {{ csrf_field(csrf) }}
     {% set held = not forms_available() %}
     {% set locked = not offer and forms_mode(settings) != "auto" %}
@@ -149,7 +149,7 @@
       complaint to it. Normally the complaint waits under Needs you until you send it.</p>
     </div>
   </div>
-  <form method="post" action="/settings/complaints" data-anytime>
+  <form method="post" action="/settings/complaints" data-anytime data-as-saved>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <div>
@@ -226,7 +226,7 @@
       <div><dt>Last backup</dt><dd>{{ settings.last_backup[:10] if settings.last_backup else "None yet" }}</dd></div>
       {% if settings.last_backup_result %}<div><dt>Last try</dt><dd>{{ settings.last_backup_result }}</dd></div>{% endif %}
     </dl>
-    <form method="post" action="/settings/backup" class="stack" data-anytime>
+    <form method="post" action="/settings/backup" class="stack" data-anytime data-as-saved>
       {{ csrf_field(csrf) }}
       <div class="choice"><input type="checkbox" id="f-backup" name="backup_drive" value="yes"{% if settings.backup_drive %} checked{% endif %}><label for="f-backup">Back up to Google Drive every week</label></div>
       <div class="button-row">
@@ -324,7 +324,7 @@
     <a href="{{ updates.latest_url }}" target="_blank" rel="noopener noreferrer">Download it from GitHub</a> (opens in your web browser), then run the installer. Your data is kept.</p>
   </div>
   {% endif %}
-  <form method="post" action="/settings/updates" data-anytime>
+  <form method="post" action="/settings/updates" data-anytime data-as-saved>
     {{ csrf_field(csrf) }}
     <div class="toggle-row">
       <label for="f-check_updates">Check for new versions and company lists when Stealth starts, and every day</label>

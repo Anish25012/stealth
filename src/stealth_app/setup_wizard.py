@@ -847,8 +847,14 @@ def install(app: FastAPI, state: State) -> None:
                 "Nothing was deleted.", hint="To delete someone, type DELETE in the box first."
             )
         # Not in a gap in a check: that check has their files open.
-        with state.workspace.lock.claim(alone=True):
-            state.workspace.store.delete(first(form, "profile"))
+        try:
+            with state.workspace.lock.claim(alone=True):
+                state.workspace.store.delete(first(form, "profile"))
+        finally:
+            # Nothing about their letters, or their numbers in the sidebar, stays in memory:
+            # also when some of their files were still in use and go later.
+            emails.forget()
+            state.nav_seen = None
         return redirect("/people")
 
 

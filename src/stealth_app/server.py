@@ -280,6 +280,18 @@ def create_app(
         on_quit()
         return JSONResponse({"ok": True})
 
+    @app.exception_handler(405)
+    async def not_a_page(request: Request, exc: Exception) -> Response:
+        """Going back to the answer to a form asks for the form's own address, where there is
+        nothing to show: the first page, not a line of code."""
+        if request.method == "GET":
+            return RedirectResponse("/", status_code=303)
+        return JSONResponse(
+            {"detail": "Method Not Allowed"},
+            status_code=405,
+            headers=getattr(exc, "headers", None),
+        )
+
     @app.get("/static/{name}")
     def static_file(name: str) -> Response:
         return dashboard.static_response(name)
@@ -355,4 +367,24 @@ def start_server(
         threading.Event().wait(0.05)
     else:
         raise RuntimeError("the local server didn't start within 10 seconds")
+    threading.Thread(target=_warm_up, args=(server,), name="stealth-warm-up", daemon=True).start()
     return RunningServer(token, port, app.state.dashboard, server, thread)
+
+
+WARM_AFTER = 1.0  # seconds: the first page comes first
+
+
+def _warm_up(server: uvicorn.Server) -> None:
+    """Make every page's template ready, a moment after starting, so that the first visit to a
+    page is as quick as the next. A little at a time: a page asked for meanwhile isn't held up."""
+    stop = threading.Event()
+    if stop.wait(WARM_AFTER):
+        return
+    try:
+        for name in dashboard.TEMPLATES.list_templates():
+            if server.should_exit:
+                return
+            dashboard.TEMPLATES.get_template(name)
+            stop.wait(0.002)
+    except Exception as exc:  # a page that needs it says what is wrong; this only saves time
+        log.debug("Templates weren't made ready early: %s", type(exc).__name__)

@@ -9,7 +9,9 @@ run), which means opening the profiles, and that must not be what updates them.
 The servers themselves are this build's (`src/stealth/devmail/servers.py`, loaded by its path),
 because they answer both the released version's way of reading a mailbox and the new one's.
 
-Puts the first day's new replies in each mailbox, writes `<run>/ready`, then records every
+Puts back what each mailbox held at the end of the history, in the same order, and the first
+day's new replies after that: a new reply must not get the number of an email Stealth has read,
+or Stealth takes it for that one and leaves it. Writes `<run>/ready`, then records every
 email the servers are handed until `<run>/stop` appears. When `<run>/mark` appears it notes
 how many have come so far (`first.json`), so a second start of the app the same day can be
 shown to send nothing more. Nothing is passed on: these servers keep what they are given.
@@ -74,6 +76,8 @@ def main(out: Path, run: str) -> None:
             account = profile.mail_account()
             assert account is not None
             profile.save_mail_account(replace(account, smtp_port=smtp.port, imap_port=imap.port))
+        for earlier in person["inbox"]:
+            imap.add(Path(earlier).read_bytes())
         for role, text in DAY_ONE.items():
             contact = person["contacts"][role]
             original = next(

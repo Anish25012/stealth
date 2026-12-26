@@ -765,6 +765,8 @@
   }
   details[open] > summary::after { transform: rotate(-135deg) translate(-2px, -2px); }
   details[open] > :not(summary) { animation: reveal var(--dur-3) var(--ease-out); }
+  /* Open already on a page gone back to: there as it was left, not opening again. */
+  details[open][data-shown] > :not(summary) { animation: none; }
   .auto-checks { padding: 0 var(--space-4) var(--space-3); }
   .auto-checks ul { list-style: none; padding: 0; margin: 0; font-size: var(--text-footnote); }
   .auto-checks li { display: flex; gap: var(--space-2); align-items: baseline; }
@@ -834,11 +836,12 @@
   .nav a { position: relative; isolation: isolate; }
   .nav a[aria-current="page"] { color: var(--accent-text); font-weight: 600; }
   .nav a[aria-current="page"]:hover { background: transparent; }
-  /* The highlight is its own element so it can glide from page to page (see Motion). */
+  /* The highlight is its own element so it can slide from link to link (`mark` in app.js). It
+     passes over the links in between, which must still be the ones to get a click. */
   .nav-pill {
+    pointer-events: none;
     position: absolute; inset: 0; z-index: -1; border-radius: inherit;
     background: color-mix(in srgb, var(--accent) 14%, transparent);
-    view-transition-name: nav-pill;
   }
   .nav a[aria-current="page"] .icon { color: var(--accent-text); }
   .nav .count { margin-left: auto; }
@@ -882,7 +885,7 @@
   .toolbar:has(.at-work > *) .toolbar-end { flex: 1 1 0; }
   .at-work {
     display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2);
-    flex: 1 1 0; min-width: 0; margin: 0 var(--space-2) 0 0; color: var(--text-2); font-size: var(--text-footnote); font-weight: 500; line-height: 1.5;
+    flex: 1 1 0; min-width: 0; max-width: none; margin: 0 var(--space-2) 0 0; color: var(--text-2); font-size: var(--text-footnote); font-weight: 500; line-height: 1.5;
   }
   .at-work > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .at-work .spinner { width: 1rem; height: 1rem; border-width: 2px; }
@@ -1068,9 +1071,12 @@
   /* Under a form that is waiting its turn. */
   .waiting-turn, .called-off {
     display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3);
-    flex-basis: 100%; margin: var(--space-3) 0 0; color: var(--text-2); font-size: var(--text-callout);
+    flex-basis: 100%; margin: var(--space-3) 0; color: var(--text-2); font-size: var(--text-callout);
   }
   .waiting-turn p, .called-off p { flex: 1 1 14rem; margin: 0; }
+  /* In a line of a list: on a line of its own under the rest, which stays as it was. */
+  .row:has(> :is(.waiting-turn, .called-off)) { flex-wrap: wrap; }
+  .row > :is(.waiting-turn, .called-off) { margin: 0; }
   .job .timeline { margin-bottom: var(--space-4); }
 
   .fingerprint { display: block; margin-top: var(--space-1); font: .75rem/1.5 var(--font-mono); overflow-wrap: anywhere; opacity: .85; }
@@ -1087,31 +1093,23 @@
 
 /* Motion ===================================================================================== */
 /* Calm and physical: things arrive from slightly below and settle, numbers count up, and the
-   sidebar highlight glides to the page you chose. Everything here is switched off for people who
+   sidebar highlight slides to the page you chose. Everything here is switched off for people who
    ask for reduced motion (see the utilities layer, plus the block at the end). */
 @layer components {
-  /* Page to page: the window chrome stays still, the content cross-fades, the highlight moves.
-     Cross-document view transitions; browsers without them just change page as before. */
-  @view-transition { navigation: auto; }
-  .sidebar { view-transition-name: sidebar; }
-  .toolbar { view-transition-name: toolbar; }
-  ::view-transition-group(sidebar), ::view-transition-group(toolbar) { animation: none; }
-  ::view-transition-old(sidebar), ::view-transition-new(sidebar),
-  ::view-transition-old(toolbar), ::view-transition-new(toolbar) { animation: none; }
-  /* The old page stays put underneath until the new one has faded in over it: a slow
-     computer never shows an empty window in between. */
-  ::view-transition-old(root), ::view-transition-new(root) { mix-blend-mode: normal; }
-  ::view-transition-old(root) { animation: none; }
-  ::view-transition-new(root) { animation: page-in 110ms var(--ease-out) both; }
-  ::view-transition-group(nav-pill) { animation-duration: 220ms; animation-timing-function: var(--ease-out); }
+  /* Page to page: app.js puts the new content in place at once, with no fade, and the window
+     around it never goes. There is deliberately no view transition here: while one runs, the
+     whole window ignores clicks. Only a page that is taking its time dims the one before it. */
+  main.leaving { opacity: .6; transition: opacity 120ms ease; }
 
   /* Light to dark and back: the whole window changes as one picture, over 200 ms. While it
      does, nothing fades by itself, so buttons, cards and text can't arrive at different times. */
   .theme-changing, .theme-changing *, .theme-changing *::before, .theme-changing *::after {
     transition: none !important;
   }
-  .theme-changing .sidebar, .theme-changing .toolbar, .theme-changing .nav a { view-transition-name: none; }
   .theme-changing::view-transition-old(root), .theme-changing::view-transition-new(root) { mix-blend-mode: plus-lighter; }
+  /* The window takes no clicks while the change runs, so it runs no longer than it shows:
+     left alone, the browser would keep it going for 250 ms. */
+  ::view-transition-group(root) { animation-duration: 200ms; }
   .theme-changing::view-transition-old(root) { animation: page-out 200ms ease both; }
   .theme-changing::view-transition-new(root) { animation: page-in 200ms ease both; }
   @keyframes page-out { to { opacity: 0; } }
@@ -1152,7 +1150,6 @@
 
 
   @media (prefers-reduced-motion: reduce) {
-    @view-transition { navigation: none; }
     main > *, .stats > li, .features > li, .timeline > li, .rows > li,
     .welcome-mark, .breakdown { animation: none; }
     a.row:hover .chevron, .nav a:hover .icon, a.card.stat:hover .glyph,

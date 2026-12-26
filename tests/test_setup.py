@@ -202,6 +202,37 @@ def test_people_can_be_switched_and_deleted_only_after_typing_delete(client, sto
     assert store.list_ids() == [first]
 
 
+def test_the_sidebar_never_shows_one_persons_numbers_beside_anothers(client, store, mail):
+    """People is about nobody in particular, so it shows the numbers last worked out: only
+    ever those of the person on show."""
+    smtp, imap = mail
+    for name in ("First Person", "Second Person"):
+        client.get("/setup")
+        post(client, "/setup/who", **{"for": "me"})
+        post(client, "/setup/details", name=name, emails="p@example.org")
+        post(client, "/setup/email", **server_fields(smtp, imap))
+    first, second = store.list_ids()
+    state = client.app.state.dashboard
+    assert client.get("/").status_code == 200  # the second person's numbers are worked out
+    kept = state.nav_seen
+    assert kept is not None and kept[0][1] == second
+    state.nav_seen = (kept[0], {"/needs": 41})
+    assert 'aria-label="41 waiting"' in client.get("/people").text  # theirs, while on show
+    store.set_active(first)
+    assert "41 waiting" not in client.get("/people").text
+    store.set_active(second)
+    assert post(client, "/people/delete", profile=second, confirm="DELETE").status_code == 303
+    assert state.nav_seen is None
+    assert "41 waiting" not in client.get("/people").text
+
+
+def test_a_forms_own_address_leads_to_the_first_page_not_to_a_line_of_code(client):
+    """Going back to "That didn't work" asks for the address the form was sent to."""
+    response = client.get("/people/delete")
+    assert response.status_code == 303 and response.headers["location"] == "/"
+    assert client.put("/people/delete").status_code == 405
+
+
 def test_people_still_opens_when_a_profile_will_not(client, store, monkeypatch):
     """A delete that stopped half-way, or a lost key, used to take the whole page down, and
     with it the only Delete button."""

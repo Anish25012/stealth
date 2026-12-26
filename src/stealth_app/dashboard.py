@@ -34,7 +34,6 @@ from stealth.cases import deliveries, engine, waiting
 from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, find_case
 from stealth.core.errors import ProfileError, StealthError
-from stealth.core.logging_scrub import add_known_values
 from stealth.db import events
 from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
@@ -45,7 +44,17 @@ from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, appearance, autostart, insights, monthly, tasks, updates, views
+from stealth_app import (
+    app_update,
+    appearance,
+    autostart,
+    insights,
+    monthly,
+    snapshot,
+    tasks,
+    updates,
+    views,
+)
 from stealth_app.turn import STUCK_AFTER, BusyError, Turn
 from stealth_app.turn import Status as Doing
 from stealth_app.workspace import (
@@ -186,6 +195,20 @@ def offered_update(state: State) -> str | None:
     return version
 
 
+# Pages the window always loads whole, never swaps in place (`data-full-load`, see app.js): the
+# setup steps and Google's sign-in, which hold a recovery code, passwords and a run of steps that
+# mustn't be kept or gone back to; and the style guide, which has a stylesheet of its own.
+FULL_LOAD = ("/setup", "/settings/google", "/styleguide")
+
+
+def _on_show(state: State) -> str | None:
+    """Whose pages the window shows now; None if nobody's, or it can't be told."""
+    try:
+        return state.workspace.store.active_id()
+    except Exception:  # no profile yet, or the list can't be read: no numbers then
+        return None
+
+
 def render(
     request: Request,
     name: str,
@@ -196,12 +219,14 @@ def render(
     """Render a page. Given the open profile, the sidebar shows how many things need the person."""
     state: State = request.app.state.dashboard
     if profile is not None:
+        profile = snapshot.of(profile)  # the page's own, so nothing it read is read again
         context["nav_counts"] = {
             "/needs": tasks.count(tasks.for_profile(profile, brokers=state.workspace.brokers())),
             "/protect": len(alerts.open_alerts(profile)),
         }
-        state.nav_seen = (state.workspace, context["nav_counts"])
-    elif state.nav_seen and state.nav_seen[0] is state.workspace:
+        state.nav_seen = ((state.workspace, profile.id), context["nav_counts"])
+    elif state.nav_seen and state.nav_seen[0] == (state.workspace, _on_show(state)):
+        # A page about nobody in particular: the numbers last worked out for the person on show.
         context.setdefault("nav_counts", state.nav_seen[1])
     jurisdiction = views.jurisdiction_for(profile)
     page = TEMPLATES.get_template(name).render(
@@ -213,6 +238,10 @@ def render(
         theme=appearance.theme(),
         working=state.workspace.lock.status().doing,
         path=request.url.path,
+        # An error, or the answer to a form, can't be asked for again as a page either.
+        full_load=status_code != 200
+        or request.method != "GET"
+        or request.url.path.startswith(FULL_LOAD),
         jurisdiction=jurisdiction,
         **context,
     )
@@ -320,21 +349,32 @@ PAGE_WAITS = 250  # milliseconds a page may wait for the database: it holds up e
 
 
 @contextmanager
-def opened(state: State, *, page: bool = True) -> Iterator[Profile | None]:
-    """The active profile of the current workspace, or None if there isn't one yet.
+def opened(state: State) -> Iterator[Profile | None]:
+    """The active profile of the current workspace, or None if there isn't one yet. For looking
+    at: what it reads is read once and shared by the whole page (see `snapshot`)."""
+    with opened_afresh(state) as profile:
+        yield snapshot.Snapshot(profile, profile.person_at_opening) if profile else None
+
+
+@contextmanager
+def opened_afresh(state: State, *, page: bool = True) -> Iterator[Profile | None]:
+    """The same, reading from the database every time: for work that takes a while or changes
+    things, and must see what another program has changed meanwhile.
 
     For a `page`, writing gives up quickly if something else is writing to the database, and
     the page says so calmly (`server.error_page`). Work in the background waits longer."""
     store = state.workspace.store
-    if not store.list_ids():
+    index = store.read_index()
+    if not index["profiles"]:
         yield None
         return
-    with store.open() as profile:
+    # Opening it tells the log scrubber about the person: anything about them that reaches a
+    # log or a copied error report gets redacted.
+    with store.open(index=index) as profile:
         if page:
             profile.conn.execute(f"PRAGMA busy_timeout = {PAGE_WAITS}")
-        person = profile.person()
-        # Anything about this person that reaches a log or a copied error report gets redacted.
-        add_known_values([*person.names, *person.addresses, person.display_name])
+        if profile.person_at_opening is None:
+            profile.person()  # says that there are no details yet
         yield profile
 
 
@@ -384,7 +424,9 @@ def saving(state: State) -> Iterator[Profile]:
 
 @contextmanager
 def the_profile(state: State, *, page: bool = True) -> Iterator[Profile]:
-    with opened(state, page=page) as profile:
+    """The profile for work that changes things or takes a while: read from the database every
+    time, never a page's snapshot, so it sees what a check has changed meanwhile."""
+    with opened_afresh(state, page=page) as profile:
         if profile is None:
             raise ProfileError("There's no profile yet.")
         yield profile
@@ -448,6 +490,8 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
 def stopped_note(profile: Profile, request: Request) -> str:
     """What to say after Autopilot was switched off part-way through something."""
     said = request.query_params.get("autopilot", "")
+    if said not in ("stopped", "going"):
+        return ""  # the usual case: nothing to work out
     waiting = approved_and_waiting(profile)
     if said == "stopped":
         return f"{STOPPED} {waiting}".strip()
@@ -868,7 +912,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 for c in engine.drafts_waiting(profile)
                 if not autopilot.handles_draft(settings, c)
             ]
-            letters = [(case, engine.draft_letter(profile, case)) for case in drafts]
+            letters = list(zip(drafts, engine.draft_letters(profile, drafts), strict=True))
             return render(
                 request,
                 "approve.html",
