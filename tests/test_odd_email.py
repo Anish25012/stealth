@@ -23,7 +23,7 @@ from stealth_app.scheduler import COULDNT_FINISH, STARTUP_GRACE, Scheduler, summ
 from stealth_app.server import create_app
 from stealth_app.workspace import RealWorkspace
 from tests.helpers import checked_by_gmail, email_broker, registry
-from tests.test_inbox_safety import DELETED, ME, answers
+from tests.test_inbox_safety import DELETED, ME, answers, parser_gives_up  # noqa: F401
 from tests.test_lifecycle import START, at
 from tests.test_rebuild import BROKERS, FakeGmail, letter, reply
 from tests.test_scheduler import MONDAY_10AM, Workspace, make_profile, servers  # noqa: F401
@@ -106,7 +106,7 @@ def test_an_odd_email_from_a_company_goes_to_the_person_once(world, name):  # no
 
 
 @pytest.mark.parametrize("checks", ["pass", "fail"])
-def test_an_odd_email_with_only_our_id_in_its_headers_is_matched(world, checks):  # noqa: F811
+def test_an_odd_email_with_only_our_id_in_its_headers_is_matched(world, parser_gives_up, checks):  # noqa: F811
     """Nothing in what it says can be read, so its headers are all there is to go by."""
     ours = str(world.sent_to("privacy@acme.example").message["Message-ID"]).encode()
     raw = (

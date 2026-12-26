@@ -73,10 +73,31 @@ def waiting_on_the_person(world):  # noqa: F811
 # One bad email ------------------------------------------------------------------------------------
 
 
+@pytest.fixture
+def parser_gives_up(monkeypatch):
+    """Python's HTML parser gave up on a broken "<![" (an AssertionError) until a late 3.12
+    release, and reads past it since. Stealth may be built with either, so the tests of what
+    happens when it gives up don't depend on which one is running them."""
+    real = classifier._Text.feed
+
+    def feed(self, data):
+        if "<![" in data:
+            raise AssertionError("unexpected '[' char in declaration")
+        return real(self, data)
+
+    monkeypatch.setattr(classifier._Text, "feed", feed)
+
+
 @pytest.mark.parametrize("body", ["<p>Hello <![1", "<p>Hello <![x[ there"])
 @pytest.mark.parametrize("known", [True, False])
-def test_an_email_nobody_can_read_goes_to_the_person_once(world, caplog, body, known):  # noqa: F811
-    """Python's HTML parser raises on these. The check stopped there, every day."""
+def test_an_email_nobody_can_read_goes_to_the_person_once(
+    world,  # noqa: F811
+    caplog,
+    parser_gives_up,
+    body,
+    known,
+):
+    """Python's HTML parser raised on these. The check stopped there, every day."""
     message = EmailMessage()
     message["From"] = "privacy@acme.example" if known else "news@elsewhere.example"
     message["To"], message["Subject"], message["Date"] = ME, "Hi", at(START)
@@ -403,7 +424,7 @@ def test_only_a_link_email_keeps_a_form_company_in_needs_you(world):  # noqa: F8
 
 
 @pytest.mark.parametrize("body", ["<p>Hello <![1", "<p>Hello <![x[ there"])
-def test_an_email_nobody_can_read_can_still_be_shown(world, body):  # noqa: F811
+def test_an_email_nobody_can_read_can_still_be_shown(world, parser_gives_up, body):  # noqa: F811
     message = EmailMessage()
     message["From"], message["To"], message["Subject"] = "privacy@acme.example", ME, "Hi"
     message["Date"] = at(START)
