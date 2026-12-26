@@ -508,6 +508,21 @@ parser has text left unread). The reviewer found nothing in these changes that m
 Autopilot send an email it didn't send before; an acknowledgement from `postmaster@`
 now goes to the person, so that company's automatic complaint waits for them.
 
+**Final fresh check of that last commit (26 December, at 430575b;
+`stealth-051-rev8-last\tests\test_rev8_probe_last.py`): YES, safe to release, no
+blockers.** Two of its points taken at once, each one line that makes Stealth do
+less: Autopilot's follow-ups answer nothing to a `notice` reading
+(`followups._due_for`; before, "use our web form" or "you have been unsubscribed" from
+`postmaster@` could make a form answer or a chase due), and a From nobody can make out
+(`postmaster@x <postmaster@x>`, two addresses, `<>`, none) counts as a mail system's
+too (`processor.classify`). Tests in `tests/test_notices.py`. Left for 0.5.2: the
+retry of set-aside emails starts at `day * 3 % n`, so with checks only every other day
+or weekly some never get a turn while three keep failing, and one that always raises
+a `StealthError` ends the retry before those just after it (fix: a shuffle seeded by
+the day); the Needs you words "tries again at each check" aren't true of each one when
+more than three keep failing; "acme Ltd has refused" is stated without "it isn't sure"
+for a notice.
+
 **GitHub's first run on pull request #46 (c4cc48f): Windows and macOS passed, Linux
 failed four tests**, so the `upgrade` job was skipped. The four
 (`test_inbox_safety::test_an_email_nobody_can_read_goes_to_the_person_once[True-...]`,

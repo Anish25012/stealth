@@ -252,6 +252,8 @@ def _due_for(profile: Profile, case: Case, today: date) -> list[FollowUp]:
     reading = responses.latest_reading(profile, case)
     if reading is None or not reading.origin.counts:
         return []
+    if reading.notice:
+        return []  # it may be a mail system's notice: the person reads it, Stealth answers nothing
     found = []
     overdue = case.deadline_on is not None and today > case.deadline_on
     kind = _kind(case, reading, overdue)

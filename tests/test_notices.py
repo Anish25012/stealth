@@ -8,6 +8,7 @@ import re
 
 import pytest
 
+from stealth import followups
 from stealth.cases.state import Status
 from stealth.devmail.servers import bounce_of, reply_to
 from stealth.inbox import reread
@@ -70,8 +71,19 @@ def test_however_the_mail_system_writes_its_name(world, sender):  # noqa: F811
     assert world.case().status in UNSETTLED
 
 
-@pytest.mark.parametrize("sender", ["MAILER-DAEMON", "MAILER-DAEMON (Mail Delivery System)"])
-def test_or_with_no_domain_at_all(unchecked, sender):  # noqa: F811
+ODD = [
+    "MAILER-DAEMON",
+    "MAILER-DAEMON (Mail Delivery System)",
+    "postmaster@acme.example <postmaster@acme.example>",
+    "Mail @ Acme <postmaster@acme.example>",
+    "postmaster@acme.example, privacy@acme.example",
+    '"postmaster"@acme.example',
+    "<>",
+]
+
+
+@pytest.mark.parametrize("sender", ODD)
+def test_or_with_no_domain_at_all_or_a_from_nobody_can_make_out(unchecked, sender):  # noqa: F811
     unchecked.cycle()
     unchecked.imap.add(written_as(sender, unchecked.sent_to(ACME).data))
     unchecked.cycle()
@@ -104,3 +116,20 @@ def test_a_whole_notice_settles_nothing_even_after_a_real_bounce(unchecked, thre
     unchecked.imap.add(raw)
     unchecked.cycle()
     assert unchecked.case().status in UNSETTLED
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Please submit your request using our web form.",
+        "You have been unsubscribed from our mailing list.",
+        "Please send a copy of your passport so that we can verify your identity.",
+        "Please provide more details so that we can find your records.",
+    ],
+)
+def test_autopilot_answers_nothing_from_a_mail_systems_address(world, text):  # noqa: F811
+    world.profile.save_settings(autopilot=True)
+    raw = reply_to(world.sent_to(ACME).data, "postmaster@acme.example", text, day=at(START))
+    world.imap.add(checked_by_gmail(raw, "acme.example"))
+    read(world)
+    assert followups.due(world.profile) == []

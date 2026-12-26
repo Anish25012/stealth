@@ -788,8 +788,10 @@ def classify(message: EmailMessage, text: str, links: list[str]) -> Classificati
     reading = classifier.classify(senders.subject(message), text, message, links)
     if getattr(message, "left_out", False):
         reading = replace(reading, confident=False, cut=True)
-    sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1]
-    if BOUNCE_SENDERS.match(sender):
+    # A From that can't be made out ("postmaster@x <postmaster@x>", two addresses, none) counts
+    # as one too: nothing says it isn't.
+    sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].replace('"', "")
+    if not sender or BOUNCE_SENDERS.match(sender):
         reading = replace(reading, confident=False, notice=True)
     return reading
 
