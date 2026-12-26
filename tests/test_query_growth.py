@@ -185,7 +185,8 @@ def with_held_back_features(homes, folder, monkeypatch):
     """Copies whose pages are drawn as they would be with web forms and links on buttons on."""
     copies = [shutil.copytree(home, folder / str(n)) for n, home in enumerate(homes)]
     for home in copies:
-        with big_profile.read(home).store().open() as profile:
+        made = big_profile.read(home)
+        with clock.frozen_at(made.noon), made.store().open() as profile:
             page_saver.forms_on(profile)
     monkeypatch.setattr(flow, "AVAILABLE", True)
     monkeypatch.setattr(tasks, "LINK_BUTTON", True)
@@ -207,7 +208,10 @@ def test_no_page_asks_more_with_the_held_back_features_on(homes, tmp_path, monke
 def test_no_page_asks_more_with_questions_for_the_person(homes, tmp_path):
     copies = [shutil.copytree(home, tmp_path / str(n)) for n, home in enumerate(homes)]
     for home in copies:
-        with big_profile.read(home).store().open() as profile:
+        # At the moment the app is opened at, as the page saver does it: by the computer's own
+        # clock the email that may have gone was "just now" for four minutes of 26 December 2026.
+        made = big_profile.read(home)
+        with clock.frozen_at(made.noon), made.store().open() as profile:
             page_saver.questions(profile)
     with page_timer.app_on(copies[1]) as app, app.workspace.store.open() as profile:
         found = tasks.for_profile(profile, brokers=app.workspace.brokers())

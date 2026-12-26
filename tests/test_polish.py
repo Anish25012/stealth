@@ -40,6 +40,11 @@ def test_a_red_button_stays_red_under_the_pointer(page):  # noqa: F811
         pytest.skip("the style guide is off")
     page.hover(".button.destructive")
     page.wait_for_timeout(300)
+    # Half-way through its change the colour is given in another form (oklab): wait it out.
+    page.wait_for_function(
+        "() => /^(rgb|color\\(srgb)/.test("
+        "getComputedStyle(document.querySelector('.button.destructive')).backgroundColor)"
+    )
     red, _green, blue = colour(page, ".button.destructive")
     assert red > blue + 60
 
