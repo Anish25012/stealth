@@ -16,6 +16,7 @@ from email.errors import HeaderParseError
 from email.headerregistry import Address
 from email.message import EmailMessage
 from functools import partial
+from pathlib import Path
 
 from stealth.cases import deliveries, engine
 from stealth.cases import waiting as in_question
@@ -251,23 +252,53 @@ def _told(profile: Profile, case: Case, addresses: list[str]) -> set[str] | None
     return _named(profile, [row["path"] for row in rows], addresses)
 
 
-def _named(profile: Profile, letters: list[str], addresses: list[str]) -> set[str] | None:
-    found: set[str] = set()
-    for letter_path in letters:
-        path = profile.folder / letter_path
+# Which of some addresses a letter on file names. A letter never changes once it is written, so
+# a page needn't read every letter again each time it is shown: the answer is kept, under the
+# file's size and time in case one ever does change. Only the answer is kept, never the letter.
+_NAMES: dict[tuple[str, int, int, tuple[str, ...]], frozenset[str] | None] = {}
+NAMES_KEPT = 5_000
+
+
+def forget() -> None:
+    """Drop what is kept about letters on file, as when a person is deleted."""
+    _NAMES.clear()
+
+
+def _names(path: Path, wanted: tuple[str, ...]) -> frozenset[str] | None:
+    """Which of `wanted` (lower-cased) this letter names; None if it can't be read."""
+    try:
         if not path.is_file():
             return None
+        about = path.stat()
+    except OSError:
+        return None
+    key = (str(path), about.st_mtime_ns, about.st_size, wanted)
+    if key not in _NAMES:
         letter = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
         body = letter.get_body(preferencelist=("plain",))
-        if body is None:
+        found = None
+        if body is not None:
+            text = str(body.get_content()).lower()
+            # Don't mistake ann@example.test for joann@example.test.
+            found = frozenset(
+                a
+                for a in wanted
+                if re.search(r"(?<![\w.+%-])" + re.escape(a) + r"(?![\w-]|\.\w)", text)
+            )
+        if len(_NAMES) >= NAMES_KEPT:
+            _NAMES.clear()
+        _NAMES[key] = found
+    return _NAMES[key]
+
+
+def _named(profile: Profile, letters: list[str], addresses: list[str]) -> set[str] | None:
+    found: set[str] = set()
+    wanted = tuple(sorted({a.lower() for a in addresses}))
+    for letter_path in letters:
+        named = _names(profile.folder / letter_path, wanted)
+        if named is None:
             return None
-        text = str(body.get_content()).lower()
-        # Don't mistake ann@example.test for joann@example.test.
-        found |= {
-            a.lower()
-            for a in addresses
-            if re.search(r"(?<![\w.+%-])" + re.escape(a.lower()) + r"(?![\w-]|\.\w)", text)
-        }
+        found |= named
     return found
 
 

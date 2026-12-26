@@ -849,6 +849,7 @@ def install(app: FastAPI, state: State) -> None:
         # Not in a gap in a check: that check has their files open.
         with state.workspace.lock.claim(alone=True):
             state.workspace.store.delete(first(form, "profile"))
+        emails.forget()  # nothing about their letters stays in memory
         return redirect("/people")
 
 

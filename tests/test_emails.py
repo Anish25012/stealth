@@ -362,3 +362,29 @@ def test_a_later_addition_requires_separate_approval(profile, mail, cases):
     emails.send_queued(profile, mail, Mock())
     assert MORE not in mail.sent[0].get_content()
     assert emails.missing(profile)[0] == emails.Missing(case, [MORE])
+
+
+def test_a_letter_on_file_is_read_once_however_often_the_page_is_shown(profile, cases, monkeypatch):
+    """Your details asks which letters name which address each time it is shown."""
+    emails.forget()
+    read = []
+    real = emails.email.message_from_bytes
+
+    def counted(data, **kwargs):
+        read.append(len(data))
+        return real(data, **kwargs)
+
+    monkeypatch.setattr(emails.email, "message_from_bytes", counted)
+    first = emails.missing(profile)
+    once = len(read)
+    assert first and once
+    assert emails.missing(profile) == first and len(read) == once
+    # A letter that changes is read again, and one that is gone still means "can't tell".
+    row = profile.conn.execute("SELECT path FROM message WHERE direction = 'out'").fetchone()
+    path = profile.folder / row["path"]
+    path.write_bytes(path.read_bytes() + b"\r\nP.S. " + MORE.encode() + b"\r\n")
+    assert emails.missing(profile) != first and len(read) == once + 1
+    path.unlink()
+    assert len(emails.missing(profile)) < len(first)
+    emails.forget()
+    assert emails._NAMES == {}
