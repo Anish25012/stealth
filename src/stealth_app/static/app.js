@@ -191,7 +191,8 @@ async function waitForTurn(form, button) {
 }
 // What was typed, ticked or chosen in another form while one waited: the page is about to go, so it
 // is put back when this page next opens. Never a password, a code or an "I'm sure" tick, or what a
-// sheet asked for.
+// sheet asked for. Nor the Autopilot switch or what a company's reply said: put back later, each
+// would show something about Stealth or a request that is no longer so.
 const boxes = "input:not([type=hidden], [type=password], [type=file]), textarea, select";
 const ticks = (box) => box.type === "radio" || box.type === "checkbox";
 const changed = (box) => {
@@ -211,7 +212,7 @@ function keepTyped(going) {
   const typed = [...document.querySelectorAll(`main form :is(${boxes})`)].filter(
     (box) =>
       box.form && box.form !== going && changed(box) && !box.closest("dialog") &&
-      !/passw|secret|token|code|key|pin|confirm/i.test(box.name),
+      !/passw|secret|token|code|key|pin|confirm|autopilot|outcome/i.test(box.name),
   );
   if (typed.length === 0) return;
   const kept = typed.map((box) => [nameOf(box), ticks(box) ? box.checked : box.value]);

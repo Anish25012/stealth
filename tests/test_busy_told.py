@@ -1087,6 +1087,21 @@ def test_a_reply_without_it_or_from_the_person_shows_nothing(auto):
     assert len(unsure.every(auto.profile)) == 1
 
 
+def test_a_late_answer_says_nothing_of_a_repeat_letter(auto):
+    """The second round's letter is in doubt, and an email quoting the reference comes: the
+    first round's letter carried it too, so it shows only that something reached them once."""
+    profile = auto.profile
+    profile.conn.execute("UPDATE cases SET status = 'queued' WHERE broker_id = 'acme'")
+    with pytest.raises(MayHaveGoneError):
+        engine.send_requests(profile, auto.brokers, Drops(), sleep=NOTHING, only="acme")
+    clock.set_time(clock.now() + LATER)
+    assert find_case(profile.conn, "acme").last_request_on is not None  # a letter went before
+    raw = f"Subject: Yours [Ref {find_case(profile.conn, 'acme').ref}]\n\nHello".encode()
+    matcher = Matcher(profile, auto.brokers)
+    unsure.shown_to_have_gone(profile, matcher, raw, "privacy@acme.example")
+    assert len(unsure.every(profile)) == 1
+
+
 def test_a_late_answer_to_the_first_letter_says_nothing_of_a_complaint(four):  # noqa: F811
     """It quotes the same reference, whether or not the complaint reached them."""
     profile = four.profile
@@ -1143,7 +1158,8 @@ def test_a_button_press_that_off_stopped_isnt_still_waiting(world, monkeypatch, 
     job = job_of(world, world.post(f"/cases/acme/{path}"))
     assert mail.to == [] and job.state == "failed"
     assert NOTHING_ELSE in said[0] and "still waiting" not in said[0]
-    assert "wasn't sent" in job.error and "won't go by itself" in job.hint
+    assert "wasn't sent" in job.error and "press its button again" in job.hint
+    assert "by itself" not in job.hint  # with "Send complaints automatically" on, it may
 
 
 def test_the_top_bar_says_stopping_once_off_is_pressed(world):  # noqa: F811

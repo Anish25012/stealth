@@ -65,7 +65,7 @@ class CalledOffError(ProfileError):
     def __init__(self) -> None:
         super().__init__(
             "Autopilot was switched off just then, so this email wasn't sent.",
-            hint="It won't go by itself later. If you still want it sent, press its button again.",
+            hint="If you still want it sent now, press its button again.",
         )
 
 
