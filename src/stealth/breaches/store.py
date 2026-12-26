@@ -186,7 +186,7 @@ def record(profile: Profile, email: str, breaches: Iterable[Breach], source: str
 
 
 def _alert_message(found: Found) -> str:
-    when = f" in {format_date(found.breach.breach_date)}" if found.breach.breach_date else ""
+    when = f" on {format_date(found.breach.breach_date)}" if found.breach.breach_date else ""
     exposed = ", ".join(found.breach.data_classes[:4]).lower()
     what = f" It exposed {exposed}." if exposed else ""
     return (

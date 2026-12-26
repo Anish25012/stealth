@@ -481,6 +481,8 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
 def stopped_note(profile: Profile, request: Request) -> str:
     """What to say after Autopilot was switched off part-way through something."""
     said = request.query_params.get("autopilot", "")
+    if said not in ("stopped", "going"):
+        return ""  # the usual case: nothing to work out
     waiting = approved_and_waiting(profile)
     if said == "stopped":
         return f"{STOPPED} {waiting}".strip()

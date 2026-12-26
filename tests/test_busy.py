@@ -835,6 +835,24 @@ def add_box(tab):
     return form
 
 
+@pytest.mark.parametrize("width", [1024, 1600])
+@pytest.mark.parametrize("path", ["/needs", "/details"])
+def test_the_note_never_moves_the_theme_switch_however_wide_the_window(tab, width, path):
+    """A paragraph is only so wide (`p { max-width }`), and the switch sat just after it."""
+    tab.set_viewport_size({"width": width, "height": 700})
+    tab.goto(tab.base + path)
+    tab.wait_for_function("() => document.getAnimations().length === 0")
+    place = "document.querySelector('.theme-switch').getBoundingClientRect().right"
+    before = tab.evaluate(place)
+    hold = tab.lock.take(READING)
+    try:
+        tab.evaluate("askStatus()")
+        assert tab.locator("[data-at-work]").inner_text() == READING
+        assert tab.evaluate(place) == before
+    finally:
+        hold.release()
+
+
 def test_a_form_waits_on_the_same_page_and_then_saves_itself(tab):
     tab.goto(tab.base + "/details")
     assert tab.locator("[data-at-work]").inner_text() == ""

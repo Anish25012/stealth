@@ -586,6 +586,48 @@ def test_searching_changes_the_page_in_place(page):
     assert stamped(page)
 
 
+def test_a_search_keeps_the_keyboard_in_its_box_and_back_shows_what_the_list_shows(page):
+    open_page(page, "/cases")
+    page.fill("#f-q", "refusing")
+    page.press("#f-q", "Enter")
+    page.wait_for_function("() => location.search.includes('q=refusing')")
+    page.wait_for_function("() => document.querySelectorAll('main tbody tr').length === 1")
+    # Still in the box, at the end of the word, to carry on typing.
+    assert page.evaluate("document.activeElement.id") == "f-q"
+    assert page.evaluate("document.activeElement.selectionStart") == len("refusing")
+    page.evaluate("history.back()")
+    page.wait_for_function("() => !location.search")
+    page.wait_for_function("() => document.querySelectorAll('main tbody tr').length > 1")
+    assert page.input_value("#f-q") == ""  # not the word typed on the way out
+    assert stamped(page) and page.problems == []
+
+
+def test_what_was_open_isnt_opened_again_and_what_was_said_stays_behind(page):
+    opening = (
+        "document.querySelector('details.help').getAnimations({subtree: true})"
+        ".filter((a) => a.animationName === 'reveal').length"
+    )
+    open_page(page, "/cases")
+    page.evaluate("document.querySelector('details.help').open = true")
+    page.evaluate("toast('Saved')")
+    assert page.locator(".toast").count() == 1
+    page.click('.sidebar .nav a[href="/help"]')
+    there(page, "/help")
+    assert page.locator(".toast").count() == 0  # it was about the page that was left
+    page.evaluate("history.back()")
+    page.wait_for_function("() => document.title.startsWith('Requests')")
+    assert page.evaluate("document.querySelector('details.help').open") is True
+    assert page.evaluate(opening) == 0  # open, as it was left: nothing replays
+    page.wait_for_timeout(400)  # nor when the page has been brought up to date
+    assert page.evaluate(opening) == 0
+    # Shut and opened again by the reader, it opens as it always does.
+    page.evaluate("document.querySelector('details.help').open = false")
+    page.wait_for_function("() => !('shown' in document.querySelector('details.help').dataset)")
+    page.evaluate("document.querySelector('details.help').open = true")
+    assert page.evaluate(opening) > 0
+    assert stamped(page) and page.problems == []
+
+
 LIVE = """<!doctype html><html lang="en-GB"><head><title>Step {n}</title>{meta}</head>
 <body class="{body}"><nav class="sidebar"><ul class="nav"></ul></nav><main id="main">
 <h1>Working</h1><p id="n">{n}</p></main></body></html>"""

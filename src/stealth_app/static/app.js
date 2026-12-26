@@ -640,7 +640,7 @@ document.documentElement.classList.add("counted");
 // Change what's on screen into another copy of the same page, in place, touching only what
 // differs: where you've scrolled to, what has focus and which sections are open all stay.
 const morph = (() => {
-  const KEEP = new Set(["open"]); // the reader's own doing, not the server's
+  const KEEP = new Set(["open", "data-shown"]); // the reader's own doing, not the server's
   // A row is the company it leads to: one that goes must not hand its place (and the reader's
   // focus) to the next.
   const lead = (node) =>
@@ -931,6 +931,19 @@ function keep() {
   if (kept.size > KEPT) kept.delete(kept.keys().next().value);
 }
 
+// A page gone back to shows what its address asks for: a search box or a sort menu that was
+// changed on the way out goes back to what the list beside it shows. And what was open is
+// simply open, without opening again.
+function asLeft(main) {
+  main.querySelectorAll("form").forEach((form) => form.method === "get" && form.reset());
+  main.querySelectorAll("details[open]").forEach((open) => (open.dataset.shown = ""));
+}
+document.addEventListener(
+  "toggle",
+  (event) => event.target.open || delete event.target.dataset?.shown,
+  true,
+);
+
 // Put a page's content on screen in place of the one there.
 function put(page) {
   dispatchEvent(new Event("stealth-leave"));
@@ -946,6 +959,8 @@ function put(page) {
     form.removeAttribute("aria-busy");
   });
   document.documentElement.classList.remove("arriving"); // only the first page does
+  // What was said about the page being left ("Saved") isn't about the next one.
+  document.querySelectorAll(".toasts:not(.static) .toast").forEach((said) => said.remove());
   scrolled.clear();
   shown = page.address;
   chosen = page.link;
@@ -980,7 +995,8 @@ function toPlace(hash) {
 }
 
 // Go to a page. `id` is for back and forward: the history entry it belongs to is there already.
-async function go(url, id) {
+// `field`: the name of the box to carry on in, after a search.
+async function go(url, id, field) {
   halt();
   refreshing = null;
   if (id) live.end(); // the address is the next page's already
@@ -1020,7 +1036,16 @@ async function go(url, id) {
     if (old && next) morph(old, next);
   }
   follow(doc);
-  land(toPlace(hash));
+  const spot = toPlace(hash);
+  const box = !spot && field && document.querySelector(`main form [name="${CSS.escape(field)}"]`);
+  land(spot || box);
+  if (box && typeof box.value === "string" && box.setSelectionRange) {
+    try {
+      box.setSelectionRange(box.value.length, box.value.length); // carry on typing at the end
+    } catch {
+      // not a box with a caret
+    }
+  }
   begin(doc);
 }
 
@@ -1058,6 +1083,7 @@ addEventListener("popstate", (event) => {
   if (!page) return void go(location.href, id || newEntry());
   keep();
   entry = id;
+  asLeft(page.main);
   put(page);
   follow(null); // up to date in a moment, and followed again if there's anything to follow
   theme.arrive(null);
@@ -1127,7 +1153,9 @@ function search(event) {
   if (url.origin !== location.origin || WHOLE.test(url.pathname)) return;
   event.preventDefault();
   url.search = new URLSearchParams(new FormData(form));
-  go(url.href, address(url) === address() ? entry : undefined); // the same again: no new entry
+  const at = document.activeElement;
+  const field = form.contains(at) && at.matches("input:not([type=submit]), select") && at.name;
+  go(url.href, address(url) === address() ? entry : undefined, field); // the same again: no new entry
 }
 
 // What a page needs as it's put on screen: the first of a document, and every one after.
@@ -1192,4 +1220,10 @@ const byBack = performance.getEntriesByType("navigation")[0]?.type === "back_for
 if (!byBack) history.scrollRestoration = "manual";
 else addEventListener("load", () => setTimeout(() => (history.scrollRestoration = "manual")));
 addEventListener("pagehide", () => kept.clear());
-addEventListener("pageshow", (event) => event.persisted && settle());
+addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  // The browser kept the whole page in memory and shows it as it was: see whether it still is.
+  settle();
+  if (swaps) refresh();
+  else afresh();
+});

@@ -355,4 +355,24 @@ def start_server(
         threading.Event().wait(0.05)
     else:
         raise RuntimeError("the local server didn't start within 10 seconds")
+    threading.Thread(target=_warm_up, args=(server,), name="stealth-warm-up", daemon=True).start()
     return RunningServer(token, port, app.state.dashboard, server, thread)
+
+
+WARM_AFTER = 1.0  # seconds: the first page comes first
+
+
+def _warm_up(server: uvicorn.Server) -> None:
+    """Make every page's template ready, a moment after starting, so that the first visit to a
+    page is as quick as the next. A little at a time: a page asked for meanwhile isn't held up."""
+    stop = threading.Event()
+    if stop.wait(WARM_AFTER):
+        return
+    try:
+        for name in dashboard.TEMPLATES.list_templates():
+            if server.should_exit:
+                return
+            dashboard.TEMPLATES.get_template(name)
+            stop.wait(0.002)
+    except Exception as exc:  # a page that needs it says what is wrong; this only saves time
+        log.debug("Templates weren't made ready early: %s", type(exc).__name__)
