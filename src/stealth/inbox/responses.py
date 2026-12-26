@@ -103,20 +103,49 @@ def latest_reading(profile: Profile, case: Case) -> Reading | None:
     return reading_of(row) if row is not None and row["classification"] else None
 
 
-def message_to_read(profile: Profile, case: Case) -> int | None:
+class LatestReplies:
+    """What `latest_reading` says for every case, with one query for all of them."""
+
+    def __init__(self, profile: Profile) -> None:
+        rows = profile.conn.execute(
+            "SELECT case_id, id, rfc_message_id, classification FROM ("
+            "SELECT case_id, id, rfc_message_id, classification, ROW_NUMBER() OVER "
+            "(PARTITION BY case_id ORDER BY occurred_at DESC, id DESC) AS place FROM message "
+            "WHERE case_id IS NOT NULL AND direction = 'in' AND kind = 'reply') WHERE place = 1"
+        )
+        self._rows = {row["case_id"]: row for row in rows}
+        self._read: dict[int, Reading | None] = {}
+
+    def reading(self, case: Case) -> Reading | None:
+        if case.id not in self._read:
+            row = self._rows.get(case.id)
+            self._read[case.id] = (
+                reading_of(row) if row is not None and row["classification"] else None
+            )
+        return self._read[case.id]
+
+
+# `mail`: what has been read for many cases at once, by a caller that asks about them all.
+
+
+def message_to_read(profile: Profile, case: Case, mail: waiting.Mail | None = None) -> int | None:
     """The reply to put in front of the person: the newest that nobody has dealt with, or, when
     none is waiting, the newest. None if the case is theirs because nobody answered in time."""
-    unread = waiting.replies(profile.conn, case)
+    unread = waiting.replies(profile.conn, case, mail)
     if unread:
         return unread[-1].message_id
-    if waiting.silent(profile.conn, case):
+    if waiting.silent(profile.conn, case, mail):
         return None
-    rows = profile.conn.execute(
-        "SELECT id, rfc_message_id, classification FROM message "
-        "WHERE case_id = ? AND direction = 'in' AND kind = 'reply' "
-        "ORDER BY occurred_at DESC, id DESC",
-        (case.id,),
-    ).fetchall()
+    if mail is not None and case in mail:
+        key = lambda row: (row["occurred_at"], row["id"])  # noqa: E731
+        rows = sorted(mail.replies[case.id], key=key, reverse=True)
+    else:
+        rows = profile.conn.execute(
+            "SELECT id, rfc_message_id, classification FROM message "
+            "WHERE case_id = ? AND direction = 'in' AND kind = 'reply' "
+            "ORDER BY occurred_at DESC, id DESC",
+            (case.id,),
+        ).fetchall()
     if case.status is Status.ID_REQUESTED:  # what they asked for, not a link that came later
         for row in rows:
             if row["classification"] and reading_of(row).kind in ASKS:
@@ -124,26 +153,44 @@ def message_to_read(profile: Profile, case: Case) -> int | None:
     return int(rows[0]["id"]) if rows else None
 
 
-def reading_to_show(profile: Profile, case: Case) -> Reading | None:
+def reading_to_show(
+    profile: Profile, case: Case, mail: waiting.Mail | None = None
+) -> Reading | None:
     """The reading of `message_to_read`."""
-    return _reading(profile, message_to_read(profile, case))
+    return _reading(profile, case, message_to_read(profile, case, mail), mail)
 
 
-def link_to_confirm(profile: Profile, case: Case) -> Reading | None:
+def link_to_confirm(
+    profile: Profile, case: Case, mail: waiting.Mail | None = None
+) -> Reading | None:
     """The newest "click to confirm" email that nobody has dealt with."""
-    links = [email for email in waiting.replies(profile.conn, case) if email.link]
-    return _reading(profile, links[-1].message_id) if links else None
+    links = [email for email in waiting.replies(profile.conn, case, mail) if email.link]
+    return _reading(profile, case, links[-1].message_id, mail) if links else None
 
 
 def reading_of_message(profile: Profile, message_id: int) -> Reading | None:
-    return _reading(profile, message_id)
+    return readings_of_messages(profile, [message_id]).get(message_id)
 
 
-def _reading(profile: Profile, message_id: int | None) -> Reading | None:
-    row = profile.conn.execute(
-        "SELECT id, rfc_message_id, classification FROM message WHERE id = ?", (message_id,)
-    ).fetchone()
-    return reading_of(row) if row is not None and row["classification"] else None
+def readings_of_messages(profile: Profile, message_ids: list[int]) -> dict[int, Reading | None]:
+    """The reading kept with each of these messages, with one query for all of them."""
+    rows = profile.conn.execute(
+        "SELECT id, rfc_message_id, classification FROM message "
+        "WHERE id IN (SELECT value FROM json_each(?))",
+        (json.dumps(message_ids),),
+    )
+    return {row["id"]: reading_of(row) if row["classification"] else None for row in rows}
+
+
+def _reading(
+    profile: Profile, case: Case, message_id: int | None, mail: waiting.Mail | None
+) -> Reading | None:
+    if message_id is None:
+        return None
+    if mail is not None and case in mail:
+        row = next(row for row in mail.replies[case.id] if row["id"] == message_id)
+        return reading_of(row) if row["classification"] else None
+    return reading_of_message(profile, message_id)
 
 
 def reading_of(row: Any) -> Reading:

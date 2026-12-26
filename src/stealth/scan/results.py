@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from urllib.parse import urlsplit
@@ -217,11 +218,33 @@ class SiteStatus:
 
 
 def status_of(profile: Profile, broker_id: str) -> SiteStatus:
-    decided = [r for r in all_results(profile) if r.broker_id == broker_id and r.outcome != PENDING]
+    decided = decided_by_company(profile).get(broker_id, [])
+    if not decided:
+        return _status([], None)
+    case = next((c for c in all_cases(profile.conn) if c.broker_id == broker_id), None)
+    return _status(decided, case)
+
+
+def statuses(profile: Profile, broker_ids: Iterable[str]) -> list[SiteStatus]:
+    """`status_of` for each company, with two queries for all of them."""
+    decided = decided_by_company(profile)
+    cases = {c.broker_id: c for c in all_cases(profile.conn)}
+    return [_status(decided.get(id_, []), cases.get(id_)) for id_ in broker_ids]
+
+
+def decided_by_company(profile: Profile) -> dict[str, list[ScanResult]]:
+    """What the person has said about each company's captures, newest first."""
+    found: dict[str, list[ScanResult]] = {}
+    for result in all_results(profile):
+        if result.outcome != PENDING and result.broker_id is not None:
+            found.setdefault(result.broker_id, []).append(result)
+    return found
+
+
+def _status(decided: list[ScanResult], case: Case | None) -> SiteStatus:
     if not decided:
         return SiteStatus("Not checked", "neutral", None)
     last = decided[0]
-    case = next((c for c in all_cases(profile.conn) if c.broker_id == broker_id), None)
     if last.outcome == LISTED:
         if case and case.status in DONE:
             return SiteStatus("Check it's gone", "action", last)

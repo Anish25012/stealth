@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Iterator
 from contextlib import contextmanager
 from importlib import resources
@@ -91,15 +92,26 @@ def available_migrations() -> list[tuple[int, str, str]]:
     return sorted(found)
 
 
+@functools.cache
+def newest_migration() -> int:
+    """The newest schema's version, from the migrations' names. They come with the app, so this
+    is looked up once."""
+    folder = resources.files("stealth.db") / "migrations"
+    names = [entry.name for entry in folder.iterdir()]
+    return max(int(name.split("_", 1)[0]) for name in names if name.endswith(".sql"))
+
+
 def migrate(conn: Connection) -> int:
     """Bring the database up to the newest schema. Returns the resulting version. One from a
     newer Stealth is refused: this one would ignore what it doesn't know, such as the note of an
     email that may have gone."""
     current: int = conn.execute("PRAGMA user_version").fetchone()[0]
-    migrations = available_migrations()
-    if current > max((version for version, _name, _sql in migrations), default=0):
+    newest = newest_migration()
+    if current > newest:
         raise NewerProfileError
-    for version, _name, sql in migrations:
+    if current == newest:
+        return current  # nearly always: this runs each time a profile is opened
+    for version, _name, sql in available_migrations():
         if version <= current:
             continue
         # executescript commits first, so BEGIN lives in the script to make each step atomic.

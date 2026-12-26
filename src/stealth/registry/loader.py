@@ -6,6 +6,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from importlib import resources
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any
 
@@ -75,8 +76,12 @@ def _to_broker(raw: dict[str, Any]) -> Broker:
     return Broker(**fields)
 
 
+def _packaged_file() -> Traversable:
+    return resources.files("stealth.registry") / "data" / "brokers.json"
+
+
 def packaged_document() -> dict[str, Any]:
-    text = (resources.files("stealth.registry") / "data" / "brokers.json").read_text("utf-8")
+    text = _packaged_file().read_text("utf-8")
     data: dict[str, Any] = json.loads(text)
     return data
 
@@ -107,11 +112,45 @@ def current_document(home: Path | None = None) -> dict[str, Any]:
     return packaged
 
 
+# The files last read, as they were just before, and the brokers in them.
+_loaded: tuple[object, dict[str, Broker]] | None = None
+
+
+def _mark(path: Path) -> tuple[str, int, int] | None:
+    """A file's place, time and size, which tell whether it has changed. None if there's none."""
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    return str(path), found.st_mtime_ns, found.st_size
+
+
 def load_registry(extra_path: Path | None = None) -> dict[str, Broker]:
-    """The full registry, with the person's own `brokers_extra.json` layered over it."""
+    """The full registry, with the person's own `brokers_extra.json` layered over it. Read
+    again only when one of its files, or the key a download must be signed with, changes."""
+    global _loaded
+    from stealth.registry import signing, updater
+
+    extra = extra_path or paths.extra_brokers_file()
+    downloaded = updater.folder()
+    marks = (
+        packaged_document,
+        signing.BROKER_LIST_PUBLIC_KEY,
+        _mark(Path(str(_packaged_file()))),
+        _mark(downloaded / "brokers.json"),
+        _mark(downloaded / "brokers.json.sig"),
+        _mark(extra),
+    )
+    held = _loaded
+    if held is None or held[0] != marks:
+        # Noted before they are read: a file that changes meanwhile is read again next time.
+        held = _loaded = (marks, _read_registry(extra))
+    return dict(held[1])
+
+
+def _read_registry(extra: Path) -> dict[str, Broker]:
     document = current_document()
     merged = {b["id"]: b for b in document["brokers"]}
-    extra = extra_path or paths.extra_brokers_file()
     if extra.exists():
         try:
             # utf-8-sig: PowerShell and some Windows editors start the file with a byte order mark.

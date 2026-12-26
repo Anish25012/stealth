@@ -34,7 +34,6 @@ from stealth.cases import deliveries, engine, waiting
 from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, find_case
 from stealth.core.errors import ProfileError, StealthError
-from stealth.core.logging_scrub import add_known_values
 from stealth.db import events
 from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
@@ -45,7 +44,17 @@ from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
-from stealth_app import app_update, appearance, autostart, insights, monthly, tasks, updates, views
+from stealth_app import (
+    app_update,
+    appearance,
+    autostart,
+    insights,
+    monthly,
+    snapshot,
+    tasks,
+    updates,
+    views,
+)
 from stealth_app.turn import STUCK_AFTER, BusyError, Turn
 from stealth_app.turn import Status as Doing
 from stealth_app.workspace import (
@@ -196,6 +205,7 @@ def render(
     """Render a page. Given the open profile, the sidebar shows how many things need the person."""
     state: State = request.app.state.dashboard
     if profile is not None:
+        profile = snapshot.of(profile)  # the page's own, so nothing it read is read again
         context["nav_counts"] = {
             "/needs": tasks.count(tasks.for_profile(profile, brokers=state.workspace.brokers())),
             "/protect": len(alerts.open_alerts(profile)),
@@ -320,21 +330,32 @@ PAGE_WAITS = 250  # milliseconds a page may wait for the database: it holds up e
 
 
 @contextmanager
-def opened(state: State, *, page: bool = True) -> Iterator[Profile | None]:
-    """The active profile of the current workspace, or None if there isn't one yet.
+def opened(state: State) -> Iterator[Profile | None]:
+    """The active profile of the current workspace, or None if there isn't one yet. For looking
+    at: what it reads is read once and shared by the whole page (see `snapshot`)."""
+    with opened_afresh(state) as profile:
+        yield snapshot.Snapshot(profile, profile.person_at_opening) if profile else None
+
+
+@contextmanager
+def opened_afresh(state: State, *, page: bool = True) -> Iterator[Profile | None]:
+    """The same, reading from the database every time: for work that takes a while or changes
+    things, and must see what another program has changed meanwhile.
 
     For a `page`, writing gives up quickly if something else is writing to the database, and
     the page says so calmly (`server.error_page`). Work in the background waits longer."""
     store = state.workspace.store
-    if not store.list_ids():
+    index = store.read_index()
+    if not index["profiles"]:
         yield None
         return
-    with store.open() as profile:
+    # Opening it tells the log scrubber about the person: anything about them that reaches a
+    # log or a copied error report gets redacted.
+    with store.open(index=index) as profile:
         if page:
             profile.conn.execute(f"PRAGMA busy_timeout = {PAGE_WAITS}")
-        person = profile.person()
-        # Anything about this person that reaches a log or a copied error report gets redacted.
-        add_known_values([*person.names, *person.addresses, person.display_name])
+        if profile.person_at_opening is None:
+            profile.person()  # says that there are no details yet
         yield profile
 
 
@@ -384,7 +405,9 @@ def saving(state: State) -> Iterator[Profile]:
 
 @contextmanager
 def the_profile(state: State, *, page: bool = True) -> Iterator[Profile]:
-    with opened(state, page=page) as profile:
+    """The profile for work that changes things or takes a while: read from the database every
+    time, never a page's snapshot, so it sees what a check has changed meanwhile."""
+    with opened_afresh(state, page=page) as profile:
         if profile is None:
             raise ProfileError("There's no profile yet.")
         yield profile
@@ -868,7 +891,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 for c in engine.drafts_waiting(profile)
                 if not autopilot.handles_draft(settings, c)
             ]
-            letters = [(case, engine.draft_letter(profile, case)) for case in drafts]
+            letters = list(zip(drafts, engine.draft_letters(profile, drafts), strict=True))
             return render(
                 request,
                 "approve.html",

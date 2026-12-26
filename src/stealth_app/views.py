@@ -14,7 +14,7 @@ import re
 import zipfile
 from collections.abc import Iterable
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from email.message import EmailMessage, Message
 from email.utils import parsedate_to_datetime
@@ -25,7 +25,7 @@ from urllib.parse import urlencode
 
 from stealth import __version__, autopilot, score, unsure
 from stealth.cases import deliveries, waiting
-from stealth.cases.state import TRANSITIONS, Case, Status, all_cases
+from stealth.cases.state import TRANSITIONS, Case, Status
 from stealth.core import clock
 from stealth.core.charsets import decoded
 from stealth.core.errors import ProfileError
@@ -43,6 +43,7 @@ from stealth.inbox.responses import (
 from stealth.profiles.models import Settings
 from stealth.profiles.store import Profile
 from stealth.templates.render import format_date
+from stealth_app import snapshot
 
 if TYPE_CHECKING:
     from stealth_app import insights
@@ -224,19 +225,22 @@ READS_REPLIES = (Status.REPLIED, Status.NEEDS_YOU)
 
 
 def rows(profile: Profile) -> list[Row]:
-    today = today_for(profile)
-    settings = profile.settings()
-    asked = {email.case.id for email in unsure.find(profile) if in_doubt(email)}
+    return snapshot.of(profile).once(_rows)
+
+
+def _rows(snap: snapshot.Snapshot) -> list[Row]:
+    today, settings = snap.today, snap.settings()
+    asked = {email.case.id for email in snap.unsure if in_doubt(email)}
     result = []
-    for case in all_cases(profile.conn):
+    for case in snap.cases:
         late = overdue(case, today)
         explanation = explain(case, today, settings)
         if case.status in READS_REPLIES:
-            reading = reading_to_show(profile, case)
+            reading = reading_to_show(snap, case, snap.mail)
             if reading and reading.kind != classifier.UNKNOWN:
                 explanation = f"Stealth's reading: {reading.label.lower()}. Check it and confirm."
         info = status_info(case, today, settings)
-        if waiting.unsure_bounce(profile.conn, case) is not None:
+        if waiting.unsure_bounce(snap.conn, case, snap.mail) is not None:
             info, explanation = MAY_NOT_HAVE_ARRIVED, MAY_NOT_HAVE_ARRIVED_TEXT
         elif case.id in asked:
             info, explanation = IN_DOUBT, IN_DOUBT_TEXT
@@ -346,9 +350,7 @@ def needs_count(profile: Profile, groups: dict[str, list[Row]] | None = None) ->
 
 
 def today_for(profile: Profile) -> date:
-    from stealth.cases.engine import jurisdiction_of
-
-    return clock.local_date(jurisdiction_of(profile).tz)
+    return snapshot.of(profile).today
 
 
 # What the person can do on a case ------------------------------------------------------------
@@ -596,8 +598,12 @@ def _status_text(payload: dict[str, Any]) -> str:
 
 def timeline(profile: Profile, case: Case) -> list[Entry]:
     """Everything that happened to a case, oldest first: the audit log plus every message."""
+    return _entries(events.for_case(profile.conn, case.id), messages(profile, case))
+
+
+def _entries(happened: list[dict[str, Any]], letters: list[dict[str, Any]]) -> list[Entry]:
     entries = []
-    for event in events.for_case(profile.conn, case.id):
+    for event in happened:
         payload = event["payload"]
         if event["type"] == waiting.BOUNCE_UNSURE:
             continue  # the email itself is in the list
@@ -620,7 +626,7 @@ def timeline(profile: Profile, case: Case) -> list[Entry]:
             text = "You said that email could be ignored"
         who = "You" if event["actor"] == "you" else "Stealth"
         entries.append(Entry(datetime.fromisoformat(event["at"]), text, detail, who))
-    for message in messages(profile, case):
+    for message in letters:
         who = "Stealth" if message["direction"] == "out" else (message["sender"] or "Them")
         entries.append(
             Entry(
@@ -640,6 +646,26 @@ def messages(profile: Profile, case: Case) -> list[dict[str, Any]]:
         "SELECT * FROM message WHERE case_id = ? ORDER BY occurred_at, id", (case.id,)
     )
     return [dict(r) for r in rows]
+
+
+def message_times(profile: Profile) -> list[tuple[int, int, str]]:
+    """(message, case, when) for every message in a case."""
+    rows = profile.conn.execute(
+        "SELECT id, case_id, occurred_at FROM message WHERE case_id IS NOT NULL ORDER BY id"
+    )
+    return [(r["id"], r["case_id"], r["occurred_at"]) for r in rows]
+
+
+def some_messages(profile: Profile, message_ids: list[int]) -> dict[int, list[dict[str, Any]]]:
+    """These messages by case, each case's as `messages` gives them."""
+    found: dict[int, list[dict[str, Any]]] = {}
+    for row in profile.conn.execute(
+        "SELECT * FROM message WHERE id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY occurred_at, id",
+        (json.dumps(message_ids),),
+    ):
+        found.setdefault(row["case_id"], []).append(dict(row))
+    return found
 
 
 def _evidence_path(profile: Profile, relative: str) -> Path:
@@ -864,7 +890,7 @@ def exposure(profile: Profile) -> score.Score:
     from stealth.scan import results as scans
 
     return score.exposure(
-        (c.status for c in all_cases(profile.conn)),
+        (c.status for c in snapshot.of(profile).cases),
         open_listings=scans.open_listings(profile),
         listings_checked=scans.ever_scanned(profile),
         breaches=breaches.open_count(profile),
@@ -997,12 +1023,37 @@ def story(profile: Profile, case: Case) -> list[Step]:
     together they say the same thing twice, so a change is left out when something else happened
     in the same minute; a change on its own stays, in plain words.
     """
+    happened, letters = events.for_case(profile.conn, case.id), messages(profile, case)
+    told = steps(profile, happened, letters)
+    # An email that says our letter didn't arrive: the one the person is asked about, or else
+    # the newest of all, if they haven't been asked about any.
+    doubtful = waiting.unsure_bounce(profile.conn, case)
+    if (
+        doubtful is None
+        and letters
+        and letters[-1]["kind"] == "unmatched_bounce"
+        and not any(event["type"] == waiting.BOUNCE_ANSWERED for event in happened)
+    ):
+        doubtful = letters[-1]["id"]
+    if doubtful is None:
+        return told
+    return [
+        replace(step, doubtful=readable(profile, case, doubtful))
+        if step.message_id == doubtful
+        else step
+        for step in told
+    ]
+
+
+def steps(
+    profile: Profile, happened: list[dict[str, Any]], letters: list[dict[str, Any]]
+) -> list[Step]:
+    """`story`, from one case's events and messages: all of them, or all those of some minutes.
+    It leaves out `doubtful`, which only the company's own page shows."""
     from zoneinfo import ZoneInfo
 
-    from stealth.cases.engine import jurisdiction_of
-
-    zone = ZoneInfo(jurisdiction_of(profile).tz)
-    entries = timeline(profile, case)
+    zone = ZoneInfo(snapshot.of(profile).jurisdiction.tz)
+    entries = _entries(happened, letters)
     minutes: dict[datetime, int] = {}
     for entry in entries:
         if not entry.text.startswith("Now: "):
@@ -1019,19 +1070,7 @@ def story(profile: Profile, case: Case) -> list[Step]:
         for e in entries
         if e.message_id and e.who != "Stealth"
     }
-    # An email that says our letter didn't arrive: the one the person is asked about, or else
-    # the newest of all, if they haven't been asked about any.
-    latest = messages(profile, case)[-1:]
-    doubtful = waiting.unsure_bounce(profile.conn, case)
-    if (
-        doubtful is None
-        and latest
-        and latest[0]["kind"] == "unmatched_bounce"
-        and not any(e.text == EVENT_TEXT[waiting.BOUNCE_ANSWERED] for e in entries)
-        and not any(e.text == "You said that email could be ignored" for e in entries)
-    ):
-        doubtful = latest[0]["id"]
-    steps = []
+    told = []
     opening, before = EVENT_TEXT["link_opening"], ""
     for entry in entries:
         again, before = entry.text == before == opening, entry.text
@@ -1048,7 +1087,7 @@ def story(profile: Profile, case: Case) -> list[Step]:
         glyph, tone = _look(entry)
         moment = entry.at if entry.at.tzinfo else entry.at.replace(tzinfo=UTC)
         local = moment.astimezone(zone)
-        steps.append(
+        told.append(
             Step(
                 at=entry.at,
                 day=format_date(local.date()),
@@ -1064,13 +1103,10 @@ def story(profile: Profile, case: Case) -> list[Step]:
                 tone=tone,
                 glyph=glyph,
                 message_id=entry.message_id,
-                doubtful=readable(profile, case, doubtful)
-                if doubtful and entry.message_id == doubtful
-                else None,
             )
         )
-    steps.reverse()
-    return steps
+    told.reverse()
+    return told
 
 
 JOURNEY = ("Written", "Sent", "Answered", "Settled")
@@ -1183,9 +1219,12 @@ def _matches(case: Case, query: str) -> bool:
 def requests(
     profile: Profile, *, show: str = "", group: str = "", q: str = "", sort: str = "updated"
 ) -> list[RequestRow]:
+    from stealth_app import newest
+
     query = q.strip().casefold()
-    result = []
-    for row in rows(profile):
+    snap = snapshot.of(profile)
+    chosen = []
+    for row in rows(snap):
         key = request_filter(row)
         if show == "needs":
             if not needs_you(row):
@@ -1197,9 +1236,12 @@ def requests(
             continue
         if query and not _matches(row.case, query) and query not in row.case.ref.casefold():
             continue
-        history = story(profile, row.case)
-        if history:
-            step = history[0]
+        chosen.append((row, key))
+
+    result = []
+    last = newest.last_steps(snap, [row.case for row, _key in chosen])
+    for row, key in chosen:
+        if step := last.get(row.case.id):
             result.append(RequestRow(row, key, step.at, step.day, step.text))
         else:
             result.append(RequestRow(row, key, None, "", ""))
@@ -1240,8 +1282,9 @@ def brokers(profile: Profile, *, risk: str = "", q: str = "") -> list[BrokerRow]
     from stealth_app import insights
 
     query = q.strip().casefold()
+    snap = snapshot.of(profile)
     result = []
-    for row in rows(profile):
+    for row in rows(snap):
         case = row.case
         rating = insights.risk(case.category)
         if risk and rating.level.lower() != risk:
@@ -1249,5 +1292,5 @@ def brokers(profile: Profile, *, risk: str = "", q: str = "") -> list[BrokerRow]
         if query and not _matches(case, query):
             continue
         kind = KINDS.get(case.category, KINDS["other"])[0]
-        result.append(BrokerRow(row, kind, rating, insights.record(profile, case)))
+        result.append(BrokerRow(row, kind, rating, insights.record(snap, case)))
     return sorted(result, key=lambda b: b.row.case.broker_name.casefold())
