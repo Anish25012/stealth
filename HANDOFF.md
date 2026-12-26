@@ -448,6 +448,50 @@ checks passed". Narrow fresh checks of just these two change sets run at a5215c0
 complaints and answers sent with a button have no daily-limit check (same in 0.5.0);
 at "Ready for the ICO" a reply that asks something shows only as an Optional item.
 
+**Narrow fresh checks of the last two rounds (26 December, at a5215c0), and what I
+changed after them.** Links round six (`stealth-051-rev6-links\tests\
+test_links6_probe_*.py`): NOT YET, one blocker, new in round six: since a reply from
+`postmaster@`/`mailer-daemon@` is no longer dropped, a mail system's notice in words
+nobody listed ("This email account has been deleted", "deleted by our spam filter")
+was read as the company's answer and could settle a request as "They've deleted your
+data", even after a real bounce. Fixed by me with the reviewer's one line
+(`processor._read`: a reading from such an address is never confident, so the person
+reads it) and `tests/test_notices.py` (16 cases fail without it). Also fixed by me,
+because it was new: an email set aside after three failing days was never tried
+again; now up to 20 set-aside emails are tried once more at each check and count for
+nothing (`processor._to_read`, `AGAIN_AT_MOST`; test
+`test_stuck_mail::test_an_email_set_aside_is_read_once_the_mailbox_hands_it_over`,
+which fails without the rule; `test_one_that_is_never_handed_over...` now expects the
+retry). Left for 0.5.2 from that check: a wrong complaint can go on the day an email is
+set aside (0.5.0 complains sooner); a spam folder that never opens holds every chase
+and complaint (new; the summary says so each time); one new unsaveable email a day
+holds everybody's complaints; an unreadable reply from a domain learnt later is not
+read again; one email the provider answers with an error still stops the check (old);
+a real answer from `postmaster@` that uses a notice phrase is dropped (old); gaps in
+the non-delivery word list; old newsletters move a newly added company to "replied";
+the match fingerprint leaves out our letters' Message-IDs. Busy round four
+(`stealth-051-rev5-busy\tests\test_busy5_probe_*.py`): YES, no blockers. I took its
+two smallest findings: `app.js` `keepTyped` never puts back a box named `autopilot` or
+`outcome` (an unsaved Autopilot switch could be shown wrongly after a waiting form
+went), and `CalledOffError`'s hint no longer says "It won't go by itself later" (with
+"Send complaints automatically" on, it may). Its probe
+`test_a_late_answer_says_nothing_of_a_repeat_letter` is now in `tests/test_busy_told.py`.
+Left for 0.5.2: a second mailbox that keeps dropping the line delays the main
+mailbox's emails by a check each time; Off can miss an email accepted in the 14 to 26
+ms between the press and `_hold_off` reading the last message; ten small rules no test
+notices (listed in the reviewer's report: only name sent emails if Autopilot was on,
+"Stopping" only for this person's work, `written_to_since` counts only outgoing
+emails, and others).
+
+**GitHub's first run on pull request #46 (c4cc48f): Windows and macOS passed, Linux
+failed four tests**, so the `upgrade` job was skipped. The four
+(`test_inbox_safety::test_an_email_nobody_can_read_goes_to_the_person_once[True-...]`,
+`test_odd_email::test_an_odd_email_with_only_our_id_in_its_headers_is_matched`) relied
+on Python's HTML parser raising on a broken `<![`, which 3.12.10 does (Windows, macOS,
+the laptop) and 3.12.16 (Linux's) no longer does. The app handles both; the tests now
+use a fixture, `parser_gives_up`, that makes the parser give up whichever Python runs
+them. Whole suite on the laptop with the link changes: exit 0.
+
 **Fourth review of the busy fixes (25 December, at dbe0b8f): NOT YET, one small
 blocker; round four started.** Probes in `stealth-051-rev4-busy\tests\
 test_busy4_probe_*.py` (copied to `stealth-051-busy\probes11\`); I reran them: 8 fail,
