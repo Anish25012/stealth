@@ -14,7 +14,7 @@ Stealth asks Google for two mail permissions, and one optional Drive permission:
 
 | Permission | Why |
 |---|---|
-| Send email on your behalf (`gmail.send`) | To send the letters you approve |
+| Send email on your behalf (`gmail.send`) | To send your letters: the ones you approve, or by itself with Autopilot on |
 | View your email messages and settings (`gmail.readonly`) | To spot companies' replies, and to rebuild your cases from your Sent folder if you lose your profile |
 | See, create and delete its own configuration data in your Google Drive (`drive.appdata`) | Optional. Weekly encrypted backups, in a hidden folder only Stealth can use. It can't see any of your own files |
 

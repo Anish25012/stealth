@@ -18,6 +18,8 @@ and a set of smaller fixes. The release notes are in `packaging/release-notes.md
   of setup. With Autopilot on, letters to the main list go by themselves from the next day;
   any other letter goes only when the person approves it. The last setup page says so, and
   the welcome page, setup and Help no longer say that every letter waits for an OK.
+  The README, the guides in `docs/`, the website's home page and the privacy policy say the
+  same: without Autopilot every letter waits for an OK, with it on Stealth sends by itself.
 - **Approving letters.** A tick stays with its own company when the person leaves the page
   and comes back. A tick taken off is kept in the profile (setting `held_back`) until the
   person puts it back, and nothing approves that letter meanwhile: not the button, the

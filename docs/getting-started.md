@@ -7,7 +7,9 @@ It takes about 15 minutes. You don't need to know anything technical.
 brokers, people-search sites, marketing lists) and tells them, under UK data protection law, to
 delete yours. It keeps track of who replied, chases the ones who didn't, and helps you complain to
 the Information Commissioner's Office (ICO) when a company ignores the law. It runs on your own
-computer: there's no account, and nothing about you goes anywhere except the letters you approve.
+computer: there's no account, and nothing about you goes anywhere except in the letters to those
+companies. Without Autopilot, every letter waits for your OK. With Autopilot on, Stealth sends
+letters by itself.
 
 ## Before you start
 
@@ -57,7 +59,7 @@ to it, because the letters are written in their name. Only set it up for someone
 **Details.** Their full name, any other names they've used, every email address companies might
 have (old ones too), home addresses (current and past, with postcodes) and phone numbers. Also
 where they live: leave this as United Kingdom. The more you add, the more records companies can
-find. These details stay on this computer and only go into letters you approve.
+find. These details stay on this computer and only go into the letters sent to those companies.
 
 **Email.** For Gmail, choose **Sign in with Google**. Your web browser opens Google's own
 sign-in page:
@@ -68,8 +70,8 @@ sign-in page:
 3. Tick **both** boxes (send email, and view your email), then choose **Continue**.
 4. Go back to Stealth. It moves on by itself.
 
-Stealth can send the letters you approve and read your inbox to spot replies. It can't change or
-delete anything. To take its access away later, go to
+Stealth can send your letters (the ones you approve, or by itself with Autopilot on) and read your
+inbox to spot replies. It can't change or delete anything. To take its access away later, go to
 <https://myaccount.google.com/connections>. More in [Signing in with Google](google-sign-in.md).
 
 For Yahoo, iCloud or another provider (or Gmail, if you'd rather), choose it and enter an app
@@ -92,8 +94,13 @@ default, and turning it on shares only the person's name and email with them.
 
 ## 4. Approve the letters
 
-Stealth opens **Waiting for your OK**. Read a few letters: they quote the law and give the company
-a date to reply by. Choose **Approve and send** for the ones you're happy with.
+Stealth opens **Waiting for your OK**. Without Autopilot, every letter waits there for your OK.
+Read a few letters: they quote the law and give the company a date to reply by. Choose **Approve
+and send** for the ones you're happy with.
+
+With Autopilot on (the default for new profiles), Stealth sends the letters to your main list by
+itself, from the day after setup, and only the other letters wait for your OK. To approve every
+letter yourself, switch Autopilot off in **Settings**.
 
 Stealth sends at most 40 a day, spaced out, so the email account isn't flagged for sending in
 bulk. The rest go on the following days by themselves.

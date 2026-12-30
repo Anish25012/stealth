@@ -53,7 +53,8 @@ Mac. Windows is the supported platform.
 - `stealth demo`, a full fake cycle that sends no real email
 - A desktop dashboard: every company and where it stands, each one's full history, replies shown
   as plain text, a downloadable evidence pack per company, and a "Check now" button
-- Approve before send: in the desktop app, every letter waits for your OK first
+- Approve before send: without Autopilot, every letter waits for your OK in the desktop app. With
+  Autopilot on, Stealth sends letters by itself
 - A demo inside the app ("Try the demo") that sends nothing anywhere
 - Help on every screen, and error screens with details you can copy to whoever helps you
 - Light and dark mode that follow Windows, with a choice in Settings
