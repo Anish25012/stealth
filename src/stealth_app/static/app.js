@@ -268,6 +268,7 @@ function keepTyped(going) {
   const typed = [...document.querySelectorAll(`main form :is(${boxes})`)].filter(
     (box) =>
       box.form && box.form !== going && changed(box) && !box.closest("dialog") &&
+      !box.matches(HOLD_BOXES) && // Stealth has these itself (`showHeld`)
       !/passw|secret|token|code|key|pin|confirm|^autopilot$|^outcome$/i.test(box.name),
   );
   if (typed.length === 0 || !whose()) return;
@@ -634,6 +635,91 @@ const theme = (() => {
   };
 })();
 
+// A tick taken off a letter that waits for an OK, or put back, is kept by Stealth the moment it
+// changes (`data-hold`), so the letter is still unticked however this page is come back to: by
+// the menu, in another window, or after Stealth has been closed. Each change goes at once, with
+// this document's own name and a count, so that Stealth can drop one that arrives after a later
+// one, or twice. The box's `checked` attribute is always what Stealth last said it has. A change
+// that can't be saved is said, and the page is read again, so that the box shows what Stealth
+// has and not a guess: the change may have been saved and only its answer lost.
+// Taking a tick off is tried three times, and once more as the page goes: late, it can only
+// hold a letter back. Putting one back is tried once: late, it could let go a letter that was
+// unticked somewhere else in the meantime.
+const CANT_HOLD = "Stealth couldn't save that tick. This page shows what it has: change it again if that's wrong.";
+const HOLD_BOXES = "form[data-hold] input[type=checkbox][name=broker]";
+const holdPage = Array.from(crypto.getRandomValues(new Uint8Array(12)), (byte) => byte.toString(16)).join("");
+const holds = new Map(); // a company: its newest change, until Stealth has it
+const holdLatest = new Map(); // a company: the count of the newest change made here
+const holdSaved = new Map(); // a company: that newest change, once Stealth has said it has it
+const holdFailed = new Map(); // a company: that count, if that change couldn't be saved
+const askedAt = new WeakMap(); // a copy of a page: when Stealth was asked for it
+let holdCount = 0;
+document.addEventListener("change", (event) => {
+  const box = event.target;
+  if (!box.matches?.(HOLD_BOXES)) return;
+  const form = box.form;
+  const wanted = box.checked;
+  const n = ++holdCount;
+  const body = new URLSearchParams({
+    csrf: form.querySelector('input[name="csrf"]')?.value,
+    broker: box.value,
+    held: wanted ? "no" : "yes",
+    page: holdPage,
+    n: String(n),
+  });
+  const mine = { url: form.dataset.hold, body, again: !wanted };
+  holds.set(box.value, mine);
+  holdLatest.set(box.value, n);
+  (async () => {
+    for (let tries = 0; tries < (mine.again ? 3 : 1); tries++) {
+      if (tries) await pauseFor(1500);
+      if (holds.get(box.value) !== mine) return; // changed again since: that one counts
+      const answer = await fetch(mine.url, {
+        method: "POST",
+        headers: { "X-Requested-With": "stealth" },
+        body,
+        keepalive: true, // finish even if the page is left meanwhile
+      }).catch(() => null);
+      if (answer?.ok) {
+        // An answer about a change that isn't the newest made here says nothing: the newest
+        // one's own answer does, and Stealth drops an older one that reaches it later. Unless
+        // the newest couldn't be saved: then this one may have been saved after the page was
+        // read again, so it is read once more.
+        if (holdLatest.get(box.value) !== n) {
+          if (holdFailed.get(box.value) === holdLatest.get(box.value) && box.isConnected) refresh();
+          return;
+        }
+        holdSaved.set(box.value, { at: performance.now(), checked: wanted });
+        box.toggleAttribute("checked", wanted); // what Stealth has now
+        box.checked = wanted;
+        if (holds.get(box.value) === mine) holds.delete(box.value);
+        return;
+      }
+    }
+    if (holds.get(box.value) !== mine) return;
+    holds.delete(box.value);
+    holdFailed.set(box.value, n);
+    box.checked = box.defaultChecked; // on this page or one kept to go back to
+    toast(CANT_HOLD, "action");
+    if (box.isConnected) refresh(); // and ask what Stealth has: a page gone back to does anyway
+  })();
+});
+addEventListener("pagehide", () => {
+  for (const { url, body, again } of holds.values()) if (again) navigator.sendBeacon?.(url, body);
+});
+// A page that is put on screen again shows what Stealth has, not what this window last showed:
+// the tick may have been changed in another window since. `fresh` is the copy of the page just
+// put in place; one asked for before a change made here was saved doesn't know of that change.
+function showHeld(fresh) {
+  const asked = askedAt.get(fresh) ?? Infinity;
+  for (const box of document.querySelectorAll(HOLD_BOXES)) {
+    if (holds.has(box.value)) continue; // being saved: its answer says what Stealth has
+    const saved = holdSaved.get(box.value);
+    if (saved && saved.at >= asked) box.toggleAttribute("checked", saved.checked);
+    box.checked = box.defaultChecked;
+  }
+}
+
 // Numbers count to their value only when that says something: from nought as Stealth opens, and
 // from the old figure when one has changed since this page was last seen. Otherwise they're just
 // there. The final number is always in the page already.
@@ -782,6 +868,7 @@ function update(fresh) {
   if (held && scrollY > 0) scrollBy(0, held.getBoundingClientRect().top - was);
   document.title = fresh.title;
   document.body.className = fresh.body.className;
+  showHeld(fresh);
   count(false);
   follow(fresh);
 }
@@ -810,6 +897,7 @@ const live = (() => {
       if (document.hidden) return void again();
       let response;
       let text;
+      const asked = performance.now();
       try {
         response = await fetch(location.href, {
           headers: { "X-Requested-With": "stealth" },
@@ -828,6 +916,7 @@ const live = (() => {
       }
       if (!response.ok) return void again();
       const fresh = new DOMParser().parseFromString(text, "text/html");
+      askedAt.set(fresh, asked);
       if (!sameWhose(fresh)) return void afresh();
       update(fresh);
       if (document.querySelector(LIVE)) again();
@@ -960,6 +1049,7 @@ const afresh = () => location.replace(address());
 
 // Fetch a page to put in place, or null if it isn't one. Throws if there's no answer.
 async function pageAt(url, signal) {
+  const asked = performance.now();
   const answer = await fetch(url, {
     headers: { "X-Stealth-Nav": "1" },
     credentials: "same-origin",
@@ -971,6 +1061,7 @@ async function pageAt(url, signal) {
   if (answer.status !== 200 || !html || at.origin !== location.origin) return null;
   if (WHOLE.test(at.pathname)) return null;
   const doc = new DOMParser().parseFromString(await answer.text(), "text/html");
+  askedAt.set(doc, asked);
   const main = doc.querySelector("main");
   if (!main || "fullLoad" in doc.body.dataset || main.querySelector("script")) return null;
   // Read with scripts off, so what's for browsers without them came as real elements.
@@ -1255,6 +1346,7 @@ function search(event) {
 function begin(fresh) {
   document.querySelectorAll("[data-back]").forEach((button) => (button.hidden = history.length < 2));
   putBackTyped();
+  showHeld(fresh);
   sayAllUnsaved();
   sayDone();
   if (fresh) {

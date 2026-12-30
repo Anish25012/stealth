@@ -15,7 +15,7 @@ import zipfile
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from email.message import EmailMessage, Message
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -390,6 +390,18 @@ def needs_count(profile: Profile, groups: dict[str, list[Row]] | None = None) ->
     """Everything waiting on the person, including companies Autopilot left for them."""
     groups = grouped(rows(profile)) if groups is None else groups
     return nav_counts(groups)["/needs"] + len(custom.held_for_you(profile))
+
+
+def next_daily_check(settings: Any) -> date | None:
+    """The day the next daily check is due, in this computer's time zone (as `scheduler.is_due`
+    has it); None if Stealth doesn't check by itself."""
+    if not settings.auto_run:
+        return None
+    today = clock.now().astimezone().date()
+    if not settings.last_auto_run:
+        return today
+    last = datetime.fromisoformat(settings.last_auto_run).astimezone().date()
+    return today + timedelta(days=1) if last >= today else today
 
 
 def today_for(profile: Profile) -> date:

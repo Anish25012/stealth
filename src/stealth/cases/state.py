@@ -228,7 +228,21 @@ def create_case(
     )
     case_id: int = cursor.lastrowid
     events.append(conn, "case_created", case_id=case_id, broker=broker_id, tier=tier)
+    _not_held(conn, broker_id)
     return get_case(conn, case_id)
+
+
+def _not_held(conn: Connection, broker_id: str) -> None:
+    """A letter to this company has just been written, or is waiting for an OK again. A tick the
+    person took off an earlier letter of theirs (the `held_back` setting) says nothing about this
+    one, however that letter went or was dropped."""
+    row = conn.execute("SELECT value FROM setting WHERE key = 'held_back'").fetchone()
+    held = json.loads(row["value"]) if row is not None else []
+    if broker_id in held:
+        conn.execute(
+            "UPDATE setting SET value = ? WHERE key = 'held_back'",
+            (json.dumps([each for each in held if each != broker_id]),),
+        )
 
 
 class MovedOnError(ProfileError):
@@ -281,6 +295,8 @@ def transition(
             after=to.value,
             reason=reason,
         )
+        if to is Status.DRAFT:
+            _not_held(conn, case.broker_id)
         now = get_case(conn, case.id)
         deliveries.drop_outlived(conn, now)
     return now

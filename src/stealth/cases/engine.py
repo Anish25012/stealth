@@ -776,20 +776,44 @@ def approve(
     actor: str = "you",
     reason: str = "approved by you",
 ) -> list[Case]:
-    """Let drafts be sent. They join the queue, which still respects the daily limit."""
+    """Let drafts be sent. They join the queue, which still respects the daily limit.
+
+    A letter the person unticked on the approve page is left as it is, whoever asks: Autopilot,
+    the command line, or a page that was open before they unticked it. It goes only once they
+    have ticked it again (`hold_back`). What is held is read in the same step that lets each
+    letter go, so a tick taken off a moment before counts."""
     approved = []
     for broker_id in broker_ids:
-        case = find_case(profile.conn, broker_id)
-        if case.status is not Status.DRAFT:
-            raise ProfileError(f"The letter to {case.broker_name} isn't waiting for approval.")
-        try:
-            case = transition(profile.conn, case, Status.QUEUED, actor=actor, reason=reason)
-        except MovedOnError:
-            if actor == "you":
-                raise
-            continue  # the person dealt with it this instant: that stands
-        approved.append(case)
+        with one_step(profile.conn):
+            case = find_case(profile.conn, broker_id)
+            if case.status is not Status.DRAFT:
+                raise ProfileError(f"The letter to {case.broker_name} isn't waiting for approval.")
+            if case.broker_id in profile.settings().held_back:
+                continue
+            try:
+                case = transition(profile.conn, case, Status.QUEUED, actor=actor, reason=reason)
+            except MovedOnError:
+                if actor == "you":
+                    raise
+                continue  # the person dealt with it this instant: that stands
+            approved.append(case)
     return approved
+
+
+def hold_back(profile: Profile, broker_id: str, held: bool) -> None:
+    """The person took the tick off a letter that waits for their OK, or put it back.
+
+    An unticked letter stays unticked on the approve page, and nothing approves it (`approve`),
+    until they tick it again. Only a letter that is waiting can be held: any other is forgotten
+    here, and a new letter to a company always starts ticked (`state._not_held`)."""
+    with one_step(profile.conn):  # read and written as one, whatever else is saving a tick
+        waiting = {case.broker_id for case in drafts_waiting(profile)}
+        before = profile.settings().held_back
+        after = [each for each in before if each in waiting and each != broker_id]
+        if held and broker_id in waiting:
+            after.append(broker_id)
+        if after != before:
+            profile.save_settings(held_back=after)
 
 
 def _details(profile: Profile, broker_id: str, broker: Broker | None, tier: str) -> allowed.Details:

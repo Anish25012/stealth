@@ -16,13 +16,18 @@ and a set of smaller fixes. The release notes are in `packaging/release-notes.md
   request and nothing in the reply says the data is gone.
 - **Setup.** Nothing is sent until setup is finished, and nothing goes by itself on the day
   of setup. With Autopilot on, letters to the main list go by themselves from the next day;
-  any other letter goes only when the person approves it. The last setup page says so.
+  any other letter goes only when the person approves it. The last setup page says so, and
+  the welcome page, setup and Help no longer say that every letter waits for an OK.
 - **Approving letters.** A tick stays with its own company when the person leaves the page
-  and comes back.
+  and comes back. A tick taken off is kept in the profile (setting `held_back`) until the
+  person puts it back, and nothing approves that letter meanwhile: not the button, the
+  command line or Autopilot.
 - **"It went".** Saying that an email in doubt did go re-reads whatever that company has
   sent since, by the daily check's rules.
 - **"I've confirmed it myself"** gives the company 14 more days, once per request.
-- **Autopilot off** says how many approved emails are still to go.
+- **Autopilot on** says how many waiting letters now go by themselves, and from when.
+  **Autopilot off** says how many are back to waiting for an OK, and how many approved
+  emails are still to go.
 - **Companies the person adds.** A sales or press address is no longer taken for a privacy
   contact.
 - **Old pages.** A button on a page left open checks that what it shows is still how things
@@ -49,9 +54,7 @@ review that passes it; the maintainer has each review's findings.
 
 ## Checks run on this code
 
-- The whole test suite: 7,419 passed, 7 skipped. That run was before the last change, the
-  wording of setup's last page; the tests that cover that page ran again after it and
-  passed.
+- The whole test suite: 7,455 passed, 7 skipped.
 - `ruff check .`, `ruff format --check .` and `mypy`: clean.
 - The slow query tests (`STEALTH_SLOW_TESTS=1 pytest tests/test_query_growth.py`): passed.
 - The update from 0.5.2 on made-up profiles, without installers

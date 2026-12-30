@@ -658,6 +658,7 @@ def _autopilot_batch(profile: Profile, brokers: dict[str, Broker], unheard: Unhe
     if not autopilot.sends_letters(settings, clock.local_date(jurisdiction.tz)):
         return []  # off, or before the start date the person chose
     with one_step(profile.conn):
+        settings = profile.settings()  # as they are now that nothing else can be saved
         engine.open_cases(profile, brokers, hold=True)
         queued = sum(1 for c in all_cases(profile.conn) if c.status is Status.QUEUED)
         room = settings.daily_send_limit - engine.sent_today(profile, jurisdiction) - queued

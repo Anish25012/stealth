@@ -39,6 +39,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "autopilot": False,
     "autopilot_explained": False,
     "autopilot_from": None,
+    # Companies whose letter the person unticked on the approve page. Each waits there, unticked,
+    # until they tick it again; Autopilot leaves it alone (`autopilot.handles_draft`).
+    "held_back": [],
     # Weekly encrypted backups to the person's Google Drive (stealth.backup), on Google sign-in.
     "backup_drive": True,
     "forms": "off",
@@ -75,6 +78,7 @@ class Settings:
     autopilot: bool = False
     autopilot_explained: bool = False
     autopilot_from: str | None = None  # ISO date: no first letters or repeats before it
+    held_back: list[str] = field(default_factory=list)  # drafts the person unticked
     backup_drive: bool = True
     forms: str = "off"
     forms_approved: int = 0

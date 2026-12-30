@@ -93,8 +93,14 @@ def complaints_automatic(settings: Settings) -> bool:
 
 
 def handles_draft(settings: Settings, case: Case) -> bool:
-    """A draft Autopilot will send by itself: core companies only. Optional ones still ask."""
-    return settings.autopilot and case.status is Status.DRAFT and case.tier == "core"
+    """A draft Autopilot will send by itself: core companies only. Optional ones still ask, and
+    so does one the person unticked on the approve page: that waits until they tick it again."""
+    return (
+        settings.autopilot
+        and case.status is Status.DRAFT
+        and case.tier == "core"
+        and case.broker_id not in settings.held_back
+    )
 
 
 def queued_it(profile: Profile, case: Case) -> bool:

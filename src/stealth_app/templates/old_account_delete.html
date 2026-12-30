@@ -22,7 +22,8 @@
   <p>Stealth already writes to {{ account.name }} for you. Confirming takes you to that case.</p>
   {% else %}
   <p>Next, Stealth reads {{ account.domain }}'s website for its privacy contact and drafts the
-  letter. Nothing is sent until you've read and approved it.</p>
+  letter. {% if sends %}Autopilot is on, so if the company passes every check, the letter goes
+  by itself, within your daily limit, with your name and email only. Otherwise Stealth asks you first.{% else %}Nothing is sent until you've read and approved it.{% endif %}</p>
   {% endif %}
   {% if account.deletion_url %}
   <p>Or close it yourself:

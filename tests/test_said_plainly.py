@@ -193,8 +193,8 @@ def test_switching_off_says_what_still_goes_and_it_does(world):  # noqa: F811
     answer = world.post("/settings/autopilot")
     shown = text_of(world.client.get(answer.headers["location"].split("#")[0]))
     assert (
-        "Autopilot is off. 1 email you approved yourself is still waiting, to go from the next "
-        "check, within your daily limit." in shown
+        "Autopilot is off. 3 letters are back to waiting for your OK. 1 email you approved "
+        "yourself is still waiting, to go from the next check, within your daily limit." in shown
     )
     world.check()
     world.finish()
@@ -206,6 +206,9 @@ def test_switching_off_says_what_still_goes_and_it_does(world):  # noqa: F811
 
 def test_switching_off_with_nothing_waiting_adds_nothing(world):  # noqa: F811
     world.save(autopilot=True)
+    with world.store.open(world.id) as profile:
+        for case in engine.drafts_waiting(profile):
+            engine.skip(profile, case.broker_id)
     assert "autopilot=" not in world.post("/settings/autopilot").headers["location"]
 
 

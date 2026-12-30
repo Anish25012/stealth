@@ -137,6 +137,10 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
 - With Autopilot off, approve-before-send applies in the desktop app; the CLI's
   `send --live --yes` counts as approval. Complaints wait too (Needs you, or
   `stealth complain <id>`), unless "Send complaints automatically" (`auto_complaints`) is on.
+- A tick taken off a letter on the approve page is kept (setting `held_back`, saved by
+  `POST /approve/hold`) until the person puts it back. Nothing approves a held letter
+  (`engine.approve`): not the button, the command line or Autopilot. Only the tick itself
+  lets it go. A new letter to a company always starts ticked (`state._not_held`).
 - Switching Autopilot off stops whatever is being sent at that moment, emails the person
   approved included: those stay approved, go from the next check within the daily limit, and the
   page says how many wait

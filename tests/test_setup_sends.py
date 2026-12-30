@@ -112,6 +112,10 @@ def test_after_start_nothing_goes_before_the_person_has_said_ok(client, ws, conn
     assert "letters you've approved" not in text and "for you to read" not in text
     assert "only the ones you approve" not in text
     assert post(client, "/setup/finish").headers["location"] == "/approve?start=1"
+    text = " ".join(client.get("/approve?start=1").text.split())
+    assert "No letters are waiting." in text
+    assert "Autopilot sends your first 3 letters by itself, from 10 November 2026" in text
+    assert "will write your first letters" not in text and "appear here first" not in text
     assert looks(ws)[0].ran
     assert went(connected) == []
     clock.set_time(NOON + timedelta(days=1))
@@ -121,6 +125,40 @@ def test_after_start_nothing_goes_before_the_person_has_said_ok(client, ws, conn
         "privacy@bolt.example",
         "privacy@crane.example",
     ]
+
+
+# True only with Autopilot off, and a new profile has it on.
+EVERY_LETTER_WAITS = (
+    "letters you approve",
+    "once you've approved them",
+    "until you've read every letter",
+    "you'll see every letter",
+    "Once you approve it, from",
+)
+
+
+def test_no_page_on_the_way_in_says_every_letter_waits_for_an_ok(client, mail):  # noqa: F811
+    smtp, imap = mail
+    seen = {"/": client.get("/").text, "/help": client.get("/help").text}
+    assert "Welcome to Stealth" in seen["/"]
+    assert "Nothing is sent while you set up" in " ".join(seen["/"].split())
+    post(client, "/setup/who", **{"for": "me"})
+    seen["/setup/details"] = client.get("/setup/details").text
+    assert "only go into the letters sent to those companies" in " ".join(
+        seen["/setup/details"].split()
+    )
+    post(client, "/setup/details", name="Sam Sample", emails="sam@example.org")
+    post(client, "/setup/email", **server_fields(smtp, imap))
+    post(client, "/setup/recovery", kept="yes")
+    seen["/setup/companies"] = client.get("/setup/companies").text
+    assert "The next page says what will be sent, and when." in seen["/setup/companies"]
+    choose(client)
+    for path in ("/setup/finish", "/help"):
+        seen[path + " (set up)"] = client.get(path).text
+    for path, page in seen.items():
+        text = " ".join(page.split())
+        for claim in EVERY_LETTER_WAITS:
+            assert claim not in text, (path, claim)
 
 
 def test_check_now_waits_for_setup(client, ws, store, connected):

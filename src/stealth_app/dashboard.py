@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import date
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
@@ -209,6 +209,10 @@ class State:
     # launch. "Not now" lasts until Stealth next starts, so it isn't saved.
     updates_pending: Callable[[], bool] = lambda: False
     update_declined: str | None = None
+    # The newest change to each tick on the approve page that Stealth has saved
+    # (`/approve/hold`): whose, which open page and which company, and that page's own count.
+    # One page's changes can arrive out of order or twice; an older one is dropped.
+    ticks: dict[tuple[str, str, str], int] = field(default_factory=dict)
 
     @property
     def workspace(self) -> Workspace:
@@ -532,8 +536,9 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     stops before its next email, whether or not the setting can be saved this instant, and it
     stays off if Stealth is closed the next moment. That goes for emails the person approved
     too: they stay approved, and go from the next check. Returns what there is to say about it,
-    for `stopped_note`: something is stopping, an email had already left, or emails the person
-    approved are still to go."""
+    for `stopped_note`: something is stopping, an email had already left, emails the person
+    approved are still to go, letters are back to waiting for their OK, or (switched on) letters
+    that waited for their OK now go by themselves."""
     ws = state.workspace
     profile_id = acting_for(state)
 
@@ -542,9 +547,11 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
             profile.save_settings(autopilot=on, **others)
 
     if on:
-        with ws.switched_off.switching_on(profile_id):
-            save()
-        return ""
+        with ws.switched_off.switching_on(profile_id), saving(state) as profile:
+            before = profile.settings()
+            taken_on = bool(_taken_on(profile, replace(before, autopilot=True)))
+            profile.save_settings(autopilot=on, **others)  # last: nothing after it can fail
+        return "autopilot=on" if taken_on and not autopilot.is_on(before) else ""
     sending = ws.lock.sending_for(profile_id)
     ws.switched_off.press(profile_id)
 
@@ -583,15 +590,21 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     if not was_on or sending:
         return "autopilot=stopped" if was_on else ""
     with ws.store.open(profile_id) as profile:
-        return "autopilot=off" if approved_and_waiting(profile) else ""
+        return "autopilot=off" if back_to_waiting(profile) or approved_and_waiting(profile) else ""
 
 
 def stopped_note(profile: Profile, request: Request) -> str:
-    """What to say after Autopilot was switched off part-way through something."""
+    """What to say after Autopilot was switched off, part-way through something or with letters
+    lined up, or switched on with letters waiting for an OK."""
     said = request.query_params.get("autopilot", "")
-    if said not in ("stopped", "going", "off"):
+    if said not in ("stopped", "going", "off", "on"):
         return ""  # the usual case: nothing to work out
-    waiting = approved_and_waiting(profile)
+    # The address may be an old one, opened again after Autopilot was switched the other way.
+    if (said == "on") != autopilot.is_on(profile.settings()):
+        return ""
+    if said == "on":
+        return now_going(profile)
+    waiting = f"{back_to_waiting(profile)} {approved_and_waiting(profile)}".strip()
     if said == "off":
         return f"Autopilot is off. {waiting}" if waiting else ""
     if said == "stopped":
@@ -606,6 +619,64 @@ def stopped_note(profile: Profile, request: Request) -> str:
         them = f"{_names(names[:-1])} and {names[-1]}"
         going = f"Autopilot is off. Emails to {them} were already on their way."
     return f"{going} {waiting}".strip()
+
+
+def _taken_on(profile: Profile, settings: Any = None) -> list[Case]:
+    """The letters waiting for the person's OK that Autopilot sends itself: as it is set now, or
+    as `settings` would have it."""
+    settings = settings or profile.settings()
+    return [c for c in engine.drafts_waiting(profile) if autopilot.handles_draft(settings, c)]
+
+
+def now_going(profile: Profile) -> str:
+    """Autopilot has just been switched on with letters waiting for an OK: how many of them go by
+    themselves now, from when, and how many still wait."""
+    going = len(_taken_on(profile))
+    if not going:
+        return ""
+    when = from_when(profile)
+    them = (
+        "1 letter that was waiting for your OK now goes by itself"
+        if going == 1
+        else f"{going} letters that were waiting for your OK now go by themselves"
+    )
+    said = f"Autopilot is on. {them}, {when}, within your daily limit."
+    left = len(engine.drafts_waiting(profile)) - going
+    if left:
+        still = "1 letter still waits" if left == 1 else f"{left} letters still wait"
+        said += f" {still} for your OK."
+    return said
+
+
+def from_when(profile: Profile) -> str:
+    """When Autopilot's first letters start to go: the start date the person chose, if that is
+    still to come, or the next check."""
+    settings = profile.settings()
+    start = autopilot.starts_on(settings)
+    later = start is not None and start > views.today_for(profile)
+    due = views.next_daily_check(settings)
+    if due is None:  # Stealth doesn't check by itself
+        on_or_after = f", on or after {format_date(start)}" if start and later else ""
+        return f"the next time you press Check now{on_or_after}"
+    if start and later:  # nothing brings that forward, Check now included
+        return f"from {format_date(start)}"
+    return f"from the next daily check, on {format_date(due)}, or sooner if you press Check now"
+
+
+def back_to_waiting(profile: Profile) -> str:
+    """Autopilot has been switched off: how many letters it would have sent wait for the
+    person's OK instead. Those it had lined up count, whether or not they have been handed back
+    yet (`_stand_down`); one the person had unticked was waiting for them anyway."""
+    held = profile.settings().held_back
+    lined_up, _requests = autopilot.lined_up(profile)
+    drafts = [
+        c for c in engine.drafts_waiting(profile) if c.tier == "core" and c.broker_id not in held
+    ]
+    n = len(drafts) + len(lined_up)
+    if not n:
+        return ""
+    them = "1 letter is" if n == 1 else f"{n} letters are"
+    return f"{them} back to waiting for your OK."
 
 
 def approved_and_waiting(profile: Profile) -> str:
@@ -1042,11 +1113,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if profile is None:
                 return not_set_up(request)
             settings = profile.settings()
-            drafts = [  # on Autopilot, letters to core companies don't wait for an OK
-                c
-                for c in engine.drafts_waiting(profile)
-                if not autopilot.handles_draft(settings, c)
-            ]
+            written = engine.drafts_waiting(profile)
+            # On Autopilot, letters to core companies don't wait for an OK.
+            drafts = [c for c in written if not autopilot.handles_draft(settings, c)]
             letters = list(zip(drafts, engine.draft_letters(profile, drafts), strict=True))
             return render(
                 request,
@@ -1054,6 +1123,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Waiting for your OK",
                 letters=letters,
+                held=set(settings.held_back),
+                autopilot_sends=len(written) - len(drafts),
+                autopilot_when=from_when(profile) if start else "",
                 came_from=origin if back_to(origin) else "",
                 back=back_to(origin),
                 started=bool(start),
@@ -1437,6 +1509,24 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
         return redirect(f"/jobs/{start_job(state, 'Checking now', work, '/', alone=True).id}")
 
+    @app.post("/approve/hold")
+    async def hold_back(request: Request) -> Response:
+        """A tick taken off a letter, or put back, the moment it is: the page's script tells
+        us, so the letter is still unticked however the person comes back to the page."""
+        form = await read_form(request)
+        broker_id, number = first(form, "broker"), first(form, "n")
+        which = (acting_for(state), first(form, "page")[:64], broker_id)
+        count = int(number) if number.isdigit() and len(number) < 10 else 0
+        if count and count <= state.ticks.get(which, 0):
+            return Response(status_code=204)  # saved already, or from before one that was
+        with saving(state) as profile:
+            engine.hold_back(profile, broker_id, first(form, "held") == "yes")
+        if count:
+            state.ticks[which] = max(count, state.ticks.pop(which, 0))  # and the newest is last
+            while len(state.ticks) > 5000:
+                state.ticks.pop(next(iter(state.ticks)))  # the oldest: a page long closed
+        return Response(status_code=204)
+
     @app.post("/approve")
     async def approve(request: Request) -> Response:
         form = await read_form(request)
@@ -1460,9 +1550,15 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             return redirect(_too_late(too_late, came) if too_late else back or "/approve")
 
         def let_go(profile: Profile) -> None:
-            """The person's OK for every one that still waits for it."""
+            """The person's OK for every one that still waits for it. Not for a letter Stealth
+            has as unticked (`/approve/hold`), whatever this page showed: a tick is saved as it
+            is put back, so one that is still held was unticked somewhere else since, or
+            couldn't be saved. It stays as it is, and they are told."""
             cases = [_case(profile, broker_id) for broker_id in chosen]
-            waiting = [c.broker_id for c in cases if c.status is Status.DRAFT]
+            held = profile.settings().held_back
+            waiting = [
+                c.broker_id for c in cases if c.status is Status.DRAFT and c.broker_id not in held
+            ]
             queued = [
                 c.broker_id
                 for c in cases
@@ -1744,9 +1840,14 @@ def _too_late(broker_ids: list[str], came_from: str) -> str:
 
 def _gone_already(profile: Profile, broker_ids: list[str]) -> list[str]:
     """What had already happened to these letters, in a sentence or three."""
-    skipped, going, gone = [], [], []
+    skipped, going, gone, unticked = [], [], [], []
+    held = profile.settings().held_back if broker_ids else []
     for case in all_cases(profile.conn):
-        if case.broker_id not in broker_ids or case.status is Status.DRAFT:
+        if case.broker_id not in broker_ids:
+            continue
+        if case.status is Status.DRAFT:
+            if case.broker_id in held:
+                unticked.append(case.broker_name)
             continue
         if case.status is Status.SKIPPED:
             skipped.append(case.broker_name)
@@ -1758,6 +1859,13 @@ def _gone_already(profile: Profile, broker_ids: list[str]) -> list[str]:
         (gone, "The letter to {} had already gone.", "The letters to {} had already gone."),
         (going, "The letter to {} is on its way.", "The letters to {} are on their way."),
         (skipped, "The letter to {} was skipped.", "The letters to {} were skipped."),
+        (
+            unticked,
+            "The letter to {} wasn't sent, because it was unticked. To send it, tick it and "
+            "press the button again.",
+            "The letters to {} weren't sent, because they were unticked. To send them, tick "
+            "them and press the button again.",
+        ),
     ]
     return [
         (one if len(names) == 1 else many).format(_names(names))

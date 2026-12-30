@@ -378,4 +378,7 @@ def test_on_autopilot_an_unsafe_company_waits_under_needs_you(client, demo):  # 
 def test_old_accounts_still_ask_before_delete_on_autopilot(client, demo):  # noqa: F811
     turn_on(client)
     wait_for_job(client, post(client, "/old-accounts/scan"))
+    asked = " ".join(client.get("/old-accounts/shopwise.test/delete").text.split())
+    assert "if the company passes every check, the letter goes by itself, within your" in asked
+    assert "Nothing is sent until you've read and approved it" not in asked
     assert post(client, "/old-accounts/shopwise.test/delete").status_code == 400  # not confirmed
