@@ -134,6 +134,7 @@ EVERY_LETTER_WAITS = (
     "until you've read every letter",
     "you'll see every letter",
     "Once you approve it, from",
+    "letters you choose to send",
 )
 
 
@@ -155,6 +156,9 @@ def test_no_page_on_the_way_in_says_every_letter_waits_for_an_ok(client, mail): 
     choose(client)
     for path in ("/setup/finish", "/help"):
         seen[path + " (set up)"] = client.get(path).text
+    assert "stays on this computer, except the letters sent to companies." in " ".join(
+        seen["/help (set up)"].split()
+    )  # the sidebar, on every page once set up
     for path, page in seen.items():
         text = " ".join(page.split())
         for claim in EVERY_LETTER_WAITS:

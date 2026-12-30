@@ -158,7 +158,7 @@ and does more of the work for you.
 - **Leaked data can't be recalled.** Removal stops future sales, not copies already passed on.
 - **Brokers re-list people**, which is why requests repeat. Very frequent repeats could be called
   excessive under Article 12(5), so the intervals can be changed.
-- **Your data does leave your computer when you choose to send it.** Each letter goes to the company
+- **Your data does leave your computer in the letters sent to companies.** Each letter goes to the company
   it's addressed to, through your email provider.
 - **Some contacts will be out of date.** When a letter bounces, Autopilot looks once for a new
   address on the company's own website and writes again if it's surely theirs. If Stealth can't tell
