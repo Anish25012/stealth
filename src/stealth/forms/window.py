@@ -130,6 +130,9 @@ SWITCHED_OFF = (
     "PreconnectToSearch",
     "msForceBrowserSignIn",
     "msEdgeUpdateLaunchServicesPreferredVersion",
+    # Chrome asks its maker's autofill service about every form it sees. The gate refuses that,
+    # but would count it as something the page tried (`Gate.tried`), so it isn't asked at all.
+    "AutofillServerCommunication",
 )
 
 Pairs = tuple[tuple[str, str], ...]
