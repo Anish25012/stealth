@@ -75,7 +75,7 @@ def test_nothing_goes_while_setup_is_unfinished(client, ws, store, mail, page): 
             data={"csrf": client.app.state.dashboard.csrf, "broker": ["bolt", "crane"]},
         )
         text = client.get("/setup/finish").text
-        assert "Today nothing goes out until you" in text
+        assert "Today it sends nothing by itself" in text
     (outcome,) = looks(ws)
     assert not outcome.ran and "Setup is not finished" in outcome.result
     with store.open() as profile:
@@ -103,11 +103,14 @@ def test_after_start_nothing_goes_before_the_person_has_said_ok(client, ws, conn
     post(client, "/setup/recovery", kept="yes")
     choose(client)
     text = " ".join(client.get("/setup/finish").text.split())
-    assert "Today nothing goes out until you've read them and said OK" in text
-    assert "From tomorrow, Stealth sends the rest by itself, a few each day" in text
-    assert "switch Autopilot off in Settings" in text
-    assert "Today it sends only the ones you approve" in text
-    assert "letters you've approved" not in text  # true only with Autopilot off
+    assert "Today it sends nothing by itself, so you can check your details first" in text
+    assert "From tomorrow it sends the letters to your main list, a few each day" in text
+    assert "Any other letter waits for your OK and goes only when you approve it" in text
+    assert "To approve every letter yourself, switch Autopilot off in Settings" in text
+    assert "3 letters written today." in text and "None goes today by itself" in text
+    # True only with Autopilot off: on Autopilot these letters are never shown for an OK.
+    assert "letters you've approved" not in text and "for you to read" not in text
+    assert "only the ones you approve" not in text
     assert post(client, "/setup/finish").headers["location"] == "/approve?start=1"
     assert looks(ws)[0].ran
     assert went(connected) == []
@@ -169,9 +172,10 @@ def test_autopilot_off_waits_for_approval(client, ws, store, connected):
         assert not list(all_cases(profile.conn))
     choose(client)
     text = " ".join(client.get("/setup/finish").text.split())
-    assert "sends only the ones you approve" in text
+    assert "3 letters for you to read." in text and "sends only the ones you approve" in text
     assert "Nothing goes out until you've read them and said OK." in text
     assert "sends letters you've approved" in text and "From tomorrow" not in text
+    assert "by itself" not in text.split("Let Stealth run by itself")[0]
 
 
 def test_later_start_is_kept(client, store, connected):
