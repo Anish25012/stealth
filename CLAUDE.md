@@ -310,7 +310,7 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   none of the main list's forms, so all four are still `False` in code and nothing in the app
   sets them; each case goes to Needs you instead. Their own tests switch them on with the
   `held_back_features_on` fixture; `tests/test_held_back.py` proves what ships. Don't switch one
-  on without a review that passes it: HANDOFF.md has what each failed on. For 0.5.3 the web
+  on without a review that passes it: the maintainer has what each failed on. For 0.5.3 the web
   forms were made safer (the gate, receipts, "may have gone") and reviewed a fourth time, and
   failed again, so `flow.AVAILABLE` is still `False`; a form kept on another company's site has
   a switch of its own, also `False` (`flow.OTHER_SITES_ALLOWED`).
