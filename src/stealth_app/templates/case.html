@@ -6,6 +6,7 @@
 <p class="notice good" role="status">Sent. {{ case.broker_name }} confirmed it. A picture of the page is in this company's evidence.</p>
 {% if offer %}<p><a href="/settings#forms-h">You've approved {{ settings.forms_approved }} forms. Stealth can send them by itself from now on, if you'd like.</a></p>{% endif %}
 {% endif %}
+{% if changed %}<p class="notice" role="status" data-not-done>This page has changed since you opened it, so your answer wasn't used. Read what it says now, then answer again.</p>{% endif %}
 {% set actions %}
   {% if unsure %}{% include "_may_have_gone.html" %}{% endif %}
 
@@ -17,9 +18,26 @@
   </section>
   {% endif %}
 
-  {% if case.status.value == "awaiting_form" %}
+  {% if form_maybe %}
+  <section class="card attention" aria-labelledby="form-h">
+    <h2 id="form-h">Your form may have gone</h2>
+    <p>Check for an email from them, then say which it was.</p>
+    {% if reply %}{% include "_email_notes.html" %}{% endif %}
+    <div class="button-row">
+      <form method="post" action="/forms/{{ case.broker_id|urlencode }}/went">
+        {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+        <button class="button" type="submit" data-done="Saved">It went</button>
+      </form>
+      <form method="post" action="/forms/{{ case.broker_id|urlencode }}/not-gone">
+        {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+        <button class="button secondary" type="submit" data-done="Saved">It didn't go</button>
+      </form>
+    </div>
+  </section>
+  {% elif case.status.value == "awaiting_form" %}
   <section class="card attention" aria-labelledby="form-h">
     <h2 id="form-h">Fill in their web form</h2>
+    {% if form_goes %}<p>You don't have to: Autopilot fills in and sends this form at a daily check.</p>{% endif %}
     <p>This company only accepts removal requests through its own website.
     {% if form_url %}Open <a href="{{ form_url }}" target="_blank" rel="noopener noreferrer">their removal form</a> (it opens in your web browser), fill it in, then come back here.{% endif %}</p>
     {% if reply %}{% include "_email_notes.html" %}{% endif %}
@@ -42,6 +60,11 @@
     <pre class="mail">{{ reply.body }}</pre>
     {% include "_email_notes.html" %}
     {% endif %}
+    {% if link_email %}
+    <p class="muted" id="link-email">Their earlier email, from {{ link_email.sender }}, asks you to click a link. It's waiting for you too:</p>
+    <pre class="mail">{{ link_email.body }}</pre>
+    {% with reply = link_email %}{% include "_email_notes.html" %}{% endwith %}
+    {% endif %}
     {% if suggestion %}
     <div class="notice reading{{ ' action' if suggestion.kind == 'form_required' }}">
       {{ icon("sparkles") }}
@@ -59,14 +82,15 @@
     {% else %}
     <p>{% if reply %}Choose what it meant.{% else %}Choose what the company told you.{% endif %} Stealth uses your answer to decide what to do next.</p>
     {% endif %}
-    <form data-done="Saved" method="post" action="/cases/{{ case.broker_id|urlencode }}/outcome">
-      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+    {# A form about another reply is another form: nothing chosen for the old one stays (app.js). #}
+    <form id="answer-{{ question }}{% if link %}-{{ link }}{% endif %}" data-done="Saved" method="post" action="/cases/{{ case.broker_id|urlencode }}/outcome">
+      {{ csrf_field(csrf) }}<input type="hidden" name="about" value="{{ question }}">{% if link %}<input type="hidden" name="link" value="{{ link }}">{% endif %}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <fieldset class="choices tiles">
         <legend class="visually-hidden">Their answer</legend>
         {% for value, label in outcomes %}
         <div class="choice">
-          <input type="radio" id="o-{{ value }}" name="outcome" value="{{ value }}" required{{ " checked" if suggestion and suggestion.outcome == value }}>
-          <label for="o-{{ value }}">{{ label }}</label>
+          <input type="radio" id="o-{{ value }}" name="outcome" value="{{ value }}" required{{ " checked" if suggestion and suggestion.outcome == value }}{% if link_email and value == "link_confirmed" %} aria-describedby="link-email"{% endif %}>
+          <label for="o-{{ value }}">{{ label }}{% if link_email and value == "link_confirmed" %} in their earlier email{% endif %}</label>
         </div>
         {% endfor %}
       </fieldset>
@@ -85,7 +109,7 @@
       <pre class="mail">{{ draft.get_content() }}</pre>
     </details>
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/respond">
-      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+      {{ csrf_field(csrf) }}<input type="hidden" name="about" value="{{ question }}">{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit">{{ icon("send") }} Send this reply</button>
     </form>
     {% if asked == "id" %}<p class="muted small">If you'd rather send them a document yourself, do that from your email, then choose "I've sent them the ID or details they asked for" above.</p>{% endif %}
@@ -153,7 +177,7 @@
     <div class="button-row">
     {% for value, label in [("yes", "Yes, it bounced"), ("no", "No, ignore it")] %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/bounce">
-      {{ csrf_field(csrf) }}<input type="hidden" name="bounced" value="{{ value }}">
+      {{ csrf_field(csrf) }}<input type="hidden" name="about" value="{{ bounce_question }}"><input type="hidden" name="bounced" value="{{ value }}">
       <button class="button{{ " secondary" if value == "no" }}" type="submit">{{ label }}</button>
     </form>
     {% endfor %}
@@ -193,7 +217,7 @@
     </details>
     {% endif %}
     <form method="post" action="/cases/{{ case.broker_id|urlencode }}/complain">
-      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+      {{ csrf_field(csrf) }}<input type="hidden" name="about" value="{{ question }}">{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
       <button class="button" type="submit">{{ icon("flag") }} Send formal complaint</button>
     </form>
     {% endif %}
@@ -213,8 +237,8 @@
 {% set evidence %}
   <section class="card" aria-labelledby="evidence-h">
     <h2 id="evidence-h">Evidence</h2>
-    <p class="muted">A zip with every email exactly as sent or received, and a tamper-evident log.
-    It's what you'd attach to a complaint to the ICO.</p>
+    <p class="muted">A zip with every email exactly as sent or received, and a record of every step that shows if
+    anything in it was changed later. It's what you'd attach to a complaint to the ICO.</p>
     <a class="button secondary" href="/cases/{{ case.broker_id|urlencode }}/evidence.zip" download>{{ icon("download") }} Download evidence pack</a>
   </section>
 {% endset %}
@@ -224,10 +248,7 @@
   <section class="card quiet" aria-labelledby="skip-h">
     <h2 id="skip-h">Don't contact this company</h2>
     <p class="muted small">Stealth won't write to them. A skipped company can't be brought back from the app yet.</p>
-    <form method="post" action="/cases/{{ case.broker_id|urlencode }}/skip">
-      {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
-      <button class="button secondary" type="submit">Skip {{ case.broker_name }}</button>
-    </form>
+    <button class="button secondary" type="button" data-open="skip-sheet">Skip {{ case.broker_name }}</button>
   </section>
   {% endif %}
 {% endset %}
@@ -249,7 +270,7 @@
   {{ notice }}
   <dl class="strip four">
     <div class="strip-cell"><dt>Last letter sent</dt><dd><span class="strip-value">{{ case.last_request_on|day if case.last_request_on else "Not sent yet" }}</span></dd></div>
-    <div class="strip-cell"><dt>Reply due by</dt><dd><span class="strip-value">{{ case.deadline_on|day if case.deadline_on else "No deadline running" }}</span></dd></div>
+    <div class="strip-cell"><dt>Reply due by</dt><dd><span class="strip-value">{{ case.reply_by|day if case.reply_by else "No deadline running" }}</span></dd></div>
     <div class="strip-cell"><dt>{{ "Complaint sent" if case.complaint_on else "Next check" }}</dt><dd><span class="strip-value">{% if case.complaint_on %}{{ case.complaint_on|day }}{% elif case.next_action_on %}{{ case.next_action_on|day }}{% else %}Nothing booked{% endif %}</span></dd></div>
     <div class="strip-cell"><dt>Reference</dt><dd><span class="strip-value mono">{{ case.ref }}</span></dd></div>
   </dl>
@@ -280,6 +301,23 @@
   {{ evidence }}
   {{ skip }}
 </div>
+
+{% if can_skip and not sending %}
+<dialog class="sheet" id="skip-sheet" aria-labelledby="skip-sheet-h">
+  <form method="post" action="/cases/{{ case.broker_id|urlencode }}/skip" data-done="Skipped. Stealth won't write to them.">
+    {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
+    <span class="glyph l tone-action">{{ icon("triangle-alert", "l") }}</span>
+    <h2 id="skip-sheet-h">Skip {{ case.broker_name }}?</h2>
+    <p>Stealth will send them nothing from now on, so they won't be asked to delete your data. What has
+    happened so far stays in the history.</p>
+    <p><strong>A skipped company can't be brought back from the app yet.</strong></p>
+    <div class="button-row">
+      <button class="button secondary" type="button" data-close>Keep them</button>
+      <button class="button" type="submit">Skip them</button>
+    </div>
+  </form>
+</dialog>
+{% endif %}
 
 {% call help() %}
 <p><strong>Where this stands</strong> says what's happening now and what Stealth will do next.</p>

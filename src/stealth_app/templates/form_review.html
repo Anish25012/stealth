@@ -11,13 +11,22 @@
 {% block main %}
 <div class="page-head"><h1>{{ case.broker_name }}</h1></div>
 <section class="card stack" aria-labelledby="review-h">
-  <h2 id="review-h">Check the form</h2>
-  {% if error %}
-  <p class="notice problem" role="alert">{{ error }}</p>
-  <a href="/cases/{{ id }}">Back to the request</a>
+  <h2 id="review-h">{{ "Your form may have gone" if maybe else "Check the form" }}</h2>
+  {% if error %}<p class="notice problem" role="alert">{{ error }}</p>{% endif %}
+  {% if maybe %}
+  <p>Check for an email from them, then say which it was.</p>
+  <div class="button-row">
+    {{ action("went", "It went") }}
+    {{ action("not-gone", "It didn't go", true) }}
+  </div>
+  <p class="muted small">Stealth won't fill it in again unless you say it didn't go.</p>
+  <p><a href="/cases/{{ id }}">Back to the request</a></p>
+  {% elif error and not live %}
+  <p><a href="/cases/{{ id }}">Back to the request</a></p>
   {% elif not live %}
   <p>There's no form open for this company.</p>
-  {{ action("fill", "Fill in the form") }}
+  {% if case.status.value == "awaiting_form" %}{{ action("fill", "Fill in the form") }}
+  {% else %}<p><a href="/cases/{{ id }}">Back to the request</a></p>{% endif %}
   {% else %}
   {% set item = live.item %}
   {% if item.plan.blockers %}
@@ -34,19 +43,26 @@
   <img class="form-picture" src="/forms/{{ id }}/picture?token={{ live.token }}"
        alt="The filled-in request on {{ case.broker_name }}'s website before sending">
   <h3>What Stealth filled in</h3>
-  <ul>{% for field in item.plan.filled %}<li>{{ labels[field] }}</li>{% endfor %}</ul>
-  {% if item.plan.robot_check %}
+  <dl class="facts-list">
+    {% for name, words in item.plan.typed %}<div><dt>{{ labels[name] }}</dt><dd>{{ words }}</dd></div>{% endfor %}
+  </dl>
+  {% if item.handed %}
   <ol>
     <li>Go to the browser window Stealth opened.</li>
     <li>Tick the robot check.</li>
     <li>Press their send button.</li>
     <li>Come back and press &lsquo;I've sent it&rsquo;.</li>
   </ol>
+  {% elif item.plan.robot_check %}
+  <p>This form has a robot check that only you can tick. Check the details, then go to it.</p>
+  {% elif pressed %}
+  <p class="notice" role="status">The page's own button doesn't work here. Use &lsquo;Send it&rsquo; below.</p>
   {% else %}
-  <p>The browser window is open if you want to check the company's page.</p>
+  <p>Nothing has left your computer yet.</p>
   {% endif %}
   <div class="button-row">
-    {% if item.plan.robot_check %}{{ action("sent", "I've sent it") }}
+    {% if item.handed %}{{ action("sent", "I've sent it") }}
+    {% elif item.plan.robot_check %}{{ action("robot", "Go to the robot check") }}
     {% else %}{{ action("send", "Send it") }}{% endif %}
     {{ action("cancel", "Don't send", true) }}
   </div>

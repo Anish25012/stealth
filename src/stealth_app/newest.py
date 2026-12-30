@@ -66,9 +66,15 @@ def _stories(snap: snapshot.Snapshot, chosen: Iterable[Minute]) -> dict[int, lis
     if whole := {case_id for _minute, case_id in minutes} & when.whole:
         minutes |= {m for m in when.all if m[1] in whole}
     happened = events.some(snap.conn, [n for m in minutes for n in when.events.get(m, ())])
+    by_form = {case.id for case in snap.cases if case.method == "form"}
     letters = views.some_messages(snap, [n for m in minutes for n in when.messages.get(m, ())])
     return {
-        case_id: views.steps(snap, happened.get(case_id, []), letters.get(case_id, []))
+        case_id: views.steps(
+            snap,
+            happened.get(case_id, []),
+            letters.get(case_id, []),
+            by_form=case_id in by_form,
+        )
         for case_id in {case_id for _minute, case_id in minutes}
     }
 

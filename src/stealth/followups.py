@@ -255,7 +255,7 @@ def _due_for(profile: Profile, case: Case, today: date) -> list[FollowUp]:
     if reading.notice:
         return []  # it may be a mail system's notice: the person reads it, Stealth answers nothing
     found = []
-    overdue = case.deadline_on is not None and today > case.deadline_on
+    overdue = case.reply_by is not None and today > case.reply_by
     kind = _kind(case, reading, overdue)
     if kind in NEW_KINDS and not responses.can_follow_up(profile, kind):
         kind = None
@@ -278,7 +278,7 @@ def _last_chance(item: FollowUp) -> date:
     the first check after the deadline, it goes to a person instead. Two kinds can wait. An
     answer to an ID request: that case has no deadline while it waits. And a phone number for
     a case in any other status: the number is still sent after the deadline."""
-    deadline = item.case.deadline_on
+    deadline = item.case.reply_by
     waits = item.kind == "phone" and item.case.status is not Status.REPLIED
     if deadline is None or waits:
         return date.max

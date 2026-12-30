@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from enum import StrEnum
@@ -71,6 +73,7 @@ _DATE_COLUMNS = (
     "complaint_on",
     "last_request_on",
     "next_action_on",
+    "more_time_until",
 )
 # "method": a form-only company Stealth found a privacy address for is written to by email.
 _ALLOWED_UPDATES = {*_DATE_COLUMNS, "round", "contact", "method"}
@@ -96,12 +99,55 @@ class Case:
     last_request_on: date | None
     next_action_on: date | None
     custom_url: str | None
+    more_time_until: date | None = None  # see `reply_by`
 
     @property
     def complained(self) -> bool:
         """A formal complaint has gone in this round. A company gets one in a round, whatever
         happens to the case afterwards; the date is cleared when the request goes again."""
         return self.complaint_on is not None
+
+    @property
+    def has_more_time(self) -> bool:
+        """The person confirmed the request themselves, late enough that the company gets longer
+        than its deadline. A complaint that has already gone isn't affected."""
+        return (
+            self.more_time_until is not None
+            and self.deadline_on is not None
+            and self.more_time_until > self.deadline_on
+            and not self.complained
+        )
+
+    @property
+    def reply_by(self) -> date | None:
+        """The day they have until: the deadline, or later if the person confirmed the request
+        themselves near it or after it (`engine.link_confirmed`). None while no clock runs."""
+        return self.more_time_until if self.has_more_time else self.deadline_on
+
+    def overdue(self, today: date) -> bool:
+        """Still waiting for a reply, and the day they had until has passed."""
+        return (
+            self.status in (Status.SENT, Status.EXTENDED)
+            and self.reply_by is not None
+            and self.reply_by < today
+        )
+
+    def can_complain(self, today: date) -> bool:
+        """A formal complaint can go after a refusal, or once the deadline has passed in silence:
+        one in a round, and not in the time they got when the person confirmed the request.
+
+        Never while a reply waits to be read or they have asked for ID: the letter says that
+        they didn't answer. (`engine.why_no_complaint` also asks whether our letter arrived.)"""
+        return (
+            bool(self.contact)
+            and not self.complained
+            and not self.too_soon_to_complain(today)
+            and (self.status is Status.REFUSED or self.overdue(today))
+        )
+
+    def too_soon_to_complain(self, today: date) -> bool:
+        """The company still has the time it got when the person confirmed the request."""
+        return self.more_time_until is not None and today <= self.more_time_until
 
 
 def _to_case(row: Any) -> Case:
@@ -118,6 +164,17 @@ def all_cases(conn: Connection) -> list[Case]:
 
 def get_case(conn: Connection, case_id: int) -> Case:
     return _to_case(conn.execute("SELECT * FROM cases WHERE id = ?", (case_id,)).fetchone())
+
+
+def get_cases(conn: Connection, case_ids: Iterable[int]) -> dict[int, Case]:
+    """These cases, by id, with one query however many there are."""
+    ids = sorted(set(case_ids))
+    if not ids:
+        return {}
+    rows = conn.execute(
+        "SELECT * FROM cases WHERE id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)
+    )
+    return {row["id"]: _to_case(row) for row in rows}
 
 
 def find_case(conn: Connection, broker: str) -> Case:

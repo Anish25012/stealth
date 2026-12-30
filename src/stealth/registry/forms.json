@@ -1,0 +1,274 @@
+{
+ "acxiom": {
+  "url": "https://www.acxiom.com/optout/",
+  "linked_from": "https://www.acxiom.com/privacy/fr/",
+  "seen": "2026-12-27"
+ },
+ "address-search": {
+  "url": "https://www.addresssearch.com/remove-info.php",
+  "linked_from": "https://www.addresssearch.com/add-update-remove.php",
+  "seen": "2026-12-27"
+ },
+ "alliant": {
+  "url": "https://privacyportal-cdn.onetrust.com/dsarwebform/591ac1c1-3a1e-496f-9e43-ff4afb5fef85/2b52262e-8ada-4725-b86e-e4b960336f96.html",
+  "linked_from": "https://alliantinsight.com/data-services-and-website-privacy-policy/",
+  "seen": "2026-12-27"
+ },
+ "allpeople": {
+  "url": "https://allpeople.com/removal",
+  "linked_from": "https://allpeople.com/optout",
+  "seen": "2026-12-27"
+ },
+ "analyticsiq": {
+  "url": "https://privacyportal.onetrust.com/webform/f6a59500-f900-4652-b030-0cd51afe15a5/87ca07e4-e06c-4ad8-9aa6-ccbbaa8750c1",
+  "linked_from": "https://analytics-iq.com/your-privacy/",
+  "seen": "2026-12-27"
+ },
+ "apollo-io": {
+  "url": "https://www.apollo.io/privacy-policy/remove",
+  "linked_from": "https://www.apollo.io/company/privacy-center",
+  "seen": "2026-12-27"
+ },
+ "archives": {
+  "url": "https://www.archives.com/optout",
+  "linked_from": "https://www.archives.com/optout-policy",
+  "seen": "2026-12-27"
+ },
+ "audience-acuity": {
+  "url": "https://audienceacuity.com/privacy/",
+  "linked_from": "https://audienceacuity.com/opt-out-of-database/",
+  "seen": "2026-12-27"
+ },
+ "bombora": {
+  "url": "https://preferences.bombora.com/",
+  "linked_from": "https://bombora.com/opt-out/",
+  "seen": "2026-12-27"
+ },
+ "caci": {
+  "url": "https://www.caci.co.uk/data-privacy/privacy-policy/gdpr-suppression-form/",
+  "linked_from": "https://www.caci.co.uk/data-privacy/privacy-policy/",
+  "seen": "2026-12-27"
+ },
+ "clearbit": {
+  "url": "https://www.hubspot.com/hubspot-privacy-preferences",
+  "linked_from": "https://clearbit.com/ccpa-opt-out",
+  "seen": "2026-12-27"
+ },
+ "clearview-ai": {
+  "url": "https://privacyportal.onetrust.com/webform/1fdd17ee-bd10-4813-a254-de7d5c09360a/2a09e1a7-f09f-4e0c-91a2-5818abe414d5",
+  "linked_from": "https://www.clearview.ai/privacy-and-requests",
+  "seen": "2026-12-27"
+ },
+ "cognism": {
+  "url": "https://cognism.privacy.saymine.io/cognism",
+  "linked_from": "https://www.cognism.com/data-opt-out",
+  "seen": "2026-12-27"
+ },
+ "comscore": {
+  "url": "https://www.comscore.com/data-subject-rights-tagging",
+  "linked_from": "https://www.comscore.com/data-subject-rights",
+  "sends_to": "https://s118899503.t.eloqua.com/e/f2",
+  "seen": "2026-12-27"
+ },
+ "eyeota": {
+  "url": "https://www.eyeota.com/data-subject-request",
+  "linked_from": "https://www.eyeota.com/how-to-opt-out",
+  "sends_to": "https://forms.hsforms.com/submissions/v3/public/submit/formsnext/multipart/546156/c1b0b5d7-7377-412c-a187-c25e06d9e929",
+  "seen": "2026-12-27"
+ },
+ "fetch-rewards": {
+  "url": "https://preferences.fetch.com/",
+  "linked_from": "https://fetch.com/privacy-policy",
+  "seen": "2026-12-27"
+ },
+ "foursquare": {
+  "url": "https://app.foursquare.com/data-requests",
+  "linked_from": "https://foursquare.com/legal/privacy-center/",
+  "seen": "2026-12-27"
+ },
+ "gravy-analytics": {
+  "url": "https://www.unacast.com/opt-out",
+  "linked_from": "https://www.unacast.com/",
+  "moved_to": "unacast.com",
+  "sends_to": "https://forms.hsforms.com/submissions/v3/public/submit/formsnext/multipart/474803/e09de33d-bdca-49d3-98f8-12f3312171f6",
+  "seen": "2026-12-27"
+ },
+ "groundtruth": {
+  "url": "https://share.hsforms.com/1BoOyoq-ASaS-3zNW4dh5Agnn8aa",
+  "linked_from": "https://www.groundtruth.com/privacy-rights/",
+  "seen": "2026-12-27"
+ },
+ "harte-hanks": {
+  "url": "https://privacyportal.onetrust.com/webform/a1cc801d-a1ae-42ce-9f6b-2d394bf3e318/a4bc240d-e37d-427e-82b7-1969417aacc0/",
+  "linked_from": "https://www.hartehanks.com/privacy-statement-march-2026/",
+  "seen": "2026-12-27"
+ },
+ "ibotta": {
+  "url": "https://dataprivacy.ibotta.com/",
+  "linked_from": "https://legal.ibotta.com/policies",
+  "seen": "2026-12-27"
+ },
+ "index-exchange": {
+  "url": "https://www.indexexchange.com/privacy/user-privacy-rights-form/",
+  "linked_from": "https://www.indexexchange.com/privacy/rights-exercising-rights/",
+  "seen": "2026-12-27"
+ },
+ "infotracer": {
+  "url": "https://infotracer.com/do-not-sell-share-my-personal-information/",
+  "linked_from": "https://infotracer.com/optout/",
+  "seen": "2026-12-27"
+ },
+ "inmobi": {
+  "url": "https://advertising.inmobi.com/page/opt-out",
+  "linked_from": "https://www.inmobi.com/website-privacy-policy",
+  "seen": "2026-12-27"
+ },
+ "kaspr": {
+  "url": "https://kaspr.privacy.saymine.io/kaspr",
+  "linked_from": "https://www.kaspr.io/",
+  "seen": "2026-12-27"
+ },
+ "lead411": {
+  "url": "https://www.lead411.com/your-privacy-choices/",
+  "linked_from": "https://www.lead411.com/removeinforequest/",
+  "seen": "2026-12-27"
+ },
+ "lexisnexis": {
+  "url": "https://consumer.risk.lexisnexis.com/optrequest",
+  "linked_from": "https://consumer.risk.lexisnexis.com/opt",
+  "seen": "2026-12-27"
+ },
+ "lexisnexis-public-records": {
+  "url": "https://consumer.risk.lexisnexis.com/optrequest",
+  "linked_from": "https://consumer.risk.lexisnexis.com/opt",
+  "seen": "2026-12-27"
+ },
+ "liveramp": {
+  "url": "https://optout.liveramp.com/opt_out",
+  "linked_from": "https://liveramp.com/privacy/my-privacy-choices",
+  "sends_to": "https://optout.rlcdn.com/api/optout",
+  "seen": "2026-12-27"
+ },
+ "lotame": {
+  "url": "https://legal.epsilon.com/dsr",
+  "linked_from": "https://www.lotame.com/privacy/services-privacy-notice/",
+  "seen": "2026-12-27"
+ },
+ "melissa": {
+  "url": "https://apps.melissa.com/user/consumerprivacy.aspx",
+  "linked_from": "https://www.melissa.com/",
+  "seen": "2026-12-27"
+ },
+ "nielsen": {
+  "url": "https://privacyportal-de.onetrust.com/webform/70b0083d-d519-4ad2-84ca-96b7c5f8e1a9/b4326443-6cad-4d77-a128-f3e6fd429174",
+  "linked_from": "https://www.nielsen.com/legal/optout-page/",
+  "seen": "2026-12-27"
+ },
+ "numerator": {
+  "url": "https://www.numerator.com/opt-out/",
+  "linked_from": "https://www.numerator.com/privacy-notice-2/",
+  "seen": "2026-12-27"
+ },
+ "outbrain": {
+  "url": "https://www.outbrain.com/privacy/user-privacy-form/",
+  "linked_from": "https://www.outbrain.com/privacy/",
+  "seen": "2026-12-27"
+ },
+ "pimeyes": {
+  "url": "https://pimeyes.com/en/opt-out",
+  "linked_from": "https://pimeyes.com/en/sar",
+  "seen": "2026-12-27"
+ },
+ "precisely-placeiq": {
+  "url": "https://privacyportal-eu.onetrust.com/webform/d88b298e-1f7e-420f-949c-fedc475c1e77/83126462-6c9f-4d90-9077-f029b129a2a6",
+  "linked_from": "https://www.precisely.com/your-privacy-choices/",
+  "seen": "2026-12-27"
+ },
+ "privaterecords": {
+  "url": "https://www.privaterecords.net/api/helper/optOutLight/search",
+  "linked_from": "https://www.privaterecords.net/name/landing",
+  "seen": "2026-12-27"
+ },
+ "pubmatic": {
+  "url": "https://pubmatic.com/legal/your-privacy-choices/",
+  "linked_from": "https://pubmatic.com/legal/opt-out/",
+  "seen": "2026-12-27"
+ },
+ "roundel": {
+  "url": "https://roundel.com/guest-privacy/",
+  "linked_from": "https://roundel.com/",
+  "seen": "2026-12-27"
+ },
+ "sharethis": {
+  "url": "https://sharethis.com/data-subject-privacy-request/",
+  "linked_from": "https://sharethis.com/do-not-sell-my-data-page/",
+  "seen": "2026-12-27"
+ },
+ "snov-io": {
+  "url": "https://snov.io/do-not-sell-my-personal-information",
+  "linked_from": "https://snov.io/do-not-sell",
+  "seen": "2026-12-27"
+ },
+ "stirista": {
+  "url": "https://unsubscribe.stirista.com/",
+  "linked_from": "https://www.stirista.com/privacy-policy/",
+  "seen": "2026-12-27"
+ },
+ "thomson-reuters": {
+  "url": "https://privacyportal.onetrust.com/webform/dbf5ae8a-0a6a-4f4b-b527-7f94d0de6bbc/c55a4927-7c60-4c5d-a5b3-66720436be50",
+  "linked_from": "https://www.thomsonreuters.com/en",
+  "seen": "2026-12-27"
+ },
+ "throtle": {
+  "url": "https://privacyportal.onetrust.com/webform/07e8dc4d-6686-403e-9b11-39fe7347d2f4/2f999bd2-c826-498c-a504-894eaf543b6f",
+  "linked_from": "https://www.throtle.io/data-privacy-manager/do-not-sell-request",
+  "seen": "2026-12-27"
+ },
+ "towerdata": {
+  "url": "https://instantdata.atdata.com/optout",
+  "linked_from": "https://atdata.com/",
+  "moved_to": "atdata.com",
+  "seen": "2026-12-27"
+ },
+ "unacast": {
+  "url": "https://www.unacast.com/opt-out",
+  "linked_from": "https://www.unacast.com/privacy-policy-eea",
+  "sends_to": "https://forms.hsforms.com/submissions/v3/public/submit/formsnext/multipart/474803/e09de33d-bdca-49d3-98f8-12f3312171f6",
+  "seen": "2026-12-27"
+ },
+ "unicourt": {
+  "url": "https://unicourt.com/case/removeRecord",
+  "linked_from": "https://unicourt.com/legal/public-records-policy",
+  "seen": "2026-12-27"
+ },
+ "uplead": {
+  "url": "https://www.uplead.com/opt-out/",
+  "linked_from": "https://www.uplead.com/opt-out-request/",
+  "seen": "2026-12-27"
+ },
+ "veraset": {
+  "url": "https://www.veraset.com/legal/do-not-sell-request",
+  "linked_from": "https://www.veraset.com/",
+  "seen": "2026-12-27"
+ },
+ "walgreens-ads": {
+  "url": "https://privacyportal.onetrust.com/webform/e56ed7f6-6f9b-4d8c-b480-6fd18a73178b/9c14cd7e-0b4e-4234-a57e-bb7823362dea",
+  "linked_from": "https://www.walgreens.com/topic/donotsellmyinfo.jsp",
+  "seen": "2026-12-27"
+ },
+ "wiland": {
+  "url": "https://privacyportal.onetrust.com/webform/7567ece3-2d27-4ee0-a506-1153cb7a62b7/91e48210-c880-4f65-a236-2a0d78851830",
+  "linked_from": "https://wiland.com/privacy-choices/",
+  "seen": "2026-12-27"
+ },
+ "x-mode-outlogic": {
+  "url": "https://outlogic.io/opt-out-form/",
+  "linked_from": "https://outlogic.io/",
+  "seen": "2026-12-27"
+ },
+ "zeta-global": {
+  "url": "https://privacyportal-cdn.onetrust.com/dsarwebform/bc2d3301-11a5-4de5-b15e-ce796187a352/d0720d0f-d427-4a7d-a773-5d6793229f15.html",
+  "linked_from": "https://www.zetaglobal.com/privacy-choices/",
+  "seen": "2026-12-27"
+ }
+}

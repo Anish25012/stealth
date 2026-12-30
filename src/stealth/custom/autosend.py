@@ -28,6 +28,7 @@ from stealth.cases import engine
 from stealth.cases.state import Case
 from stealth.custom import store as custom
 from stealth.custom.blocklist import Blocklist, BlocklistUnavailable
+from stealth.custom.email_extract import UNLIKELY_NAMES
 from stealth.db import events
 from stealth.inbox.sender import site_of
 from stealth.profiles.store import Profile
@@ -43,6 +44,8 @@ DPO_LABEL = re.compile(
     r"data protection (?:officer|contact|team|lead|manager)|\bdpo\b|privacy officer",
     re.IGNORECASE,
 )
+# Where a sentence ends. A full stop inside an address has no space after it.
+SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
 
 
 @dataclass(frozen=True)
@@ -106,7 +109,14 @@ def _privacy_check(candidate: dict[str, object]) -> Check:
     local = address.split("@", 1)[0]
     if PRIVACY_LOCAL.match(local):
         return Check(label, True, f"{local}@ is a privacy address")
-    if DPO_LABEL.search(str(candidate.get("context") or "")):
+    if local.startswith(UNLIKELY_NAMES):
+        return Check(
+            label,
+            False,
+            f"{address} looks like an address for something else, such as sales or press, so "
+            "Stealth doesn't take it for the privacy contact.",
+        )
+    if DPO_LABEL.search(_sentence(str(candidate.get("context") or ""), address)):
         return Check(label, True, "The page names it as the data protection contact")
     return Check(
         label,
@@ -114,6 +124,17 @@ def _privacy_check(candidate: dict[str, object]) -> Check:
         f"{address} doesn't look like a privacy contact (such as privacy@ or dpo@), and the page "
         "doesn't name it as one.",
     )
+
+
+def _sentence(context: str, address: str) -> str:
+    """The sentence the address stands in: the only place where a page says whose it is. The
+    words of the sentence before or after are about something else as often as not."""
+    at = context.lower().find(address.lower())
+    if at < 0:
+        return ""
+    before = [m.end() for m in SENTENCE_END.finditer(context, 0, at)]
+    after = SENTENCE_END.search(context, at + len(address))
+    return context[before[-1] if before else 0 : after.start() if after else len(context)]
 
 
 def _blocklist_check(address: str, domain: str, blocklist: Blocklist) -> Check:

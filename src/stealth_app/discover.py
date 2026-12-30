@@ -153,6 +153,7 @@ def install(app: FastAPI, state: State) -> None:
                 listing=listing,
                 categories=custom.CATEGORIES,
                 companies=custom.all_companies(profile),
+                sends=autopilot.sends_letters(profile.settings(), views.today_for(profile)),
             )
 
     @app.post("/companies/add")

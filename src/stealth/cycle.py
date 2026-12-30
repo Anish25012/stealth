@@ -42,7 +42,7 @@ from stealth.db.connection import one_step
 from stealth.forms import flow
 from stealth.forms.window import FormWindow
 from stealth.guard import AUTOPILOT_OFF, Guard
-from stealth.inbox import stuck
+from stealth.inbox import reread, stuck
 from stealth.inbox.processor import (
     MORE_MAIL,
     SET_ASIDE,
@@ -149,16 +149,12 @@ def _unheard(profile: Profile, report: CycleReport) -> Unheard:
 
 
 def _overdue(case: Case, today: date) -> bool:
-    return case.deadline_on is not None and case.deadline_on < today
-
-
-def _late(case: Case, today: date) -> bool:
-    return case.status in (Status.SENT, Status.EXTENDED) and _overdue(case, today)
+    return case.reply_by is not None and case.reply_by < today
 
 
 def _complaint_due(case: Case, today: date) -> bool:
     """Late, and not yet complained to in this round: a company gets one formal complaint."""
-    return _late(case, today) and not case.complained
+    return case.overdue(today) and not case.complained
 
 
 def _complaint_has_had_its_time(case: Case, today: date, settings: Settings) -> bool:
@@ -170,7 +166,7 @@ def _complaint_has_had_its_time(case: Case, today: date, settings: Settings) -> 
     the case: late, or refused."""
     return (
         case.complaint_on is not None
-        and (_late(case, today) or case.status is Status.REFUSED)
+        and (case.overdue(today) or case.status is Status.REFUSED)
         and deadlines.ico_ready_on(case.complaint_on, settings) <= today
     )
 
@@ -182,12 +178,12 @@ def complaints_awaiting_approval(profile: Profile) -> list[Case]:
     due = [
         c
         for c in all_cases(profile.conn)
-        if _complaint_due(c, today)
-        and c.contact
+        if c.status is not Status.REFUSED
+        and c.can_complain(today)
         and c.id not in going
-        and waiting.unsure_bounce(profile.conn, c) is None  # the letter may never have arrived
+        and engine.why_no_complaint(profile, c, today) is None
     ]
-    return sorted(due, key=lambda c: (c.deadline_on or today, c.broker_name))
+    return sorted(due, key=lambda c: (c.reply_by or today, c.broker_name))
 
 
 def _due(case: Case, today: date) -> bool:
@@ -280,11 +276,10 @@ def _retry_if_contact_fixed(
 
 
 def _still_due(profile: Profile, case: Case, on_autopilot: bool) -> bool:
-    if case.status is Status.REFUSED:  # only Autopilot complains about a refusal by itself
-        return on_autopilot and not case.complained
-    if waiting.unsure_bounce(profile.conn, case) is not None:
-        return False
-    return _complaint_due(case, clock.local_date(jurisdiction_of(profile).tz))
+    if case.status is Status.REFUSED and not on_autopilot:
+        return False  # only Autopilot complains about a refusal by itself
+    today = clock.local_date(jurisdiction_of(profile).tz)
+    return engine.why_no_complaint(profile, case, today) is None
 
 
 def _send_complaints(
@@ -318,8 +313,7 @@ def _send_complaints(
             c
             for c in all_cases(profile.conn)
             if c.status is Status.REFUSED
-            and c.contact
-            and not c.complained
+            and c.can_complain(clock.local_date(jurisdiction.tz))
             and not unheard(c)
             and deliveries.find(profile.conn, c.id) is None
         ]
@@ -484,7 +478,15 @@ def run_cycle(
     `CycleReport.stopped` says so. An email that may have gone ends the check too, so one outage
     asks one question: a letter or a complaint raises `MayHaveGoneError`, and after any other
     kind `CycleReport.in_doubt` is set. What was due stays due.
+
+    Nothing at all while the person is still setting up, whoever started the check: the app's
+    own daily check looks before it gets here, a scheduled `stealth cycle --live` doesn't.
     """
+    if profile.settings().setting_up:
+        raise StealthError(
+            "Setup is not finished, so nothing was sent.",
+            hint="Open Stealth and finish setting up first.",
+        )
     report = CycleReport()
     watch = watch or Watch(sleep)
     if profile.autopilot_held_off():  # switched off, and the saving of it was held up
@@ -547,6 +549,8 @@ def _run(
     rest on more than that. A company's silence means something only when all the mail has been
     read (`_unheard`): otherwise nothing is chased, repeated or complained about. And complaints
     follow only once every case has been brought up to date."""
+    with _step(report, "who sent the replies on file"):
+        reread.check_old_replies(profile)
     with _step(report, REPLIES):
         report.inbox = process_inbox(
             profile, mailbox, brokers, follow_links=on_autopilot, watch=watch

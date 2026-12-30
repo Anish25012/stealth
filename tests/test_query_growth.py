@@ -14,7 +14,7 @@ import json
 import os
 import shutil
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from tools import big_profile, page_saver, page_timer
@@ -31,9 +31,9 @@ from tools.big_profile import (
     Story,
 )
 
-from stealth import addresses, autopilot, emails, relevance, senders
+from stealth import addresses, autopilot, emails, relevance, senders, unsure
 from stealth.cases import engine, waiting
-from stealth.cases.state import Status, all_cases, find_case
+from stealth.cases.state import Status, all_cases, find_case, get_case
 from stealth.core import clock
 from stealth.custom import store as custom
 from stealth.db import events
@@ -217,6 +217,42 @@ def test_no_page_asks_more_with_questions_for_the_person(homes, tmp_path):
         found = tasks.for_profile(profile, brokers=app.workspace.brokers())
         kinds = {task.key.split("-")[0] for task in found}
         assert {"arrived", "look", "unsure", "later", "form", "read"} <= kinds
+    once, thrice = (page_timer.count_queries(home) for home in copies)
+    assert not (more := grew(once, thrice)), "\n" + "\n".join(more)
+
+
+def may_have_gone(profile):
+    """Every company that has been written to has an email in doubt: a letter's answer or the
+    phone number, one from another address, and one about another address. Returns how many."""
+    conn, then = profile.conn, (clock.now() - timedelta(days=1)).isoformat()
+    cases = [case for case in all_cases(conn) if case.last_request_on]
+    for case in cases:
+        conn.execute(
+            "INSERT OR REPLACE INTO delivery SELECT id, 'response', 'phone', 'you', status, round, "
+            "'<in-doubt-' || id || '@example.test>', X'00', ? FROM cases WHERE id = ?",
+            (then, case.id),
+        )
+        for table in ("sender_request", "email_followup"):
+            conn.execute(
+                f"INSERT OR REPLACE INTO {table} (case_id, address, state, queued_at, sent_at, raw)"
+                " VALUES (?, 'second@example.test', 'sending', ?, ?, X'00')",
+                (case.id, then, then),
+            )
+    return len(cases)
+
+
+@pytest.mark.timeout(600)
+def test_no_page_asks_more_when_more_emails_may_have_gone(homes, tmp_path):
+    copies = [shutil.copytree(home, tmp_path / str(n)) for n, home in enumerate(homes)]
+    for home in copies:
+        made = big_profile.read(home)
+        with clock.frozen_at(made.noon), made.store().open() as profile:
+            written_to = may_have_gone(profile)
+            kinds = {each.kind for each in unsure.every(profile)}
+            assert len(kinds) == 3 and len(unsure.find(profile)) > 5
+            for each in unsure.every(profile):  # with the right company
+                assert each.case == get_case(profile.conn, each.case.id)
+    assert written_to > 30
     once, thrice = (page_timer.count_queries(home) for home in copies)
     assert not (more := grew(once, thrice)), "\n" + "\n".join(more)
 

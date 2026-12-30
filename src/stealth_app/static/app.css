@@ -351,6 +351,10 @@
   .row-text { display: block; color: var(--text-2); font-size: var(--text-callout); margin-top: .1rem; }
   .row-end { display: flex; align-items: center; gap: var(--space-3); flex: none; }
   .row .chevron { color: var(--text-2); }
+  /* A line of a month's report keeps room for its words: its status goes under them if need be. */
+  .row:has(.month-events) { flex-wrap: wrap; }
+  .row:has(.month-events) > .row-main { flex-basis: 16rem; }
+  .row:has(.month-events) > .row-end { margin-left: auto; }
   .month-events { display: flex; flex-direction: column; gap: .15rem; color: var(--text); }
   .month-events > span { display: grid; grid-template-columns: 3.25rem minmax(0, 1fr); }
   .month-events .muted { font-variant-numeric: tabular-nums; }
@@ -719,6 +723,7 @@
   .task-text { margin: 0; font-weight: 600; text-wrap: pretty; }
   .task-time { margin: var(--space-1) 0 0; color: var(--text-2); font-size: var(--text-footnote); display: flex; align-items: center; gap: var(--space-1); }
   .task-do form { margin: 0; }
+  .task-do:has(form + form) { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .task-why { grid-column: 1 / -1; font-size: var(--text-footnote); color: var(--text-2); }
   .task-why summary { cursor: pointer; width: fit-content; border-radius: var(--radius-s); }
   summary:hover { text-decoration: underline; text-underline-offset: .15em; }
@@ -1077,6 +1082,8 @@
   /* In a line of a list: on a line of its own under the rest, which stays as it was. */
   .row:has(> :is(.waiting-turn, .called-off)) { flex-wrap: wrap; }
   .row > :is(.waiting-turn, .called-off) { margin: 0; }
+  /* While something waits in its own sheet, the note's Cancel is the only one. */
+  .sheet .button-row:has(+ .waiting-turn.own) > [data-close] { display: none; }
   .job .timeline { margin-bottom: var(--space-4); }
 
   .fingerprint { display: block; margin-top: var(--space-1); font: .75rem/1.5 var(--font-mono); overflow-wrap: anywhere; opacity: .85; }
@@ -1302,6 +1309,7 @@
   .chips a[aria-current="page"] { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
   .chips a[aria-current="page"] .count { background: #fff; color: #1d4ed8; }
   h2[id] { scroll-margin-top: 4.5rem; }
+  .detail-check button[id], #add-email { scroll-margin-top: 10rem; } /* the address above it shows too */
   .list-tools { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); margin-bottom: var(--space-4); }
   .list-tools label { font-size: var(--text-footnote); font-weight: 600; color: var(--text-2); }
   .list-tools input.search { width: auto; flex: 1 1 12rem; max-width: 22rem; }

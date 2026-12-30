@@ -16,8 +16,9 @@ pytest.importorskip("playwright.sync_api")
 
 from tools import screenshots
 
+from stealth.profiles.models import Person
 from stealth_app import appearance
-from tests.test_busy import READING, add_box
+from tests.test_busy import READING, _forget_scrub_values, add_box, live, world  # noqa: F401
 from tests.test_motion import browser, enter  # noqa: F401
 
 SIDEBAR = [
@@ -285,6 +286,25 @@ def test_the_link_to_the_page_on_show_goes_to_its_top(page):
     assert page.evaluate("document.querySelector('main').mine") == 1 and stamped(page)
 
 
+def test_the_link_to_the_page_on_show_asks_for_it_again(page):
+    """What it shows may be from hours ago: a press on its own link brings it up to date."""
+    open_page(page, "/cases")
+    page.click('.sidebar .nav a[href="/settings"]')
+    there(page, "/settings")
+    steps = page.evaluate("history.length")
+    page.evaluate("document.querySelector('main h1').textContent = 'From this morning'")
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/settings") else None)
+    page.click('.sidebar .nav a[href="/settings"]')
+    page.wait_for_function(
+        "() => document.querySelector('main h1').textContent.trim() === 'Settings'"
+    )
+    assert len(asked) == 1 and page.evaluate("history.length") == steps and stamped(page)
+    page.evaluate("history.back()")
+    there(page, "/cases")
+    assert page.problems == []
+
+
 # 3. Back and forward ----------------------------------------------------------------------------
 
 
@@ -477,6 +497,123 @@ def test_a_slip_still_leads_back_to_the_form(page):
     page.evaluate("history.back()")  # and on, to a page this document never held
     there(page, "/cases")
     assert heading(page) == "Requests"
+
+
+REPLY = 'form[action="/cases/chatty-data/outcome"]'
+PRESS = """(selector) => {
+  const form = document.querySelector(selector);
+  const choice = form.querySelector("[value=removed]");
+  if (choice) choice.checked = true;
+  form.querySelector("button[type=submit]").click();
+}"""
+
+
+@pytest.fixture
+def posts(page):
+    sent: list = []
+    page.on("request", lambda r: sent.append(r.url) if r.method == "POST" else None)
+    return sent
+
+
+def test_a_page_gone_back_to_cant_be_answered_until_it_is_checked(page, held, posts):
+    open_page(page, "/cases/chatty-data")
+    follow_link(page, "/help")
+    page.hold("/cases/chatty-data")
+    page.evaluate("history.back()")
+    page.wait_for_function("() => location.pathname === '/cases/chatty-data'")
+    page.evaluate(PRESS, REPLY)
+    page.locator(".toast", has_text="checking that this page is up to date").wait_for()
+    page.wait_for_timeout(500)
+    assert posts == [] and stamped(page)
+    page.route(page.base + "/cases/chatty-data", lambda route: route.continue_())
+    held[0].continue_()
+    page.wait_for_function("() => !unchecked")
+    page.evaluate(PRESS, REPLY)
+    page.wait_for_function("() => window.stamp !== 1")
+    assert posts == [page.base + "/cases/chatty-data/outcome"]
+    assert page.problems == []
+
+
+def test_a_check_given_up_for_another_page_is_made_after_all(page, held):
+    """Another form on the page stops the check. If what it leads to never comes, the page
+    still on screen can be answered in the end."""
+    open_page(page, "/cases/chatty-data")
+    follow_link(page, "/help")
+    page.hold("/cases/chatty-data")
+    page.evaluate("history.back()")
+    page.wait_for_function("() => unchecked && refreshing")
+    page.evaluate("changing()")
+    page.route(page.base + "/cases/chatty-data", lambda route: route.continue_())
+    page.wait_for_timeout(300)
+    assert page.evaluate("unchecked === true && !refreshing")
+    page.evaluate(PRESS, REPLY)
+    page.wait_for_function("() => !unchecked")
+    assert stamped(page) and page.problems == []
+
+
+def test_if_it_cant_be_checked_the_page_says_so(page, posts):
+    open_page(page, "/cases/chatty-data")
+    follow_link(page, "/help")
+    page.route(page.base + "/cases/chatty-data", lambda route: route.abort())
+    page.evaluate("history.back()")
+    page.locator(".toast", has_text="can't check that this page is up to date").wait_for()
+    page.evaluate(PRESS, REPLY)
+    page.wait_for_timeout(500)
+    assert posts == [] and page.locator(".toast").count() == 2
+    page.unroute_all()
+    page.wait_for_function("() => !unchecked")
+    page.evaluate(PRESS, REPLY)
+    page.wait_for_function("() => window.stamp !== 1")
+    assert len(posts) == 1
+
+
+def test_what_was_chosen_about_one_reply_isnt_kept_for_another(page):
+    open_page(page, "/cases/chatty-data")
+    page.locator(f"{REPLY} [value=refused]").check()
+    about = page.locator(f"{REPLY} [name=about]").input_value()
+    follow_link(page, "/help")
+    with page.server.dashboard.demo.store.open() as profile:  # it has been asked again since
+        profile.conn.execute("UPDATE cases SET round = round + 1 WHERE broker_id = 'chatty-data'")
+    page.evaluate("history.back()")
+    there(page, "/cases/chatty-data")
+    page.wait_for_function("() => !unchecked")
+    assert page.locator(f"{REPLY} [name=about]").input_value() != about
+    assert not page.locator(f"{REPLY} [value=refused]").is_checked()
+
+
+@pytest.mark.parametrize(
+    ("path", "form", "final"),
+    [
+        ("/cases/chatty-data", 'form[action="/cases/chatty-data/respond"]', True),
+        ("/settings", 'form[action="/settings/complaints"]', False),
+    ],
+)
+def test_what_cant_be_undone_stays_shut_while_it_may_be_going_through(
+    page, posts, path, form, final
+):
+    open_page(page, path)
+    page.evaluate(  # twenty seconds pass in half a second
+        "() => { const wait = setTimeout;"
+        " window.setTimeout = (done, ms) => wait(done, ms === 20000 ? 500 : ms); }"
+    )
+    # An answer that never turns into a page, so what is on screen stays.
+    page.route(page.base + form.split('"')[1], lambda route: route.fulfill(status=204))
+    page.evaluate(PRESS, form)
+    page.wait_for_timeout(1000)
+    assert len(posts) == 1
+    shut = page.evaluate("(form) => 'sent' in document.querySelector(form).dataset", form)
+    assert shut is final
+    if final:
+        # Asked of the page itself: a locator would first wait for the answer above to turn
+        # into a page, which it never does.
+        page.wait_for_function(
+            "() => [...document.querySelectorAll('.toast')].some((toast) =>"
+            " toast.checkVisibility()"
+            " && toast.textContent.includes('no need to press the button again'))"
+        )
+        page.evaluate(PRESS, form)
+        page.wait_for_timeout(1500)
+        assert len(posts) == 1
 
 
 # 4. Left to the browser -------------------------------------------------------------------------
@@ -690,8 +827,8 @@ def test_a_section_open_as_its_page_arrives_doesnt_open_before_your_eyes(page):
 
 
 LIVE = """<!doctype html><html lang="en-GB"><head><title>Step {n}</title>{meta}</head>
-<body class="{body}"><nav class="sidebar"><ul class="nav"></ul></nav><main id="main">
-<h1>Working</h1><p id="n">{n}</p></main></body></html>"""
+<body class="{body}"><nav class="sidebar"><ul class="nav"></ul></nav>
+<main id="main" data-whose="{whose}"><h1>Working</h1><p id="n">{n}</p></main></body></html>"""
 
 
 def test_a_live_page_is_followed_while_it_shows_and_only_once(page):
@@ -702,11 +839,14 @@ def test_a_live_page_is_followed_while_it_shows_and_only_once(page):
         step["n"] += 1
         asked["live"] += 1
         meta = '<meta name="stealth-live" content="1">'
-        body = LIVE.format(n=step["n"], meta=meta, body="refreshing")
+        body = LIVE.format(n=step["n"], meta=meta, body="refreshing", whose=whose)
         route.fulfill(status=200, content_type="text/html", body=body)
 
     page.route("**/jobs/made-up", answer)
     open_page(page, "/")
+    # As every page of the app says whose it is: one that doesn't is loaded whole, not followed.
+    whose = page.evaluate("document.querySelector('main').dataset.whose")
+    assert whose
     for turn in range(10):
         follow_link(page, "/jobs/made-up" if turn % 2 else "/help")
     page.wait_for_function("() => document.title.startsWith('Step')")
@@ -802,6 +942,27 @@ def test_what_was_typed_is_put_back_on_a_page_put_in_place(page):
     follow_link(page, "/details")
     box = add_box(page).locator("[name=value]")
     assert box.input_value() == "020 7946 0123" and stamped(page)
+    assert page.evaluate("sessionStorage.getItem('stealth-typed')") is None
+    assert page.problems == []
+
+
+def test_what_was_typed_is_kept_for_each_page(page):
+    """Something is saved on one page, and then on another, with a change left on each."""
+    keep = "() => { keepTyped(null); changing(); }"
+    open_page(page, "/details")
+    add_box(page).locator("[name=value]").fill("020 7946 0123")
+    page.evaluate(keep)
+    follow_link(page, "/protect")
+    page.evaluate("document.querySelectorAll('details').forEach((d) => (d.open = true))")
+    other = page.locator("[name=provider]:not(:checked)")
+    which = other.get_attribute("value")
+    other.check()
+    page.evaluate(keep)
+    follow_link(page, "/help")
+    follow_link(page, "/details")
+    assert add_box(page).locator("[name=value]").input_value() == "020 7946 0123"
+    follow_link(page, "/protect")
+    assert page.locator("[name=provider]:checked").get_attribute("value") == which
     assert page.evaluate("sessionStorage.getItem('stealth-typed')") is None
     assert page.problems == []
 
@@ -1036,3 +1197,32 @@ def test_a_long_walk_finds_nothing_wrong(browser, theme):  # noqa: F811
         assert page.problems == [], walked
         assert len(set(walked)) > 10
         page.context.close()
+
+
+def test_nothing_typed_for_one_person_is_put_back_for_another(live, world):  # noqa: F811
+    other, _code = world.store.create()
+    with world.store.open(other) as profile:
+        profile.save_person(
+            Person(display_name="Pat Other", names=["Pat Other"], emails=["pat@example.org"])
+        )
+    kept = "sessionStorage.getItem('stealth-typed')"
+
+    def type_and_leave():
+        world.store.set_active(world.id)
+        live.goto(live.base + "/details")
+        add_box(live).locator("[name=value]").fill("020 7946 0123")
+        live.evaluate("keepTyped(null)")
+        assert "0123" in live.evaluate(kept)
+
+    type_and_leave()
+    world.store.set_active(other)
+    live.goto(live.base + "/details")
+    assert add_box(live).locator("[name=value]").input_value() == ""
+    assert live.evaluate(kept) is None  # gone, and not only out of sight
+    # Gone on any page of theirs, too, and kept through one of the same person's.
+    type_and_leave()
+    live.goto(live.base + "/help")
+    assert "0123" in live.evaluate(kept)
+    world.store.set_active(other)
+    live.goto(live.base + "/help")
+    assert live.evaluate(kept) is None

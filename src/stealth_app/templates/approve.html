@@ -26,18 +26,20 @@
 <div class="notice" role="status">{{ icon("info") }}<div>{% for line in gone %}<p>{{ line }}</p>{% endfor %}</div></div>
 {% endif %}
 {% if letters %}
-<form method="post" action="/approve" data-alone>
+<form method="post" action="/approve" data-alone autocomplete="off">
   {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
   <fieldset class="card flush letters">
     <legend class="visually-hidden">Letters to approve</legend>
+    {# Each row is named for its case, not its place: a list that changes while the person is
+       away must not hand one company's tick to another. #}
     {% for case, letter in letters %}
-    <article class="letter" aria-labelledby="l-{{ loop.index }}">
+    <article class="letter" aria-labelledby="l-{{ case.id }}">
       <div class="choice">
-        <input type="checkbox" id="b-{{ loop.index }}" name="broker" value="{{ case.broker_id }}" checked>
-        <label for="b-{{ loop.index }}">
+        <input type="checkbox" id="b-{{ case.id }}" name="broker" value="{{ case.broker_id }}" checked>
+        <label for="b-{{ case.id }}">
           {{ avatar(case.broker_name) }}
           <span class="row-main">
-            <strong class="row-title" id="l-{{ loop.index }}">{{ case.broker_name }}</strong>
+            <strong class="row-title" id="l-{{ case.id }}">{{ case.broker_name }}</strong>
             <span class="row-text">To {{ case.contact }}</span>
           </span>
         </label>

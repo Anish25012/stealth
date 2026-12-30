@@ -12,6 +12,7 @@ from stealth.cases.engine import drafts_waiting
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.profiles import keys
 from stealth.profiles.models import Person
+from stealth_app import tasks
 from stealth_app.server import create_app
 from stealth_app.workspace import RealWorkspace
 
@@ -200,11 +201,14 @@ def test_people_can_be_switched_and_deleted_only_after_typing_delete(client, sto
     assert "Nothing was deleted" in response.text
     assert post(client, "/people/delete", profile=second, confirm="DELETE").status_code == 303
     assert store.list_ids() == [first]
+    post(client, "/people/delete", profile=second, confirm="DELETE")  # pressed twice
+    assert store.list_ids() == [first]
 
 
-def test_the_sidebar_never_shows_one_persons_numbers_beside_anothers(client, store, mail):
-    """People is about nobody in particular, so it shows the numbers last worked out: only
-    ever those of the person on show."""
+def test_the_sidebar_never_shows_one_persons_numbers_beside_anothers(
+    client, store, mail, monkeypatch
+):
+    """People is about nobody in particular, so it shows the numbers of the person on show."""
     smtp, imap = mail
     for name in ("First Person", "Second Person"):
         client.get("/setup")
@@ -212,17 +216,15 @@ def test_the_sidebar_never_shows_one_persons_numbers_beside_anothers(client, sto
         post(client, "/setup/details", name=name, emails="p@example.org")
         post(client, "/setup/email", **server_fields(smtp, imap))
     first, second = store.list_ids()
-    state = client.app.state.dashboard
-    assert client.get("/").status_code == 200  # the second person's numbers are worked out
-    kept = state.nav_seen
-    assert kept is not None and kept[0][1] == second
-    state.nav_seen = (kept[0], {"/needs": 41})
+    numbers = {second: 41}
+    monkeypatch.setattr(tasks, "for_profile", lambda profile, **_: [profile.id])
+    monkeypatch.setattr(tasks, "count", lambda found: numbers.get(found[0], 0))
+    assert client.get("/").status_code == 200
     assert 'aria-label="41 waiting"' in client.get("/people").text  # theirs, while on show
     store.set_active(first)
     assert "41 waiting" not in client.get("/people").text
     store.set_active(second)
     assert post(client, "/people/delete", profile=second, confirm="DELETE").status_code == 303
-    assert state.nav_seen is None
     assert "41 waiting" not in client.get("/people").text
 
 
@@ -957,6 +959,11 @@ def test_restoring_a_backup_from_setup_puts_the_profile_back(
         assert profile.id == old_id
         assert profile.person().display_name == "Sam Sample"
         assert profile.secrets.get(profile.mail_secret_name) == "refresh-token"  # the new sign-in
+        profile.save_person(Person(display_name="Sam Since", names=["Sam Since"]))
+    post(client, "/setup/restore", backup=file_id, code=code)  # pressed twice
+    with store.open() as profile:  # what has changed since isn't put back
+        assert profile.person().display_name == "Sam Since"
+    assert store.list_ids() == [old_id]
 
 
 @pytest.mark.parametrize(

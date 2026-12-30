@@ -30,6 +30,8 @@ from stealth.forms.window import FormWindow
 from stealth.inbox import verify
 from stealth.inbox.processor import process_inbox
 from stealth.profiles.models import DEFAULT_SETTINGS, Settings
+from stealth.registry.forms import FormRecord, records
+from stealth.registry.loader import load_registry
 from stealth_app import tasks, views
 from tests.helpers import checked_by_gmail, email_broker, form_broker, registry
 from tests.test_dashboard import app, client, demo, post, real, wait_for_job  # noqa: F401
@@ -49,6 +51,7 @@ ID = "orbit-data"
 
 def test_all_of_it_ships_switched_off():
     assert (flow.AVAILABLE, flow.AUTO_ALLOWED) == (False, False)
+    assert flow.OTHER_SITES_ALLOWED is False
     assert (verify.RELAYS_ALLOWED, verify.PRESS_ALLOWED) == (False, False)
     assert verify.FORM_TIE_ALLOWED is False
     assert tasks.LINK_BUTTON is False
@@ -297,6 +300,28 @@ def test_a_forged_email_gets_no_button_when_a_real_reply_is_already_waiting(worl
 # Web forms --------------------------------------------------------------------------------------
 
 
+def test_no_recorded_form_address_is_used():
+    """The records file ships, but nothing goes by it."""
+    brokers = load_registry()
+    assert records() and not any(flow.recorded(brokers[company]) for company in records())
+    # Some would be with form filling on: it is that switch, and not the file, that stops them.
+    assert any(flow.on_own_site(record, brokers[company]) for company, record in records().items())
+    assert FormWindow(headless=True).listed == ()
+
+
+def test_with_forms_alone_switched_on_another_site_is_still_refused(monkeypatch, profile, setup):  # noqa: F811
+    monkeypatch.setattr(flow, "AVAILABLE", True)
+    case, brokers = setup
+    there = FormRecord("https://forms.portal.example/orbit", "https://orbit.example/", "2026-12-27")
+    monkeypatch.setattr(flow, "records", lambda: {case.broker_id: there})
+    profile.save_settings(forms="show")
+    window = _NoWindow()
+    b = replace(brokers[case.broker_id], form_url=there.url)
+    with pytest.raises(StealthError, match="not an approved company form address"):
+        flow.prepare(profile, case, window, {b.id: b})
+    assert window.listed == () and not window.accepts(there.url)
+
+
 @pytest.mark.parametrize("stored", ["off", "show", "auto"])
 def test_form_filling_reads_as_off_whatever_is_stored(stored):
     settings = replace(Settings(**DEFAULT_SETTINGS), forms=stored, forms_approved=9)
@@ -452,7 +477,7 @@ def test_a_forms_confirmation_email_is_kept_for_the_person_with_the_reason(form)
     # Its address isn't shown to use: nothing in the email proves it answers the form. The person
     # can still say they have used it.
     message = views.latest_reply(form.profile, case)
-    assert message.link == "" and "Stealth won't show you" in message.link_note
+    assert message.link == "" and "Stealth won't let you click it" in message.link_note
     assert "link_confirmed" in dict(views.outcomes_for(case))
     after = engine.confirm(form.profile, "formco", "link_confirmed")
     assert after.status is Status.SENT and after.deadline_on == case.deadline_on

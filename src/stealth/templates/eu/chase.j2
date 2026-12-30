@@ -12,7 +12,7 @@ Thank you for your reply about my request of {{ request_date }}, reference {{ re
 
 If there is data you are not erasing, please tell me what it is and the exact legal reason.
 
-The time limit for my request has not changed: please reply by {{ deadline }}.
+{% if more_time is defined and more_time %}I have since confirmed my request with the link you emailed, so please reply by {{ deadline }}.{% else %}The time limit for my request has not changed: please reply by {{ deadline }}.{% endif %}
 
 Please reply to this email address, quoting reference {{ ref }}.
 

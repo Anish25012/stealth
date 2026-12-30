@@ -1,4 +1,5 @@
 from dataclasses import replace
+from html.parser import HTMLParser
 
 from stealth.registry.loader import Broker
 
@@ -77,3 +78,29 @@ def read_with_gmail(profile):
     """The sending mailbox becomes a Gmail one, so what Gmail says about a sender counts."""
     account = replace(profile.mail_account(), provider="gmail-password")
     profile.save_mail_account(account, password="pw")
+
+
+class _Forms(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.found = []
+        self.open = False
+
+    def handle_starttag(self, tag, attrs):
+        given = dict(attrs)
+        if tag == "form":
+            self.found.append((given.get("action", ""), {}))
+            self.open = True
+        elif tag == "input" and self.open and given.get("type") == "hidden":
+            self.found[-1][1][given["name"]] = given.get("value", "")
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self.open = False
+
+
+def form_on(html, action):
+    """What the first form on a page that goes to `action` carries without being asked."""
+    parser = _Forms()
+    parser.feed(html)
+    return next(fields for where, fields in parser.found if where == action)

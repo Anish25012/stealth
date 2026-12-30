@@ -501,7 +501,9 @@ def test_a_quick_click_is_only_for_an_email_that_is_surely_theirs(world, gmail, 
         if t.company == "acme Ltd"
     ]
     if not forged:
-        assert task.group == tasks.QUICK and task.post == {"outcome": "removed"}
+        about = responses.question(world.profile, world.case())  # the reply it was read from
+        assert task.group == tasks.QUICK
+        assert task.post == {"outcome": "removed", "about": about}
         return
     assert task.group == tasks.DECISION and task.post == {}
     assert task.button == "Read the reply"

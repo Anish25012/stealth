@@ -62,7 +62,8 @@
     {% set id = key ~ "-" ~ loop.index %}
     {% set status = statuses.get(value) if key == "email" else none %}
     {% set is_mailbox = status and status.state == "mailbox" %}
-    <li>
+    {% set connects = status and not is_mailbox and not demo and value in supported %}
+    <li{% if key == "email" and not connects %} id="{{ id }}"{% endif %}>
       <div class="row">
         <span class="row-main">
           <span class="row-title">{{ value }}</span>
@@ -89,14 +90,14 @@
           {% endif %}
         </span>
       </div>
-      {% if status and not is_mailbox and not demo and value in supported %}
+      {% if connects %}
       <form method="post" action="/details/sender" class="detail-check">
         {{ csrf_field(csrf) }}<input type="hidden" name="address" value="{{ value }}">
         {% if value.lower() in connected %}
         <span class="small">Connected: Stealth can send from this address</span>
-        <button class="button plain small" name="action" value="disconnect" aria-label="Disconnect {{ value }}">Disconnect</button>
+        <button class="button plain small" id="{{ id }}" name="action" value="disconnect" aria-label="Disconnect {{ value }}">Disconnect</button>
         {% else %}
-        <button class="button plain small" aria-label="Send from this address too, {{ value }}">Send from this address too</button>
+        <button class="button plain small" id="{{ id }}" aria-label="Send from this address too, {{ value }}">Send from this address too</button>
         {% endif %}
       </form>
       {% endif %}

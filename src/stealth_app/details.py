@@ -366,7 +366,7 @@ def install(app: FastAPI, state: State) -> None:
                 raise ProfileError("That's already in your details.")
             _save(profile, _with(person, kind.key, [*current, value]))
             if kind.key == "email" and _to_offer(profile):
-                return redirect("/details/follow-up")
+                return redirect("/details/follow-up?note=added")
         return _back("added")
 
     @app.post("/details/change")
@@ -446,7 +446,7 @@ def install(app: FastAPI, state: State) -> None:
     # Telling companies already written to -----------------------------------------------------
 
     @app.get("/details/follow-up", response_class=HTMLResponse)
-    def follow_up_page(request: Request) -> Response:
+    def follow_up_page(request: Request, note: str = "") -> Response:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
@@ -460,6 +460,7 @@ def install(app: FastAPI, state: State) -> None:
                 "details_follow_up.html",
                 profile=profile,
                 title="Tell companies about your other address",
+                added=NOTES["added"][1] if note == "added" else "",
                 waiting=waiting,
                 settled=emails.settled_without(profile),
                 addresses=sorted({a for item in waiting for a in item.addresses}),

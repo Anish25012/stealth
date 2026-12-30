@@ -45,12 +45,15 @@ from stealth.inbox.processor import (
     _can_apply,
     _html_links,
     _own_addresses,
+    _sent_before,
     _sent_on,
     _stored,
+    answers_the_latest,
     classify,
     outcome_of,
+    what_is_known,
 )
-from stealth.inbox.sender import UNCONFIRMED, Origin, check, sent_to
+from stealth.inbox.sender import FAILED, UNCONFIRMED, Origin, check, sent_to
 from stealth.mail.providers import authserv_ids
 from stealth.profiles.store import Profile
 from stealth.registry.loader import load_registry
@@ -113,9 +116,9 @@ def _replies(profile: Profile, case: Case) -> list[Reply]:
     return replies
 
 
-def _latest(profile: Profile, case: Case) -> tuple[int, bytes, dict[str, object]] | None:
+def _latest(profile: Profile, case: Case) -> tuple[int, bytes, dict[str, object], str] | None:
     row = profile.conn.execute(
-        "SELECT id, path, classification FROM message "
+        "SELECT id, path, classification, occurred_at FROM message "
         "WHERE case_id = ? AND direction = 'in' "
         "AND kind = 'reply' ORDER BY occurred_at DESC, id DESC LIMIT 1",
         (case.id,),
@@ -126,14 +129,14 @@ def _latest(profile: Profile, case: Case) -> tuple[int, bytes, dict[str, object]
     if not path.exists():
         return None
     stored = json.loads(row["classification"]) if row["classification"] else {}
-    return row["id"], path.read_bytes(), stored
+    return row["id"], path.read_bytes(), stored, row["occurred_at"]
 
 
 def _earlier_asks(profile: Profile, case: Case, latest_id: int) -> bool:
     """A reply before the newest may hold something the person needs. One that can't be read
     counts: nobody can say it doesn't."""
     return any(
-        reply.raw is None or not _read(reply.raw)[1].needs_nothing
+        reply.raw is None or not _read(reply.raw, case, profile)[1].needs_nothing
         for reply in _replies(profile, case)
         if reply.id != latest_id
     )
@@ -176,48 +179,109 @@ def _finish_bringing_back(
     itself stays where it is, and any other reading is kept as it was."""
     if stored.get("kind") not in NOTHING_TO_DO or not stored.get("confident"):
         return
-    reading = _as_shown(profile, case, message_id, _read(raw)[1])
+    reading = _as_shown(profile, case, message_id, _read(raw, case, profile)[1])
     if not reading.needs_nothing:
         _keep(profile, message_id, reading, stored, report)
 
 
-def _read(raw: bytes) -> tuple[EmailMessage, classifier.Classification]:
+def _read(
+    raw: bytes, case: Case | None = None, profile: Profile | None = None
+) -> tuple[EmailMessage, classifier.Classification]:
     message = EmailMessage()
     try:
         message = parsing.parse(raw)
-        return message, classify(message, _body_text(message), _html_links(message))
+        known = what_is_known(profile, case) if profile and case else ("",)
+        return message, classify(message, _body_text(message), _html_links(message), *known)
     except Exception as exc:  # as when it arrived: it's the person's to read
         log.warning("A stored email couldn't be read: %s", type(exc).__name__)
         return message, classifier.UNREAD
 
 
-class _Senders:
-    """Who sent a stored reply. One stored before Stealth kept that is checked now, from the
-    copy on file. (It can only make Stealth act less: the reply must answer our letter too.)"""
+class _Origins:
+    """Where a stored reply came from, and what it answers. What the version that stored it didn't
+    keep is worked out now, from the copy on file and the letters that had gone when it came, by
+    the rules for new mail. Whatever can't be worked out is taken not to be so."""
 
     def __init__(self, profile: Profile) -> None:
         self.profile = profile
         self.matcher: Matcher | None = None
 
-    def origin(self, case: Case, raw: bytes, stored: dict[str, object]) -> Origin:
+    def origin(self, case: Case, raw: bytes | None, stored: dict[str, object], came: str) -> Origin:
         origin = Origin.of(stored)
-        if origin.sender:
+        if origin.sender and "latest" in stored and "named" in stored:
             return origin
+        origin = replace(origin, latest=False, named=False, closed=self._closed(case, stored))
+        nobody = origin if origin.sender else replace(origin, sender=UNCONFIRMED, addressed=False)
+        if raw is None:
+            return nobody
         if self.matcher is None:
             self.matcher = Matcher(self.profile, load_registry())
-        account = self.profile.mail_account()
         try:
             message = parsing.parse(raw)
         except Exception:  # nobody can read it, so nothing vouches for it either
-            return replace(origin, sender=UNCONFIRMED, addressed=False)
-        domains = self.matcher.domains[case.id]
-        return replace(
-            origin,
-            sender=check(message, domains, authserv_ids(account)),
-            addressed=sent_to(
-                message, _own_addresses(self.profile, account.address if account else "")
-            ),
+            return nobody
+        if not origin.sender:
+            account = self.profile.mail_account()
+            began = self.matcher.request_began(self.profile, case)
+            origin = replace(
+                origin,
+                earlier=origin.earlier or _sent_before(began, case, message),
+                sender=check(message, self.matcher.domains[case.id], authserv_ids(account)),
+                addressed=sent_to(
+                    message, _own_addresses(self.profile, account.address if account else "")
+                ),
+            )
+        latest, named = answers_the_latest(self.profile, self.matcher, case, message, came)
+        return replace(origin, latest=latest, named=named)
+
+    def _closed(self, case: Case, stored: dict[str, object]) -> bool:
+        """An earlier version both asked whether our letter arrived and took this reply for the
+        answer. One that this version asked is answered by this version's rules."""
+        return Origin.closed_before(stored) and any(
+            "named" not in json.loads(row["classification"] or "{}")
+            for row in self.profile.conn.execute(
+                "SELECT classification FROM message WHERE case_id = ? "
+                "AND kind = 'unmatched_bounce'",
+                (case.id,),
+            )
         )
+
+
+def check_old_replies(profile: Profile) -> None:
+    """What earlier versions didn't keep about a reply is worked out once: who sent it (up to
+    0.5.0), and whether it shows that our newest letter arrived (up to 0.5.2). So nothing is ever
+    done on what is missing. No case moves here, no question that was closed is asked again, and
+    none that is open is closed."""
+    origins = _Origins(profile)
+    known = {case.id: case for case in all_cases(profile.conn)}
+    for row in profile.conn.execute(
+        "SELECT id, case_id, path, classification, occurred_at FROM message "
+        "WHERE direction = 'in' AND kind = 'reply' AND classification IS NOT NULL "
+        "AND (coalesce(json_extract(classification, '$.sender'), '') = '' "
+        "OR json_extract(classification, '$.latest') IS NULL "
+        "OR json_extract(classification, '$.named') IS NULL)"
+    ).fetchall():
+        case, stored = known.get(row["case_id"]), json.loads(row["classification"])
+        origin = Origin.of(stored)
+        origin = replace(origin, sender=origin.sender or UNCONFIRMED, latest=False, named=False)
+        try:
+            if case is not None:
+                raw = _copy(profile, row["path"])
+                origin = origins.origin(case, raw, stored, row["occurred_at"])
+        except Exception as exc:
+            log.warning("A stored email couldn't be checked: %s", type(exc).__name__)
+        profile.conn.execute(
+            "UPDATE message SET classification = ? WHERE id = ?",
+            (json.dumps({**stored, **origin.stored()}), row["id"]),
+        )
+
+
+def _copy(profile: Profile, path: str) -> bytes | None:
+    try:
+        return (profile.folder / path).read_bytes()
+    except OSError as exc:
+        log.warning("A stored email couldn't be read: %s", type(exc).__name__)
+        return None
 
 
 def _keep(
@@ -254,7 +318,7 @@ def _filed_by_stealth(profile: Profile, case: Case) -> list[Reply]:
 def _unfile(profile: Profile, case: Case, report: Report, live: bool) -> None:
     """A filed reply that today's rules wouldn't file goes to the person. Nothing is settled."""
     readings = [
-        (reply, _read(reply.raw)[1])
+        (reply, _read(reply.raw, case, profile)[1])
         for reply in _filed_by_stealth(profile, case)
         if reply.raw is not None
     ]
@@ -275,11 +339,15 @@ def _unfile(profile: Profile, case: Case, report: Report, live: bool) -> None:
     report.changes.append(Change(case, case.status, Status.REPLIED, hidden[-1].kind))
 
 
-def _target(case: Case, reading: classifier.Classification, earlier_asks: bool) -> Status | None:
+def _target(
+    case: Case, reading: classifier.Classification, origin: Origin, earlier_asks: bool
+) -> Status | None:
     """Where the case goes when the new reading isn't an outcome to record, or None."""
     if reading.needs_nothing:
         if case.status is Status.REFUSED:
             return Status.REPLIED  # left as a refusal, it would get a formal complaint
+        if origin.sender == FAILED:
+            return None  # as when it arrives: one that failed its checks waits for the person
         if earlier_asks:
             return None  # an acknowledgement doesn't answer what an earlier reply asked
         if case.complaint_on:
@@ -291,7 +359,9 @@ def _target(case: Case, reading: classifier.Classification, earlier_asks: bool) 
 
 
 def reread(profile: Profile, *, live: bool = False) -> Report:
-    report, who = Report(), _Senders(profile)
+    if live:
+        check_old_replies(profile)  # before any of them is written back
+    report, origins = Report(), _Origins(profile)
     for case in all_cases(profile.conn):
         if case.status in FILED:
             _unfile(profile, case, report, live)
@@ -301,7 +371,7 @@ def reread(profile: Profile, *, live: bool = False) -> Report:
         latest = _latest(profile, case)
         if latest is None:
             continue
-        message_id, raw, stored = latest
+        message_id, raw, stored, came = latest
         move = _last_move(profile, case)
         if move is not None and move["actor"] not in STEALTH:
             continue  # the person's own answer stands
@@ -309,8 +379,8 @@ def reread(profile: Profile, *, live: bool = False) -> Report:
             if live:
                 _finish_bringing_back(profile, case, message_id, raw, stored, report)
             continue
-        message, reading = _read(raw)
-        origin = who.origin(case, raw, stored)
+        message, reading = _read(raw, case, profile)
+        origin = origins.origin(case, raw, stored, came)
         earlier_asks = reading.needs_nothing and _earlier_asks(profile, case, message_id)
         report.read += 1
         if live:
@@ -333,7 +403,7 @@ def reread(profile: Profile, *, live: bool = False) -> Report:
                 apply_outcome(profile, case, outcome, actor="stealth", reason=REASON)
             report.changes.append(Change(case, case.status, after, reading.kind))
             continue
-        target = _target(case, reading, earlier_asks)
+        target = _target(case, reading, origin, earlier_asks)
         if target is None or target is case.status:
             continue
         if live:

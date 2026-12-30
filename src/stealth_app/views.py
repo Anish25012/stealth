@@ -12,7 +12,7 @@ import io
 import json
 import re
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
@@ -22,6 +22,7 @@ from html.parser import HTMLParser
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlencode
+from zoneinfo import ZoneInfo
 
 from stealth import __version__, autopilot, score, unsure
 from stealth.cases import deliveries, waiting
@@ -76,6 +77,8 @@ STATUS: dict[Status, StatusInfo] = {
     Status.NEEDS_YOU: StatusInfo("Needs you", "you", "action"),
     Status.SKIPPED: StatusInfo("Skipped", "done", "neutral"),
 }
+
+FORM_SENT = StatusInfo("Form sent", "progress", "waiting")
 
 GROUPS: dict[str, tuple[str, str]] = {
     "approve": (
@@ -149,6 +152,13 @@ AUTOPILOT_SENDS = StatusInfo("Autopilot sends soon", "progress", "waiting")
 AUTOPILOT_COMPLAINS = StatusInfo("Complaint going out", "progress", "waiting")
 AUTOPILOT_DRAFT = "Autopilot sends this letter at the next daily check, within your daily limit."
 AUTOPILOT_REFUSED = "They refused. Autopilot sends them a formal complaint at the next daily check."
+# The person used a company's confirmation link near its deadline or after it: it gets longer.
+MORE_TIME = "They must reply by {deadline}, 14 days after you confirmed your request."
+REFUSED_WAITS = StatusInfo("Refused", "progress", "waiting")
+REFUSED_WAITS_TEXT = (
+    "They refused. A formal complaint can go after {more}, 14 days after you confirmed "
+    "your request."
+)
 FORM_LATE = "Their time limit has passed, and they can only be chased through their website."
 
 
@@ -162,12 +172,14 @@ def in_doubt(email: unsure.Unsure | None) -> bool:
     return email is not None and email.kind in (unsure.REQUEST, deliveries.COMPLAINT)
 
 
+def plain_info(status: Status, *, by_form: bool) -> StatusInfo:
+    """A status by itself. `by_form`: the company takes requests by its web form, so what was
+    sent to it is no letter."""
+    return FORM_SENT if by_form and status is Status.SENT else STATUS[status]
+
+
 def overdue(case: Case, today: date) -> bool:
-    return (
-        case.status in (Status.SENT, Status.EXTENDED)
-        and case.deadline_on is not None
-        and case.deadline_on < today
-    )
+    return case.overdue(today)
 
 
 def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
@@ -176,11 +188,20 @@ def status_info(case: Case, today: date, settings: Settings) -> StatusInfo:
     late = overdue(case, today) and can_complain(case, today)
     if late and not autopilot.complaints_automatic(settings):
         return COMPLAINT_WAITING
+    if _refused_too_soon(case, today):
+        return REFUSED_WAITS
     if autopilot.handles_draft(settings, case):
         return AUTOPILOT_SENDS
     if autopilot.is_on(settings) and case.status is Status.REFUSED and can_complain(case, today):
         return AUTOPILOT_COMPLAINS
-    return STATUS[case.status]
+    return plain_info(case.status, by_form=case.method == "form")
+
+
+def _refused_too_soon(case: Case, today: date) -> bool:
+    """Refused, and still within the 14 days from when the person confirmed the request."""
+    return (
+        case.status is Status.REFUSED and not case.complained and case.too_soon_to_complain(today)
+    )
 
 
 def explain(case: Case, today: date, settings: Settings | None = None) -> str:
@@ -196,6 +217,8 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
         )
     elif case.complained and (overdue(case, today) or case.status is Status.REFUSED):
         text = COMPLAINED
+    elif _refused_too_soon(case, today):
+        text = REFUSED_WAITS_TEXT
     elif settings is not None and autopilot.is_on(settings) and case.status is Status.REFUSED:
         text = AUTOPILOT_REFUSED if case.contact else text
     elif overdue(case, today):
@@ -203,8 +226,14 @@ def explain(case: Case, today: date, settings: Settings | None = None) -> str:
         text = FORM_LATE if not case.contact else LATE if automatic else LATE_ASK
     elif case.status is Status.NEEDS_YOU and (case.method == "form" or not case.contact):
         text = FORM_LATE
+    if case.has_more_time and not overdue(case, today):
+        if case.status in (Status.SENT, Status.EXTENDED):
+            text = MORE_TIME
+        elif case.status is Status.NEEDS_YOU:
+            text = EXPLAIN[Status.REPLIED]  # their time isn't up after all
     return text.format(
-        deadline=_on(case.deadline_on),
+        more=_on(case.more_time_until),
+        deadline=_on(case.reply_by),
         next=_on(case.next_action_on),
         complaint=_on(case.complaint_on),
     )
@@ -279,7 +308,7 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
     skipped = len(groups["done"]) - removed
     needs = len(groups["approve"]) + len(groups["you"])
     problems = len(groups["problem"])
-    progress = len(groups["progress"])
+    progress = sum(in_progress(row) for row in groups["progress"])
     active = sum(len(rows) for rows in groups.values()) - skipped
     percent = round(100 * removed / active) if active else 0
     attention = needs + problems
@@ -291,7 +320,7 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
     if not active:
         headline, text = "Nothing to track yet", "Stealth hasn't written to any companies."
     elif attention:
-        headline = f"{attention} things need you" if attention > 1 else "1 thing needs you"
+        headline = f"{attention} companies need you" if attention > 1 else "1 company needs you"
         text = f"{gone} so far."
     elif progress:
         headline = "You're protected"
@@ -316,6 +345,20 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
 class LastRun:
     when: str  # "Today at 09:02", "Yesterday at 09:00", "3 November at 09:01", or ""
     result: str
+
+
+def local_time(moment: datetime) -> str:
+    """A moment as this computer's clock shows it: "21 December 2026, 09:00"."""
+    here = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone()
+    return f"{format_date(here.date())}, {here:%H:%M}"
+
+
+def duration(minutes: int) -> str:
+    """How long something takes, roughly: "25 minutes", "1 hour 40 minutes", "5 hours"."""
+    if minutes < 60:
+        return plural(minutes, "minute")
+    hours, left = divmod(10 * round(minutes / 10), 60)
+    return plural(hours, "hour") + (f" {left} minutes" if left else "")
 
 
 def last_run(settings: Any) -> LastRun:
@@ -513,13 +556,8 @@ def can_skip(case: Case) -> bool:
 
 
 def can_complain(case: Case, today: date) -> bool:
-    """A formal complaint can go after a refusal, or once the deadline has passed: one in a
-    round, so not to a company that has already had this round's."""
-    return (
-        bool(case.contact)
-        and not case.complained
-        and (case.status is Status.REFUSED or overdue(case, today))
-    )
+    """Going by the case alone, for the lists. See `engine.why_no_complaint` for the rest."""
+    return case.can_complain(today)
 
 
 def plural(count: int, one: str, many: str | None = None) -> str:
@@ -536,9 +574,11 @@ EVENT_TEXT = {
     "auto_settled": "Stealth read their reply and recorded the answer",
     "email_first": "Stealth found an email address, so no web form is needed",
     "form_filled": "Stealth filled in their web form",
-    "form_attempt": "Stealth pressed send on their web form",
+    "form_attempt": "Stealth started to send their web form",
     "form_ready": "Their web form is filled in and waiting for you",
     "form_blocked": "Their web form needs you",
+    "form_unsent": "Their web form didn't go",
+    "form_closed": "Their web form was closed, and nothing was sent",
     "form_sent": "Their web form was sent",
     "email_followup_queued": "A note about your other email address is waiting to go",
     "email_followup_sent": "Stealth told them about your other email address",
@@ -591,9 +631,13 @@ class Entry:
     message_id: int | None = None
 
 
-def _status_text(payload: dict[str, Any]) -> str:
+TO_ROBOT_CHECK = "You went to the robot check on their web form"
+
+
+def _status_text(payload: dict[str, Any], by_form: bool) -> str:
+    by_form = by_form or payload.get("before") == Status.AWAITING_FORM.value
     try:
-        after = STATUS[Status(payload.get("after", ""))].label
+        after = plain_info(Status(payload.get("after", "")), by_form=by_form).label
     except ValueError:
         after = str(payload.get("after"))
     return f"Now: {after}"
@@ -601,17 +645,23 @@ def _status_text(payload: dict[str, Any]) -> str:
 
 def timeline(profile: Profile, case: Case) -> list[Entry]:
     """Everything that happened to a case, oldest first: the audit log plus every message."""
-    return _entries(events.for_case(profile.conn, case.id), messages(profile, case))
+    return _entries(
+        events.for_case(profile.conn, case.id),
+        messages(profile, case),
+        by_form=case.method == "form",
+    )
 
 
-def _entries(happened: list[dict[str, Any]], letters: list[dict[str, Any]]) -> list[Entry]:
+def _entries(
+    happened: list[dict[str, Any]], letters: list[dict[str, Any]], *, by_form: bool
+) -> list[Entry]:
     entries = []
     for event in happened:
         payload = event["payload"]
         if event["type"] == waiting.BOUNCE_UNSURE:
             continue  # the email itself is in the list
         if event["type"] == "status_changed":
-            text, detail = _status_text(payload), str(payload.get("reason", ""))
+            text, detail = _status_text(payload, by_form), str(payload.get("reason", ""))
         elif event["type"] == autopilot.EVENT:
             what = str(payload.get("what", ""))
             done = "Done" if what == "verify" else "Sent"
@@ -625,6 +675,8 @@ def _entries(happened: list[dict[str, Any]], letters: list[dict[str, Any]]) -> l
                 EVENT_TEXT.get(event["type"], event["type"]),
                 str(payload.get("reason", "")),
             )
+        if event["type"] == "form_attempt" and payload.get("robot"):
+            text = TO_ROBOT_CHECK
         if event["type"] == waiting.BOUNCE_ANSWERED and not payload.get("bounced"):
             text = "You said that email could be ignored"
         who = "You" if event["actor"] == "you" else "Stealth"
@@ -730,9 +782,9 @@ class ReadableMessage:
     missing: bool = False  # its file is gone: only what the database says of it is known
 
 
-def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
+def link_to_use(case: Case, reading: Reading | None, body: str = "") -> tuple[str, str]:
     """What to tell the person about a confirmation link left for them, and its address if it's
-    one Stealth can show (`can_show`)."""
+    one Stealth can show (`can_show`). `body`: the email's words, if they are shown beside it."""
     if (
         reading is None
         or reading.kind != classifier.VERIFY_LINK
@@ -740,9 +792,12 @@ def link_to_use(case: Case, reading: Reading | None) -> tuple[str, str]:
     ):
         return "", ""
     if not (reading.origin.trusted and reading.origin.proven):
+        # Its address can still be read in the email's own words, so don't claim it's hidden.
+        read = " Its address is in the email's words, but don't copy it."
         return (
-            "This email has a link that Stealth won't show you, because it can't be sure who wrote "
-            "it. Go to their website yourself instead, from your own bookmarks or a search.",
+            "This email has a link. Stealth won't let you click it, because it can't be sure who "
+            f"wrote it.{read if '://' in body or 'www.' in body.lower() else ''} Go to their "
+            "website yourself instead, from your own bookmarks or a search.",
             "",
         )
     domains = _own_domains(case)
@@ -810,7 +865,7 @@ def readable(profile: Profile, case: Case, message_id: int) -> ReadableMessage:
         message = parsing.parse(raw)
         body = _words(message)
     reading = reading_of(row) if row["direction"] == "in" and row["classification"] else None
-    link_note, link = link_to_use(case, reading)
+    link_note, link = link_to_use(case, reading, body)
     return ReadableMessage(
         subject=sender.shown(message, "Subject") or parsing.top_header(raw, "Subject"),
         sender=sender.shown(message, "From") or parsing.top_header(raw, "From"),
@@ -836,24 +891,49 @@ def evidence_pack(profile: Profile, case: Case) -> bytes:
     buffer = io.BytesIO()
     entries = timeline(profile, case)
     chain_ok = events.verify_chain(profile.conn)
+    jurisdiction = jurisdiction_for(profile)
+    zone = ZoneInfo(jurisdiction.tz)
+
+    def said(moment: datetime) -> str:
+        there = (moment if moment.tzinfo else moment.replace(tzinfo=UTC)).astimezone(zone)
+        return f"{format_date(there.date())}, {there:%H:%M}"
+
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as pack:
         lines = [
             f"Evidence pack: {case.broker_name} ({case.broker_domain})",
             f"Reference: {case.ref}",
-            f"Status: {STATUS[case.status].label}",
-            f"Exported: {clock.now().isoformat(timespec='seconds')}",
+            f"Status: {plain_info(case.status, by_form=case.method == 'form').label}",
+            f"Exported: {said(clock.now())}",
             f"Audit log intact: {'yes' if chain_ok else 'NO - it has been altered'}",
             "",
-            "Timeline (UTC):",
+            f"Timeline (times in {jurisdiction.name}):",
         ]
         lines += [
-            f"  {e.at.isoformat(timespec='seconds')}  {e.text}"
-            + (f" - {e.detail}" if e.detail else "")
-            for e in entries
+            f"  {said(e.at)}  {e.text}" + (f" - {e.detail}" if e.detail else "") for e in entries
         ]
-        lines += ["", "Each .eml file opens in any email program. Its SHA-256 is in manifest.json."]
+        lines += [
+            "",
+            "Each .eml file opens in any email program. Its fingerprint, which shows whether it "
+            "has been changed since, is in manifest.json (as sha256).",
+        ]
         pack.writestr("README.txt", "\n".join(lines) + "\n")
         manifest = []
+        pictures = profile.conn.execute(
+            "SELECT kind, path, sha256, created_at FROM artifact WHERE case_id = ? ORDER BY id",
+            (case.id,),
+        )
+        for picture in pictures:  # of their web form, before and after it was sent
+            path = _evidence_path(profile, picture["path"])
+            if path.exists():
+                pack.write(path, f"pictures/{path.name}")
+            manifest.append(
+                {
+                    "file": f"pictures/{path.name}",
+                    "kind": picture["kind"],
+                    "at": picture["created_at"],
+                    "sha256": picture["sha256"],
+                }
+            )
         for message in messages(profile, case):
             path = _evidence_path(profile, message["path"])
             if path.exists():
@@ -1027,7 +1107,7 @@ def story(profile: Profile, case: Case) -> list[Step]:
     in the same minute; a change on its own stays, in plain words.
     """
     happened, letters = events.for_case(profile.conn, case.id), messages(profile, case)
-    told = steps(profile, happened, letters)
+    told = steps(profile, happened, letters, by_form=case.method == "form")
     # An email that says our letter didn't arrive: the one the person is asked about, or else
     # the newest of all, if they haven't been asked about any.
     doubtful = waiting.unsure_bounce(profile.conn, case)
@@ -1049,14 +1129,16 @@ def story(profile: Profile, case: Case) -> list[Step]:
 
 
 def steps(
-    profile: Profile, happened: list[dict[str, Any]], letters: list[dict[str, Any]]
+    profile: Profile,
+    happened: list[dict[str, Any]],
+    letters: list[dict[str, Any]],
+    *,
+    by_form: bool,
 ) -> list[Step]:
     """`story`, from one case's events and messages: all of them, or all those of some minutes.
     It leaves out `doubtful`, which only the company's own page shows."""
-    from zoneinfo import ZoneInfo
-
     zone = ZoneInfo(snapshot.of(profile).jurisdiction.tz)
-    entries = _entries(happened, letters)
+    entries = _entries(happened, letters, by_form=by_form)
     minutes: dict[datetime, int] = {}
     for entry in entries:
         if not entry.text.startswith("Now: "):
@@ -1170,11 +1252,14 @@ KINDS: dict[str, tuple[str, str]] = {
 
 
 FILTERS = {
-    "progress": ("In progress", "Letters are waiting to go out or awaiting a reply."),
+    "progress": (
+        "In progress",
+        "Letters and formal complaints waiting to go out, or waiting for an answer.",
+    ),
     "needs": (
-        "Waiting on you",
-        "Every company on the Needs you page: letters to approve, replies to read, refusals, "
-        "missed deadlines and letters that didn't arrive.",
+        "Companies waiting on you",
+        "Every company with something for you to do or look at: letters to approve, replies to "
+        "read, refusals, missed deadlines and letters that didn't arrive.",
     ),
     "deleted": ("Deleted", "The company says it deleted your data."),
     "held": ("Held nothing", "The company says it held no data about you."),
@@ -1198,12 +1283,25 @@ def request_filter(row: Row) -> str:
     return "" if status == Status.SKIPPED else "progress"
 
 
+def in_progress(row: Row) -> bool:
+    """The one meaning of "In progress", wherever it's counted or listed: with Stealth or the
+    company, not the person. A formal complaint that has gone, or is about to, is in progress
+    and under Escalated or Failed as well: both are true of it.
+    """
+    return row.info.group == "progress"
+
+
 def needs_you(row: Row) -> bool:
-    """On the Needs you page, so the filter's count matches the sidebar's.
+    """Waiting on the person. This counts companies; the sidebar's "Needs you" counts things to
+    do (`tasks.count`), so the two have different names and can differ.
 
     A refusal or a bounced letter is under Failed as well: both are true of it.
     """
     return row.info.group in ("approve", "you", "problem")
+
+
+# The filters whose companies can be under another one too.
+SHARED: dict[str, Callable[[Row], bool]] = {"progress": in_progress, "needs": needs_you}
 
 
 @dataclass(frozen=True)
@@ -1229,8 +1327,8 @@ def requests(
     chosen = []
     for row in rows(snap):
         key = request_filter(row)
-        if show == "needs":
-            if not needs_you(row):
+        if show in SHARED:
+            if not SHARED[show](row):
                 continue
         elif show in FILTERS:
             if key != show:
@@ -1254,9 +1352,7 @@ def requests(
     elif sort == "status":
         result.sort(key=lambda r: (r.row.info.label.casefold(), r.row.case.broker_name.casefold()))
     elif sort == "due":
-        result.sort(
-            key=lambda r: (r.row.case.deadline_on is None, r.row.case.deadline_on or date.max)
-        )
+        result.sort(key=lambda r: (r.row.case.reply_by is None, r.row.case.reply_by or date.max))
     else:
         result.sort(key=lambda r: (r.updated is not None, r.updated), reverse=True)
     return result
@@ -1267,9 +1363,10 @@ def request_counts(profile: Profile) -> dict[str, int]:
     counts[""] = 0
     for row in rows(profile):
         counts[""] += 1
-        if (key := request_filter(row)) and key != "needs":
+        if (key := request_filter(row)) and key not in SHARED:
             counts[key] += 1
-        counts["needs"] += needs_you(row)
+        for key, belongs in SHARED.items():
+            counts[key] += belongs(row)
     return counts
 
 

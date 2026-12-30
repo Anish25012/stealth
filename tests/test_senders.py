@@ -24,7 +24,7 @@ BROKERS = registry(email_broker())
 def reply(case):
     msg = EmailMessage()
     msg["Message-ID"] = "<answer@acme.example>"
-    msg["From"] = case.contact
+    msg["From"], msg["To"] = case.contact, ADDRESS  # one of the person's own
     msg["Subject"] = f"Re: [Ref {case.ref}]"
     msg.set_content(
         "We have not found any data associated with the email address you sent this message "
@@ -84,6 +84,8 @@ def test_tasks_and_letter(profile, case, account, monkeypatch):
     assert item.connected == [ADDRESS] and item.missing == [OTHER]
     (task,) = tasks.build(profile)
     assert task.button == "Connect it" and task.group == tasks.DECISION and not task.post
+    # To the address on Your details, by its place there.
+    assert task.href == f"/details#email-{profile.person().emails.index(OTHER) + 1}"
     senders.connect(
         profile, provider_account(PROVIDERS["yahoo"], OTHER, is_own_mailbox=True), "synthetic"
     )

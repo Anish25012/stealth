@@ -282,7 +282,7 @@ def test_link_expected(world):
     "body,status",
     [
         (
-            "We did not locate the listed identifiers you provided in Firnest's system.",
+            "We did not locate the listed identifiers you provided in Acme's system.",
             Status.NO_DATA,
         ),
         (
@@ -311,7 +311,7 @@ def test_settlement_evidence_and_repeat(world, body, status):
 
 
 def test_reread_preview(world, monkeypatch):
-    body = "We did not locate the listed identifiers you provided in Firnest's system."
+    body = "We did not locate the listed identifiers you provided in Acme's system."
     with monkeypatch.context() as patch:
         patch.setattr(
             classifier,

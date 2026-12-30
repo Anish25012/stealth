@@ -109,6 +109,7 @@ class SearchWindow:
                 if attempt == 2:
                     raise
         self._folder = Path(tempfile.mkdtemp(prefix="stealth-search-"))
+        self._furnish(self._folder)
         # chromium_sandbox: Playwright turns the browser's sandbox off by default, and Edge then
         # shows a "--no-sandbox" security warning. These pages are untrusted: keep it on.
         options: dict[str, Any] = {
@@ -130,6 +131,9 @@ class SearchWindow:
             "Stealth couldn't open a search window.",
             hint="It uses Microsoft Edge or Google Chrome. Install either one, then try again.",
         )
+
+    def _furnish(self, folder: Path) -> None:
+        """Put settings in the new browser profile before it is first used."""
 
     def _forget(self) -> None:
         self._context = None

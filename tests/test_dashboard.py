@@ -18,9 +18,11 @@ from fastapi.testclient import TestClient
 from stealth.cases.state import Status, all_cases, find_case
 from stealth.core.logging_scrub import clear_known_values
 from stealth.demo import DRAFTS
+from stealth.inbox import responses
 from stealth_app import views
 from stealth_app.server import create_app
 from stealth_app.workspace import RealWorkspace
+from tests.helpers import form_on
 
 TOKEN = "t" * 43
 PORT = 50124
@@ -63,11 +65,28 @@ def post(client, url, **fields):
     return client.post(url, data=data)
 
 
+def form_on_page(client, page, action):
+    """The hidden parts of the form on `page` that goes to `action`, as a press would send them."""
+    return form_on(client.get(page).text, action)
+
+
+def complain(client, company):
+    """Press "Send formal complaint" on the company's page."""
+    action = f"/cases/{company}/complain"
+    return client.post(action, data=form_on_page(client, f"/cases/{company}", action))
+
+
 @pytest.fixture
 def demo(client):
     response = post(client, "/demo/start")
     assert response.status_code == 303
     return client.app.state.dashboard.demo
+
+
+def about_now(demo, broker):
+    """What a form on the company's page would say it is about, for one the page doesn't have."""
+    with demo.store.open() as profile:
+        return responses.question(profile, find_case(profile.conn, broker))
 
 
 def wait_for_job(client, response):
@@ -196,13 +215,16 @@ def test_case_page_shows_history_and_the_choices_that_apply(client, demo):
 
 
 def test_saving_what_a_reply_meant(client, demo):
-    response = post(client, "/cases/chatty-data/outcome", outcome="removed")
+    path = "/cases/chatty-data/outcome"
+    form = form_on_page(client, "/cases/chatty-data", path)
+    response = post(client, path, **form, outcome="removed")
     assert response.status_code == 303
     assert statuses(demo)["chatty-data"] is Status.REMOVED
 
 
 def test_an_outcome_that_does_not_apply_is_refused(client, demo):
-    response = post(client, "/cases/prompt-data/outcome", outcome="info_supplied")
+    about = about_now(demo, "prompt-data")
+    response = post(client, "/cases/prompt-data/outcome", about=about, outcome="info_supplied")
     assert response.status_code == 400
     assert "Choose one of the answers listed" in response.text
     assert statuses(demo)["prompt-data"] is Status.REMOVED
@@ -250,7 +272,7 @@ def test_run_cycle_holds_complaints_and_new_letters_for_your_ok(client, demo):
     case_page = client.get("/cases/silent-lists").text
     assert "didn't answer by the deadline" in case_page and "Send formal complaint" in case_page
     # Pressing the button is the OK, and the letter says they didn't reply (not that they refused).
-    job, _page = wait_for_job(client, post(client, "/cases/silent-lists/complain"))
+    job, _page = wait_for_job(client, complain(client, "silent-lists"))
     assert job.state == "done", job.error
     assert statuses(demo)["silent-lists"] is Status.COMPLAINT_SENT
     sent = demo.smtp.delivered[-1]
@@ -276,7 +298,7 @@ def test_run_cycle_complains_by_itself_once_you_turn_that_on(client, demo):
 
 
 def test_sending_a_complaint_after_a_refusal(client, demo):
-    job, _page = wait_for_job(client, post(client, "/cases/refusing-corp/complain"))
+    job, _page = wait_for_job(client, complain(client, "refusing-corp"))
     assert job.state == "done", job.error
     assert statuses(demo)["refusing-corp"] is Status.COMPLAINT_SENT
     assert demo.smtp.delivered[-1].recipients[0] == "privacy@refusing-corp.test"
@@ -292,7 +314,9 @@ def test_the_case_page_shows_stealths_reading_and_a_drafted_answer(client, demo)
 
 
 def test_sending_the_drafted_answer_restarts_their_clock(client, demo):
-    job, _page = wait_for_job(client, post(client, "/cases/chatty-data/respond"))
+    path = "/cases/chatty-data/respond"
+    form = form_on_page(client, "/cases/chatty-data", path)
+    job, _page = wait_for_job(client, post(client, path, **form))
     assert job.state == "done", job.error
     sent = demo.smtp.delivered[-1]
     assert sent.recipients[0] == "privacy@chatty-data.test"
@@ -307,7 +331,8 @@ def test_sending_the_drafted_answer_restarts_their_clock(client, demo):
 
 def test_there_is_nothing_to_answer_on_a_finished_case(client, demo):
     before = len(demo.smtp.delivered)
-    response = post(client, "/cases/prompt-data/respond")
+    about = about_now(demo, "prompt-data")
+    response = post(client, "/cases/prompt-data/respond", about=about)
     assert response.status_code == 400
     assert len(demo.smtp.delivered) == before
 

@@ -8,7 +8,7 @@ Thank you for your reply about my request of {{ request_date }}, reference {{ re
 
 My original letter gave the details you need to find my records. Please do not ask me to create an account, or to give you more information than you need.
 
-The time limit for my request has not changed: please reply by {{ deadline }}.
+{% if more_time is defined and more_time %}I have since confirmed my request with the link you emailed, so please reply by {{ deadline }}.{% else %}The time limit for my request has not changed: please reply by {{ deadline }}.{% endif %}
 
 Please reply to this email address, quoting reference {{ ref }}.
 

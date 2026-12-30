@@ -102,6 +102,17 @@ A few companies only accept requests through their own website. These appear und
 with a link to the form. Fill it in, then choose **I've filled in their form** so Stealth starts
 the clock.
 
+Stealth can fill these forms in and show you a picture before anything is sent, but that is held
+back until it has passed a further safety check. When it arrives, this is how it will work:
+
+- While the form is being filled in and shown to you, its browser window is cut off from the
+  internet, so nothing typed can leave before you choose **Send it**.
+- After that, one submission may go, to that company only, and only if it matches what you saw.
+- If their page doesn't clearly say your request arrived, Stealth says **This may have gone**.
+  Check for an email from them, then choose **It went** or **It didn't go**. Stealth won't try
+  again unless you say it didn't go.
+- You always do robot checks, ID, photos, signatures, payments and accounts yourself.
+
 ## 5. Let it run
 
 Once a day (9am, unless you change it in **Settings**), Stealth:
@@ -125,8 +136,10 @@ Once a day (9am, unless you change it in **Settings**), Stealth:
   with a formal complaint ready for you to send, and sends only letters you've approved;
 - asks companies again every two or three months, because brokers re-list people.
 
-Even on Autopilot, ID documents, web forms, ICO complaints and replies it can't read stay with you. If the computer was off at 9am, it catches up soon
-after it's next on. Turn on **Start with Windows** in Settings so this happens even if nobody opens
+Even on Autopilot, ID documents, ICO complaints and replies it can't read stay with you. So do web
+forms, unless **Settings › Web forms** is set to **Fill them in and send**, which only runs while
+Autopilot is on (form filling is held back in this version). If the computer was off at 9am, it
+catches up soon after it's next on. Turn on **Start with Windows** in Settings so this happens even if nobody opens
 Stealth. Its icon sits in the system tray (by the clock), and it pops up a notice when something
 needs you.
 

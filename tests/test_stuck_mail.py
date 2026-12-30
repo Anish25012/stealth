@@ -7,6 +7,7 @@ from datetime import timedelta
 import pytest
 from typer.testing import CliRunner
 
+from stealth.cases import engine
 from stealth.cases.state import Status
 from stealth.core import clock
 from stealth.core.errors import MailAuthError
@@ -139,6 +140,11 @@ def test_the_company_it_may_be_from_is_left_alone_until_they_have_looked(late, m
     assert [t.text for t in tasks.for_profile(late.profile) if t.company == "beta Ltd"] == [
         task.text
     ]
+    # Nor can the person send one over it, from the page or with `stealth complain`.
+    before = len(late.smtp.delivered)
+    with pytest.raises(engine.ComplaintNotDueError, match="couldn't read an email"):
+        engine.send_complaint(late.profile, late.case("beta"), late.transport)
+    assert len(late.smtp.delivered) == before
     late.profile.save_settings(auto_complaints=True)
     assert another_day(late).complaints == []
     stuck.looked(late.profile, [int(n) for n in task.post["emails"].split()])

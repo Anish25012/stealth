@@ -34,7 +34,7 @@
   <div class="button-row">
     <button class="button" type="submit">{{ icon("search") }} Find their privacy address</button>
   </div>
-  <p class="muted small">{{ icon("info", "s") }} Stealth reads a few pages of their website, the way your browser would, and only where the site allows it. Nothing is sent until you've seen the letter.</p>
+  <p class="muted small">{{ icon("info", "s") }} Stealth reads a few pages of their website, the way your browser would, and only where the site allows it. {% if sends %}Autopilot is on, so if the company passes every check, the letter goes straight away, with your name and email only. Otherwise Stealth asks you first.{% else %}Nothing is sent until you've seen the letter.{% endif %}</p>
 </form>
 
 {% if companies %}
@@ -61,7 +61,8 @@
 {% call help() %}
 <p>Stealth looks for the company's privacy policy and the addresses in it. Policies often list
 several (press, sales, a parent company's lawyers), so Stealth puts the likeliest privacy address
-first and shows the words it was found next to. You choose which one to use.</p>
+first and shows the words it was found next to. {% if sends %}Autopilot uses that one only
+if it passes every check. Otherwise you choose.{% else %}You choose which one to use.{% endif %}</p>
 <p>A company you add gets the same letter, deadlines, formal complaint and evidence trail as every
 other company.</p>
 {% endcall %}

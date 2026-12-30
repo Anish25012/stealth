@@ -20,9 +20,11 @@
   own website, and the site isn't on a public list of scam and phishing websites. Those letters
   carry your name and email address only. Otherwise the company waits for you under Needs you.</li>
 </ul>
+{% set by_itself = forms_mode(settings) == "auto" %}
 <p>It never sends ID documents. It still asks you before anything to do with
-<strong>ID documents</strong> (a passport, licence, bill or photo of ID), <strong>web
-forms</strong>, <strong>deleting old accounts</strong>, <strong>replies it can't read with
+<strong>ID documents</strong> (a passport, licence, bill or photo of ID), {% if not by_itself %}<strong>web
+forms</strong>, {% endif %}<strong>deleting old accounts</strong>, <strong>replies it can't read with
 confidence</strong>, <strong>ICO complaints</strong> and letters to <strong>optional
-companies</strong>. Everything it sends is listed under <a href="/sent-automatically">Sent
+companies</strong>. {% if by_itself %}You chose to have <strong>web forms</strong> filled in and
+sent, so it sends those too, and leaves you any it isn't sure about. {% endif %}Everything it sends is listed under <a href="/sent-automatically">Sent
 automatically</a>, and each company's history says what was sent and why.</p>

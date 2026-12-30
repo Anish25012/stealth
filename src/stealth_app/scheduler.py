@@ -367,6 +367,8 @@ class Scheduler:
             add_known_values([*person.names, *person.addresses, person.display_name])
             name = person.display_name
             settings = profile.settings()
+            if settings.setting_up:
+                return Outcome(profile_id, name, False, "Setup is not finished.")
             if not force and not is_due(settings, now):
                 return Outcome(profile_id, name, False, "Not due.")
             if profile.mail_account() is None:

@@ -54,7 +54,7 @@
       </th>
       <td data-label="Last update"><span class="nowrap">{{ item.updated_day }}</span><small>{{ item.last }}</small></td>
       <td data-label="Status">{{ badge(row.info) }}{% if row.overdue %} <span class="badge tone-problem">Late</span>{% endif %}
-        {%- if row.case.deadline_on and row.info.group == "progress" %}<small class="nowrap">Reply due {{ row.case.deadline_on|day }}</small>{% endif %}</td>
+        {%- if row.case.reply_by and row.info.group == "progress" %}<small class="nowrap">Reply due {{ row.case.reply_by|day }}</small>{% endif %}</td>
     </tr>
     {% endfor %}
   </tbody>
@@ -80,11 +80,12 @@
   <dt>{{ label }}</dt><dd>{{ description }}</dd>
   {% endfor %}
 </dl>
-<p>Needs you lists the same requests as the Needs you page.{% if nav_counts and nav_counts["/needs"] != counts["needs"] %} The
-sidebar counts things to do, not companies: letters waiting for your OK count once, optional things
-aren't counted, and companies you added that have no request yet are.{% endif %} A request can be under two filters: a refusal or a letter that
-didn't arrive is under Failed as well, and one that's ready for the ICO is under Escalated as
-well. So the filters can add up to more than All.</p>
+<p>Companies waiting on you counts companies. Needs you in the sidebar counts things to do, so the two can
+differ: letters waiting for your OK count once there, optional things aren't counted, and
+companies you added that have no request yet are.</p>
+<p>A request can be under two filters: a refusal or a letter that didn't arrive is under Failed as
+well, and one with a formal complaint sent, or ready for the ICO, is under Escalated as well. So the
+filters can add up to more than All.</p>
 <p>Deleted and Held nothing are kept apart: a company that says it never had your data hasn't deleted anything.</p>
 <p><strong>Reply due</strong> shows the deadline for a reply. <strong>Late</strong> means the deadline has passed without a proper answer.</p>
 {% endcall %}

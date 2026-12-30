@@ -13,12 +13,14 @@ can't make it look as if they agreed to it.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from email.message import Message
 from html.parser import HTMLParser
 
 from stealth.custom.email_extract import registrable
+from stealth.inbox import names, understood
 
 REMOVED = "removed"
 NO_DATA = "no_data"
@@ -102,6 +104,7 @@ CHOICES = re.compile(
     r"\bto (review|see|view) (the |your )?opt[- ]out choices\b[^.!?]{0,100}"
     r"\bplease visit\b[^!?]{0,80}\b(porta\s?l|page)\b"
 )
+# Begun, with a promise to finish: the best guess is "deleted", never a sure one (`NOT_FINISHED`).
 STARTED = re.compile(
     r"\bwe (?:have )?already initiated the necessary procedures to remove your personal data "
     r"from [^.!?]{1,60}database\b"
@@ -141,12 +144,141 @@ DOUBT = re.compile(
 )
 # Something is kept. "Will not be retained" and "no copies are kept" say the opposite.
 KEPT = re.compile(
-    r"\b(still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains)|"
+    r"\b(still (hold|holds|store|stores|have|has|keep|keeps|process|processes|retain|retains|"
+    r"use|uses|need|needs|share|shares|sell|sells)|"
+    r"continues? to (hold|store|have|keep|process|retain|use|share|sell)|"
+    r"(records?|data|information|details|invoices|history|accounts?) (will )?(stays?|remains?)"
+    r"(?! (deleted|removed|erased|suppressed|off|out)\b)|"
+    r"(cop(y|ies)|backups?) (\w+ )?(remains?|stays?|exists?)|records? (still )?exists?|"
     r"(is|are|been|be) (retained|kept)|"
     r"(will|shall|must|to) (keep|retain)(?! you\b)|we (retain|keep)(?! you\b)|"
     r"remains? (active|open))\b"
 )
 NOT_KEPT = re.compile(r"\b(no|not|never|nothing|none|neither|nor)\b")
+# "Deleted" and "completed" are also the words of a promise, a denial and half an answer. Only a
+# finished action, on all of the data, settles a case, so each of these makes "deleted" unsure
+# wherever it stands in the reply, and "held nothing" unsure in the sentence that says so.
+_DONE = (
+    r"(deleted|erased|removed|purged|suppressed|anonymi[sz]ed|completed|complete|processed|"
+    r"actioned|fulfilled)"
+)
+_IS_DONE = rf"(has|have|had|is|are|was|were|been|be)(\s+\w+){{0,4}}?\s+{_DONE}\b"
+_SAME_CLAUSE = r"(?:(?!\b(?:and|as|because|since|but|so)\b)[^.!?;:,])"
+_CHANNEL = r"(marketing|newsletters?|mailing|advertising|sales|promotional|email|e-mail)"
+# What is left on a "do not contact" list is there to keep the rest deleted.
+_NOT_THE_LIST = r"(?![^.!?]{0,120}\b(suppress|do[- ]not[- ](contact|mail)|opt[- ]?out\s+list))"
+_EXCEPT = r"(only|except\w*|excluding|apart from|aside from|other than|beyond|with the exception)"
+NOT_FINISHED = re.compile(
+    # "We will write when your data has been deleted", "it should have been deleted by March".
+    rf"\b(when|whenever|once|until|till|before|after|as soon as|by the time|"
+    r"whether(?!\s+or\s+not\b)|if|in case)\b"
+    rf"{_SAME_CLAUSE}{{0,100}}?\b{_IS_DONE}|"
+    r"\bassuming\b|"
+    rf"\b(should|would|could|might|must|shall|ought to|needs? to|expected to|due to|"
+    rf"scheduled to)\s+(\w+\s+)?(have\s+)?(be|been)\s+(\w+\s+)?{_DONE}\b|"
+    rf"\bwill\s+(\w+\s+){{0,2}}?(have|be)\s+(\w+\s+){{0,2}}?{_DONE}\b|"
+    r"\bwill\s+(\w+\s+)?be\s+(carried\s+out|done|finali[sz]ed|dealt\s+with)\b|"
+    rf"\bto\s+have\s+(been\s+)?(\w+ly\s+)?{_DONE}\b|"
+    # "We will confirm that it has been deleted", "please check that it has been deleted".
+    r"(\b(will|shall)|'ll)\s+(\w+\s+){0,3}?"
+    r"(confirm\w*|notif\w+|tell|told|inform\w*|send|sent|see|let)\b"
+    rf"{_SAME_CLAUSE}{{0,80}}?\b{_DONE}\b|"
+    r"\b(please|you\s+(can|may|could|should|must))\s+(\w+\s+)?"
+    r"(check|confirm|verify|ensure|make\s+sure|see|ask)\b"
+    rf"{_SAME_CLAUSE}{{0,80}}?\b{_DONE}\b|"
+    rf"\b{_DONE}\s+will\s+be\b|\b(have|has)\s+(\w+\s+)?(started|begun)\b|"
+    r"\b(our|the)\s+(aim|goal|target|intention|plan)\b|"
+    r"\b(usually|normally|typically|generally|ordinarily|in\s+(most|many|some)\s+cases)\b"
+    rf"[^.!?]{{0,80}}\b{_DONE}\b|"
+    r"\b(was|were|been|is|are)\s+(\w+\s+)?(restored|reinstated)\b|"
+    # Dealt with by one desk and handed to the next.
+    r"\b(passed|forwarded|sent|referred|escalated|transferred|handed)\s+(\w+\s+){0,3}?to\s+"
+    r"(our|the)\s+(\w+\s+){0,3}?(teams?|departments?|office|officer|desk|dpo)\b|"
+    r"\bis\s+now\s+with\s+(our|the)\b|"
+    # "No personal data has been deleted", "none of it was erased". ("No longer" is no denial.)
+    rf"\b(no(?!\s+longer)|none|neither|nothing|never|nobody|not\s+(any|all|every\w*))\b"
+    rf"{_SAME_CLAUSE}{{0,80}}?\b{_IS_DONE}|"
+    rf"\b(not|never|n't|in\s+no\s+way)\s+(\w+\s+){{0,3}}?(been\s+)?{_DONE}\b|"
+    rf"\bwithout\s+(any|your)\b{_SAME_CLAUSE}{{0,60}}?\b{_DONE}\b|"
+    # "We cannot confirm that it has been deleted", "it is incorrect that we have deleted it".
+    r"\b(not|cannot|n't|unable\s+to|never)\s+(\w+\s+){0,2}?"
+    r"(confirm\w*|say|said|claim\w*|believe|think|sure|certain|aware|true|correct|the\s+case)\b"
+    rf"[^.!?]{{0,100}}\b{_DONE}\b|"
+    rf"\b(incorrect|untrue|false|wrong|mistaken|inaccurate)\b[^.!?]{{0,60}}\b{_DONE}\b|"
+    r"\b(cannot|unable\s+to|(can|could|did|were|was|are)\s*(not|n't)(\s+able\s+to)?)\s+"
+    r"(\w+\s+)?(delete|erase|remove|purge)\b"
+    r"(?![^.!?]{0,80}\b(third[- ]part|other\s+(compan|organi|websites?|sites?)|elsewhere))|"
+    # "Processed and declined", "processed: unsuccessful".
+    r"\b(declined|refused|rejected|denied|unsuccessful|turned\s+down)\b|"
+    r"\brequest\b[^.!?]{0,40}\b(cancell?ed|withdrawn)\b|"
+    r"\b(partial|partially|partly|in\s+part)\b|"
+    # "Completed for marketing records", "deleted from our newsletter list", "by our UK team only".
+    rf"\b{_DONE}\s+(for|from|in|on|by|within)\s+(our\s+|the\s+|your\s+)?(\w+\s+)?"
+    rf"{_CHANNEL}\b(?!\s+address)|"
+    rf"\b{_DONE}\s+(all\s+)?(of\s+)?(your|the)\s+(personal\s+)?"
+    r"(marketing|newsletter|mailing|advertising|promotional)\b|"
+    rf"\b{_DONE}\b[^.!?]{{0,80}}\b{_EXCEPT}\b{_NOT_THE_LIST}|"
+    r"\b(apart from|aside from|except(\s+for)?|excluding|other than|with the exception)\b"
+    rf"{_NOT_THE_LIST}[^.!?]{{0,100}}\b{_DONE}\b|"
+    r"\b(where|wherever|as\s+far\s+as|insofar\s+as)\s+(it\s+is\s+|it\s+was\s+)?"
+    r"(possible|permitted|allowed|we\s+(can|could|are\s+able|were\s+able))\b|"
+    r"\bto\s+the\s+extent\b|"
+    r"\bnot\s+(\w+\s+)?(required|obliged|obligated)\s+to\s+(keep|retain|hold|store)\b|"
+    r"\bone\s+of\s+(our|the)\s+(\w+\s+)?(systems|databases|platforms|brands|services|lists|"
+    r"records|companies)\b|"
+    rf"\b{_DONE}\s+your\s+((phone|mobile|telephone)\s+number\b(?!\s+and\b)|"
+    r"(old|second|duplicate)\b)|"
+    r"\b(some|part|parts|most|much|half) of (your|the) (personal\s+)?"
+    r"(data|information|details|records?)\b|"
+    r"\b(is|are|remains?|stays?)\s+(unaffected|unchanged|not affected)\b|"
+    r"\b(first|initial|next|one)\s+(stage|phase|step|part|batch|team)\b|"
+    rf"\b{_DONE}\s+(for|in)\s+(the\s+)?(uk|eu|eea|us|usa|united kingdom|united states)\b"
+)
+# "Your request has been completed" is the answer only if the reply says what was asked for: the
+# data deleted, not just any request dealt with.
+DELETION_NAMED = re.compile(r"\b(delet|eras|remov|purg|anonymi|suppress|forg[eo]t)\w*")
+REQUEST_DONE = re.compile(
+    r"\brequest\b[\s\S]{0,30}\b(has been|is now|was)\s+"
+    r"(completed|complete|processed|actioned|fulfilled)"
+)
+# "We have nothing in our CRM. Please send your membership number so that we can check the other
+# system": they haven't finished looking.
+STILL_LOOKING = re.compile(
+    r"\b(please|kindly|(can|could|would) you)\s+(\w+\s+)?"
+    r"(send|provide|give|supply|share|confirm|reply|respond|tell us)\b[^.!?]{0,120}?"
+    r"\b(so (that )?we (can|could|may)|(to|will) (allow|enable|help|let) us|"
+    r"(membership|customer|account|order|reference|policy|phone) (number|id)|"
+    r"(user ?name|identifier)s?)\b|"
+    r"\b(do|did|have|might|could) you\b[^.!?]{0,60}\b(another|other|different|else)\b"
+    r"[^.!?]{0,60}\?"
+)
+# Not a statement that nothing is held: asked, wondered about, only of one use or one place, or
+# of something else that wasn't found ("we did not find your request").
+ASKED = re.compile(r"\?\W*$|\bwhether\b(?! or not\b)")
+# "Any data held" is "none" only after a "not" that is about finding or holding it.
+NONE_HELD = re.compile(
+    r"\b(no|nothing|none|neither|nor)\b|"
+    r"(\b(not|cannot|never|unable\s+to|without)|n't)\s+(\w+\s+){0,5}?"
+    r"(find\w*|found|locat\w+|hold\w*|held|hav(e|ing)|had|stor\w+|keep|kept|identif\w+|see|"
+    r"seen|aware|trace\w*|retriev\w+|return\w*|reveal\w*|show\w*|match\w*|detect\w*|"
+    r"discover\w*|uncover\w*|process\w*|retain\w*|in|on|within|present|listed)\b"
+)
+HELD_IN_PART = re.compile(
+    rf"\b{_EXCEPT}\b{_NOT_THE_LIST}|\b(longer\s+than|outside|unless)\b|"
+    r"\b(may|might)\s+(well\s+)?not\b|\bpossible\s+that\b|\b(possibly|perhaps|probably)\b|"
+    r"\b(data|information|records?|details|profiles?)\b[^.!?]{0,40}\b"
+    r"(for\s+(\w+\s+){0,2}?(purposes?|marketing|advertising|profiling|longer|more\s+than)|"
+    rf"(in|on|within)\s+(our|the|this)\s+(\w+\s+)?{_CHANNEL})\b|"
+    r"\b(find|found|locat\w+|identif\w+)\s+(any\s+|your\s+|the\s+|an?\s+)?(\w+\s+)?"
+    r"(requests?|messages?|attachments?|enquir\w+|reasons?|grounds?|basis|tickets?|letters?)\b|"
+    r"\b(information|details|data|records?)\s+(about|on|of|regarding|relating\s+to|for)\s+"
+    r"(your\s+(\w+\s+)?request|how|when|why|the\s+(deletion|request|status|process|progress))\b|"
+    r"\binformation\s+to\s+(share|give|provide|add)\b|\bon\s+your\s+behalf\b|\byet\b|"
+    r"\b(in|within)\s+(this\s+(mailbox|inbox)|(your|the)\s+"
+    r"(e-?mail(?!\s+(address|list|system))|message|attachment))\b|"
+    r"\b(but|however|although|though)\b[^.!?]{0,60}\b(does|do\s+(hold|have)|holds?|keeps?)\b"
+    rf"{_NOT_THE_LIST}|\bidentify\s+you\W*$"
+)
 # Our own request, said back to us: "you asked us to delete...".
 ECHO = re.compile(
     r"(?<!\bas )\byou(?: have| had|'ve)? (asked|requested|want(ed)?) (us|that|for|to)\b"
@@ -161,6 +293,23 @@ NOT_REFUSED = re.compile(
     r"\bif we (are |were )?(unable|not able|refuse|decline|reject|cannot|can't)|"
     r"\b(still|currently)\s+(working|processing|reviewing|looking|dealing)|"
     r"\bwe (hold|have|store) (none|nothing))\b"
+)
+# A sure refusal needs one sentence that plainly refuses this request (`_plain_refusal`). Stock
+# wording only talks about refusing: "there is no fee unless a request is manifestly unfounded",
+# "we have no reason to refuse your request", "we reserve the right to refuse requests that...".
+# Any of these words beside the refusal's own leaves the reading unsure, so the person reads it.
+REFUSAL_DOUBT = re.compile(
+    r"(\b(if|unless|where|when|whenever|whether|only|would|may|might|could|should|can|"
+    r"rarely|seldom|unlikely|reserve|entitled to|right to|policy|in the event|in case|"
+    r"not|never|no|neither|nor|without|cannot)|n't)\b"
+)
+# About requests in general, or what one may cost: policy, not an answer to this one.
+GENERAL_REFUSAL = re.compile(r"\b(a request|any request|requests|a fee|charge)\b")
+LIST_MARK = re.compile(r"^[ \t]*(?:[-*•]|\d+[.)])", re.MULTILINE)
+NUMBER_ALONE = re.compile(r"^[ \t]*\d+\.$", re.MULTILINE)
+# A refusal's own "not", like "not able to erase": "...unfounded and we will not act on it".
+NO_ACTION = re.compile(
+    r"\bmanifestly (unfounded|excessive),? and (we )?(will not|won't) (be acting|act) on it\b"
 )
 NO_ID_WANTED = re.compile(
     rf"(\b(if|should|where|in case) we (need|require)|(?:\bno|{_NOT})\s+(need|require)\w*|"
@@ -187,6 +336,8 @@ WITHIN_THE_MONTH = re.compile(
 )
 NOT_PROCESSOR = re.compile(rf"{_NOT}\s+(\w+\s+){{0,2}}?an?\s+(data\s+)?processor\b")
 SETTLES = (REMOVED, NO_DATA, CANT_IDENTIFY)
+# Of those, the ones that need the whole reply to be understood, and what it must plainly say.
+ANSWERED = {REMOVED: understood.DELETED, NO_DATA: understood.NOTHING_HELD}
 MARKETING_LIST = re.compile(
     r"\b(removed|unsubscribed|taken)\s+(you\s+|your\s+[\w\s]{0,25}?)?(from|off)\s+[\w\s]{0,30}"
     r"\b(lists?|e-?mails|marketing|newsletters?|campaigns?|promotions?)\b"
@@ -891,6 +1042,9 @@ CONTRACTIONS = (
 # of a longer one stays unread, though the whole email is kept. Nothing is ever settled, filed or
 # followed on part of an email: see `Classification.cut`.
 MAX_HTML = 500_000  # as it arrived, tags and all
+MAX_TAGS = 30_000  # what takes longest to read: a long newsletter has a few thousand
+MAX_ATTRIBUTES = 60_000  # as slow, and a long newsletter has a few of them to a tag
+LONG_TAG = 2 * MAX_ATTRIBUTES  # characters: no shorter tag has room for that many
 MAX_WORDS = 60_000  # its own words, without the quoted letter
 MAX_SENTENCE = 3_000
 MAX_SENTENCES = 1_500
@@ -1012,7 +1166,7 @@ NO_REPLY = re.compile(
 )
 # Anyone can have an address here, so its domain says nothing about the company.
 PUBLIC_MAIL = re.compile(
-    r"(.+\.)?((gmail|googlemail|outlook|icloud|me|mac|mail|zoho|fastmail|tutanota|btinternet|sky|"
+    r"^(.+\.)?((gmail|googlemail|outlook|icloud|me|mac|mail|zoho|fastmail|tutanota|btinternet|sky|"
     r"virginmedia|hey|duck)\.com|tuta\.io|web\.de|qq\.com|mail\.ru|talktalk\.net|"
     r"(yahoo|ymail|hotmail|live|gmx|proton|protonmail|pm|aol|msn|yandex)\.[a-z]{2,3}(\.[a-z]{2})?)"
 )
@@ -1058,13 +1212,28 @@ class Classification:
 UNREAD = Classification(UNKNOWN, False, unreadable=True)
 
 
+_IS_HTML = re.compile(r"<((html|body|p|div|br|table)\b|a\s{1,9}href)", re.IGNORECASE)
+
+
 class _Text(HTMLParser):
     def __init__(self) -> None:
         super().__init__(convert_charrefs=True)
         self.parts: list[str] = []
         self._skip = 0
+        self._attributes = 0
+
+    def parse_starttag(self, i: int) -> int:
+        # Python's parser takes a tag whole before it says what is in it, and one tag can hold
+        # every attribute an email has room for. A long one is counted first, roughly.
+        end = self.check_for_whole_start_tag(i)
+        if end - i > LONG_TAG and len(self.rawdata[i:end].split()) > MAX_ATTRIBUTES:
+            raise AssertionError("too many attributes")
+        return super().parse_starttag(i)
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self._attributes += len(attrs)
+        if self._attributes > MAX_ATTRIBUTES:
+            raise AssertionError("too many attributes")  # as the parser says of broken HTML
         if tag in ("script", "style", "head"):
             self._skip += 1
         elif tag in ("br", "p", "div", "li", "tr", "blockquote", "h1", "h2", "h3"):
@@ -1092,7 +1261,7 @@ def without_tags(html: str) -> str:
 
 def plain_text(body: str, *, strict: bool = False) -> str:
     """The words of an email. `strict`: raise if they can't be read properly."""
-    if re.search(r"<((html|body|p|div|br|table)\b|a\s+href)", body, re.IGNORECASE):
+    if _IS_HTML.search(body):
         parser = _Text()
         try:
             parser.feed(body)
@@ -1127,6 +1296,247 @@ def split_quote(body: str, *, strict: bool = False) -> tuple[str, str]:
             continue
         kept.append(line)
     return "\n".join(kept), "\n".join(lines[below:])
+
+
+def _tags(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+_BLOCKS = _tags(
+    "address article aside blockquote body br button caption center dd details div dl dt "
+    "fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr li main nav ol option p "
+    "pre section select summary table tbody td textarea tfoot th thead tr ul"
+)
+_EMPTY = _tags("area base br col hr img input link meta param source track wbr")
+_IN_A_HEAD = _tags("title style script meta link base noscript")
+_ELSEWHERE = _tags("iframe frame frameset object embed applet template canvas")
+# Every repeat in these is bounded: a style is as long as its sender likes.
+_NONE = r"0(?![.\d]{0,9}[1-9])"
+_HIDING = re.compile(
+    rf"display:none|visibility:(?:hidden|collapse)|(?:opacity|zoom|font-size):{_NONE}|"
+    r"font-size:[0-3]?(?:\.\d{1,9})?(?:px|pt)|mso-hide:|"
+    rf"(?<![a-z-])(?:max-|line-)?(?:height|width):(?:{_NONE}|1(?:\.\d{{1,9}})?(?:px|pt))|"
+    r"(?:left|top|right|bottom|text-indent):-(?:\d{3}|\d{2}(?:em|rem|%|vw|vh))|"
+    r"(?<![a-z-])(?:clip|clip-path|transform):(?!none|auto)|"
+    r"(?<![a-z-])content:[\"'](?=[^\"']{0,200}\w)|"
+    r"(?<!-)color:(?:transparent|rgba\([\d.%]{1,9},[\d.%]{1,9},[\d.%]{1,9},0(?:\.0{0,9})?\))"
+)
+_LIGHT = (
+    r"(?:white|snow|ivory|#f{3}(?![0-9a-f])|#(?:f[0-9a-f]){3}|"
+    r"rgba?\((?:2[45]\d,){2}2[45]\d|hsla?\([^,)]{1,9},[^,)]{1,9},(?:9[5-9]|100)%)"
+)
+_LIGHT_WORDS = re.compile(rf"(?<![a-z-])color:{_LIGHT}")
+_BACKGROUND = re.compile(r"background(?:-color|-image)?:([^;]{1,200})")
+_IS_LIGHT = re.compile(_LIGHT)
+
+
+class _Page(HTMLParser):
+    """Everything a person would see of an HTML email, line by line, quoted lines with a ">".
+    `odd`: something in it can't be told to be seen or not, so nobody but the person reads it."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.lines: list[str] = [""]
+        self.odd = False
+        self._open: list[tuple[str, bool, bool]] = []  # the tag, hidden, on a dark colour
+        self._how_many: Counter[str] = Counter()  # of each tag, open now
+        self._hiding: set[str] = set()  # names that a style sheet hides
+        self._called: set[str] = set()  # names met so far
+        self._deep = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if self.odd:
+            return  # nothing more can change that, and the rest may be made to take long
+        said = {name: value or "" for name, value in attrs}
+        if self._how_many["head"] and tag not in _IN_A_HEAD:
+            self.odd = True  # it was never closed, or closed late: what is shown is a guess
+        self.odd = self.odd or tag in _ELSEWHERE
+        if tag in _BLOCKS:
+            self._line()
+        hidden, coloured = self._open[-1][1:] if self._open else (False, False)
+        style = "".join(said.get("style", "").lower().split())
+        called = {f".{name}" for name in said.get("class", "").lower().split()}
+        called.add("#" + said.get("id", "").strip().lower())
+        self._called |= {tag, *called}
+        for colour in (*_BACKGROUND.findall(style), said.get("bgcolor", "").strip().lower()):
+            if colour and not colour.startswith(("none", "transparent", "inherit", "initial")):
+                coloured = not _IS_LIGHT.match(colour)
+        hidden = (
+            hidden
+            or "hidden" in said
+            or said.get("aria-hidden", "").strip().lower() == "true"
+            or "\\" in style
+            or "/*" in style  # words may be hidden by what stands round a comment
+            or _HIDING.search(style) is not None
+            or not self._hiding.isdisjoint({tag, *called})
+            or (
+                not coloured
+                and (
+                    _LIGHT_WORDS.search(style) is not None
+                    or _IS_LIGHT.match(said.get("color", "").strip().lower()) is not None
+                )
+            )
+        )
+        if tag == "input" and said.get("type", "").strip().lower() != "hidden":
+            self._say(f"\n{said.get('value', '')}\n{said.get('placeholder', '')}\n", hidden)
+        if tag not in _EMPTY:
+            self._open.append((tag, hidden, coloured))
+            self._how_many[tag] += 1
+            self.odd = self.odd or len(self._open) > 500
+        if tag == "blockquote":
+            self._deep += 1
+            self._line()
+
+    def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        self.handle_starttag(tag, attrs)  # "<p/>" opens a paragraph, whatever it looks like
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.odd:
+            return
+        if tag in _BLOCKS:
+            self._line()
+        while self._how_many[tag]:
+            closed = self._open.pop()[0]
+            self._how_many[closed] -= 1
+            self._deep -= closed == "blockquote"
+            if closed == tag:
+                break
+        if tag == "blockquote":
+            self._line()
+
+    def _line(self) -> None:
+        if self.lines[-1] or len(self.lines) < 2:
+            self.lines.append("> " if self._deep else "")
+        else:
+            self.lines[-1] = "> " if self._deep else ""
+
+    def _say(self, words: str, hidden: bool) -> None:
+        if hidden:
+            self.odd = self.odd or bool(understood.seen(words))
+            return
+        first, *others = words.split("\n")
+        self.lines[-1] += first
+        for line in others:
+            self.lines.append(("> " if self._deep else "") + line)
+
+    def handle_data(self, data: str) -> None:
+        inside = self._open[-1][0] if self._open else ""
+        if inside == "style":
+            hides = _hidden_by(data)
+            self._hiding |= hides
+            # It counts for what stands above it too.
+            self.odd = self.odd or not hides.isdisjoint(self._called)
+        elif inside in ("script", "title"):
+            return
+        elif self._how_many["head"]:
+            self.odd = self.odd or bool(understood.seen(data))
+        else:
+            self._say(data, bool(self._open) and self._open[-1][1])
+
+    def handle_comment(self, data: str) -> None:
+        # "<!--[if mso]> ... <![endif]-->" is shown by Outlook, and by nothing else.
+        if data.lstrip().lower().startswith("[if"):
+            inside = _Page()
+            inside.feed(_without_settings(data[data.find(">") + 1 :]))
+            self.odd = self.odd or inside.odd or bool(understood.seen("".join(inside.lines)))
+
+    def unknown_decl(self, data: str) -> None:
+        self.odd = self.odd or not data.strip().lower().startswith(("if", "endif"))
+
+
+def _without_settings(words: str) -> str:
+    """Without the "<xml>" and "<style>" that mail programs keep their settings in. One look at
+    each: a pattern would look for the end again from every beginning."""
+    for tag in ("xml", "style"):
+        kept: list[str] = []
+        rest = words
+        while (start := rest.lower().find(f"<{tag}")) >= 0:
+            end = rest.lower().find(f"</{tag}>", start)
+            if end < 0 or len(kept) > 20:
+                break  # what is left is read as words
+            kept.append(rest[:start])
+            rest = rest[end + len(tag) + 3 :]
+        words = " ".join((*kept, rest))
+    return words
+
+
+def _hidden_by(sheet: str) -> frozenset[str]:
+    """The tags, classes and ids that a style sheet hides somewhere, on any screen."""
+    found: set[str] = set()
+    for rule in sheet.lower().split("}"):
+        named, _, style = rule.rpartition("{")
+        if _HIDING.search("".join(style.split())):
+            for one in named.rpartition("{")[2].split(","):
+                last = one.split()[-1] if one.split() else ""
+                found.update(re.findall(r"[.#]?[a-z_][\w-]*", last.partition(":")[0]))
+    return frozenset(found)
+
+
+def _seen(body: str) -> str | None:
+    """The words a person would see, quoted lines marked, or None if nobody can say."""
+    if not _IS_HTML.search(body):
+        return body
+    page = _Page()
+    page.feed(body)
+    if "<" in page.rawdata:  # a tag, or a comment, that never ends
+        return None
+    page.close()
+    return None if page.odd else "\n".join(page.lines)
+
+
+# Struck out, a sentence says the opposite, or nothing: nobody can tell which from its words.
+_STRUCK_OUT = re.compile(r"<(?:s|del|strike)[\s>]|line-through", re.IGNORECASE)
+_PICTURES = re.compile(
+    r"(?:logos?|images?|picture|photo|icons?|banner|header|footer|signature|our|the|of|facebook|"
+    r"twitter|x|linkedin|instagram|youtube|tiktok|whatsapp|website|email|phone|follow|us|on)[.,]?",
+    re.IGNORECASE,
+)
+
+
+class _Pictures(HTMLParser):
+    """What the pictures of an email say in place of themselves."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.said: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        words = " ".join((dict(attrs).get("alt") or "").split()) if tag == "img" else ""
+        if len(words) > 200 or not all(_PICTURES.fullmatch(w) for w in words.split()):
+            self.said.append(words)
+
+
+def _answers(
+    subject: str,
+    body: str,
+    headers: Message | None,
+    company: str,
+    own_details: Iterable[str],
+    letters: Callable[[], str] | None,
+) -> dict[str, str]:
+    """What the reply plainly says, with its subject, its pictures, its buttons and all that
+    stands between and below the quoted lines read as well: nothing, unless every one of those is
+    understood, and nothing in it is hidden."""
+    if _STRUCK_OUT.search(body):
+        return {}
+    ours = letters() if letters else ""
+    seen = _seen(body)
+    text = None if seen is None else understood.their_words(seen, ours)
+    if text is None:
+        return {}
+    pictures = _Pictures()
+    if "<img" in body.lower():
+        pictures.feed(body)
+    name = understood.company_name(headers, company)
+    if not all(names.is_signature(name.sub("", p) if name else p) for p in pictures.said):
+        return {}
+    own_details = tuple(own_details)
+    plain = dict(understood.answers(text, headers, company, own_details))
+    if not plain or not understood.subject_says_nothing(
+        subject, headers, company, own_details, ours
+    ):
+        return {}
+    return plain
 
 
 def _normalise(text: str) -> str:
@@ -1238,8 +1648,68 @@ def _kept(sentence: str) -> bool:
     )
 
 
+def _unfinished(sentences: list[str], erasures: list[str]) -> bool:
+    """A reply that seems to say "deleted" only promises it, asks about it, denies it, or means
+    part of the data. `erasures`: the sentences that seem to say it. Lines may wrap anywhere, so
+    each sentence is read as one line."""
+    for sentence in map(_flat, sentences):
+        if NOT_FINISHED.search(sentence) or NOT_FINISHED.search(_spelled_out(sentence)):
+            return True
+    said = [s for s in erasures if not ASKED.search(s)]
+    if erasures and not said:
+        return True
+    # Not "no longer hold your data" or "on our do-not-contact list", which say it otherwise.
+    return (
+        bool(said)
+        and all(REQUEST_DONE.search(s) for s in said)
+        and not any(DELETION_NAMED.search(s) for s in said)
+    )
+
+
+def _plainly_nothing(sentence: str) -> bool:
+    """The sentence says that nothing at all is held, as a fact."""
+    flat = _flat(sentence)
+    return (
+        _settles(NO_DATA, sentence)
+        and not CONDITIONAL.search(sentence)
+        and not ASKED.search(flat)
+        and bool(NONE_HELD.search(flat))
+        and not HELD_IN_PART.search(flat)
+        and not re.search(r"\bplease (do not|don't)\b", flat)  # "please do not send any data held"
+        and not NOT_FINISHED.search(flat)
+    )
+
+
 def _settles(kind: str, sentence: str) -> bool:
     return any(r.kind == kind and r.weight >= STRONG and _matches(r, sentence) for r in RULES)
+
+
+def _plain_refusal(sentences: list[str], known: dict[str, list[Rule]]) -> bool:
+    """Whether a sentence plainly refuses this request, as fact, and nothing in the reply says it
+    was met. Without one, a "refused" reading is never sure: a formal complaint goes for a sure
+    one, and must not go for talk of refusing. It only ever makes a reading less sure."""
+    if any(_settles(REMOVED, s) or _settles(NO_DATA, s) for s in known):
+        return False
+    for i, sentence in enumerate(sentences):
+        rules = [r for r in known[sentence] if r.kind == REFUSED]
+        if not rules or sentence.endswith(":") or LIST_MARK.search(sentence):
+            continue
+        # The full stop in "1. ..." splits off the number as a sentence.
+        if i and NUMBER_ALONE.search(sentences[i - 1]):
+            continue
+        words = _flat(sentence)
+        if GENERAL_REFUSAL.search(words):
+            continue
+        for version in (words, _spelled_out(words)):
+            # A refusal can supply its own negative, as in "not able to erase".
+            rest = NO_ACTION.sub(" ", version)
+            for rule in rules:
+                rest = rule.pattern.sub(" ", rest)
+            if REFUSAL_DOUBT.search(rest):
+                break
+        else:
+            return True
+    return False
 
 
 def _negated(sentence: str, start: int) -> bool:
@@ -1259,12 +1729,26 @@ def links_in(words: str) -> list[str]:
 
 
 def classify(
-    subject: str, body: str, headers: Message | None = None, links: Iterable[str] = ()
+    subject: str,
+    body: str,
+    headers: Message | None = None,
+    links: Iterable[str] = (),
+    company: str = "",
+    own_details: Iterable[str] = (),
+    letters: Callable[[], str] | None = None,
 ) -> Classification:
     """Raises `UnreadableError` for an email whose words can't be made out. `links`: those of an
-    email with no address written out in its text, for when it asks for a click on one."""
-    words = _close_gaps(own_words(body[:MAX_HTML], strict=True))
-    cut = len(body) > MAX_HTML or len(words) > MAX_WORDS
+    email with no address written out in its text, for when it asks for a click on one.
+    `company`: the name on the case, for a reply that speaks of the company by it.
+    `own_details`: the person's names and email addresses. `letters`: gives the words of our own
+    letters, to know them when they're quoted back."""
+    whole = len(body)
+    body = body[:MAX_HTML]
+    if body.count("<") > MAX_TAGS:
+        body = "<".join(body.split("<", MAX_TAGS)[:MAX_TAGS])
+    own, _below = split_quote(body, strict=True)
+    words = _close_gaps(own)
+    cut = len(body) < whole or len(words) > MAX_WORDS
     words = words[:MAX_WORDS]
     text = _normalise(words)
     urls = tuple(dict.fromkeys(links_in(words)))
@@ -1286,12 +1770,14 @@ def classify(
         cut, sentences = True, [s[:MAX_SENTENCE] for s in sentences[:MAX_SENTENCES]]
     erasures: list[str] = []  # the sentences that say something was deleted or removed
     extensions: list[str] = []  # the sentences that speak of an extension
+    # Once for each sentence, however often the email says it.
+    known = {s: [rule for rule in RULES if _matches(rule, s)] for s in dict.fromkeys(sentences)}
     # Only set aside device instructions if another sentence gives a definite search result.
     separate_result = any(
         not DEVICE.search(s)
         and not CONDITIONAL.search(s)
-        and any(r.kind == NO_DATA and r.weight >= STRONG and _matches(r, s) for r in RULES)
-        for s in sentences
+        and any(r.kind == NO_DATA and r.weight >= STRONG for r in known[s])
+        for s in known
     )
     flat = " ".join(text.split())
     for sentence in sentences:
@@ -1310,7 +1796,7 @@ def classify(
         ):
             scores[REMOVED] = STRONG
             best[REMOVED] = (STRONG, sentence)
-        for rule in RULES:
+        for rule in known[sentence]:
             if rule.kind == ACKNOWLEDGED and conditional and "submitted" in sentence:
                 continue
             if choices and rule.kind == FORM_REQUIRED:
@@ -1319,26 +1805,54 @@ def classify(
                 continue
             if rule.kind in (REMOVED, NO_DATA) and conditional:
                 continue
-            if _matches(rule, sentence):
-                if rule.kind == REMOVED and rule.weight >= STRONG:
-                    erasures.append(sentence)
-                if rule.kind == EXTENDED:
-                    extensions.append(sentence)
-                scores[rule.kind] = scores.get(rule.kind, 0.0) + rule.weight
-                if rule.weight > best.get(rule.kind, (0.0, ""))[0]:
-                    best[rule.kind] = (rule.weight, sentence)
+            if rule.kind == REMOVED and rule.weight >= STRONG:
+                erasures.append(sentence)
+            if rule.kind == EXTENDED:
+                extensions.append(sentence)
+            scores[rule.kind] = scores.get(rule.kind, 0.0) + rule.weight
+            if rule.weight > best.get(rule.kind, (0.0, ""))[0]:
+                best[rule.kind] = (rule.weight, sentence)
     kind, confident = _decide(scores, auto)
+    plain: dict[str, str] = {}
+    listed = True
+    if not cut and (kind in ANSWERED or not _strong(scores)):
+        # What the whole reply plainly says, if every sentence in it is understood.
+        plain = _answers(subject or "", body, headers, company, own_details, letters)
+        if not _strong(scores) and (
+            understood.DELETED in plain or understood.NOTHING_HELD in plain
+        ):
+            # An answer in words no rule above has: it still has to pass every check below.
+            kind = REMOVED if understood.DELETED in plain else NO_DATA
+            confident, listed = True, False
+            sentence = plain[ANSWERED[kind]].lower()
+            scores[kind] = STRONG
+            best[kind] = (STRONG, sentence)
+            if kind == REMOVED:
+                erasures.append(sentence)
+    if kind in ANSWERED and not (
+        ANSWERED[kind] in plain or (kind == REMOVED and understood.SUPPRESSED in plain)
+    ):
+        # The rules above know the words of an answer. It settles a case only if nothing else in
+        # the reply, down to the last sentence, is unknown.
+        confident = False
+    # Everything from here on only ever makes it less sure.
     if kind in (NO_DATA, REMOVED) and re.search(
         r"\b(send (us )?(your )?id|need more information|about (our )?employees|"
         r"your marketing data|if you confirm|once you confirm)\b",
         text,
     ):
         confident = False
-    if kind in SETTLES and (DOUBT.search(text) or any(_kept(s) for s in sentences)):
+    if kind in SETTLES and (DOUBT.search(text) or any(_kept(_flat(s)) for s in known)):
         confident = False
-    if kind in SETTLES and any(ECHO.search(s) for s in sentences):
+    if confident and kind == REMOVED and _unfinished(list(known), erasures):
+        confident = False  # promised, asked about, denied, or done in part
+    if kind == NO_DATA and listed and not any(_plainly_nothing(s) for s in known):
+        confident = False
+    if kind in (REMOVED, NO_DATA) and (STILL_LOOKING.search(flat) or DOUBT.search(flat)):
+        confident = False
+    if kind in SETTLES and any(ECHO.search(s) for s in known):
         # Our request said back to us isn't an answer; one in a sentence of its own still is.
-        said = [s for s in sentences if _settles(kind, s)]
+        said = [s for s in known if _settles(kind, s)]
         if all(ECHO.search(s) for s in said):
             confident = False
     # Both ways of writing it: these only ever make a reading less sure.
@@ -1349,7 +1863,7 @@ def classify(
         confident = False  # only said to be possible, or they still mean to answer in the month
     if kind == PROCESSOR and NOT_PROCESSOR.search(text):
         confident = False  # "we are not acting as a processor here"
-    if kind == REFUSED and NOT_REFUSED.search(either):
+    if kind == REFUSED and (NOT_REFUSED.search(either) or not _plain_refusal(sentences, known)):
         confident = False
     if kind == ID_REQUESTED and NO_ID_WANTED.search(either):
         confident = False
@@ -1398,8 +1912,12 @@ def classify(
     )
 
 
+def _strong(scores: dict[str, float]) -> set[str]:
+    return {k for k, v in scores.items() if v >= STRONG and k not in (ACKNOWLEDGED, AUTO_REPLY)}
+
+
 def _decide(scores: dict[str, float], auto: bool) -> tuple[str, bool]:
-    strong = {k for k, v in scores.items() if v >= STRONG and k not in (ACKNOWLEDGED, AUTO_REPLY)}
+    strong = _strong(scores)
     if SENDER_ONLY in strong:
         strong -= {NO_DATA, ID_REQUESTED, CANT_IDENTIFY}
     # Pairs where one meaning explains the other.

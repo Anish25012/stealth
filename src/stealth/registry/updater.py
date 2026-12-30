@@ -108,13 +108,25 @@ def read_signed(data: bytes, signature: bytes, origin: str) -> dict[str, Any]:
 
 def cached_document(home: Path | None = None) -> dict[str, Any] | None:
     """The downloaded list, if there is one and it still checks out. Never raises."""
+    return read_cached(home)[0]
+
+
+def read_cached(home: Path | None = None) -> tuple[dict[str, Any] | None, bool]:
+    """The downloaded list, and whether that answer will hold while the files stay as they are.
+    It won't when a file that is there couldn't be read this once (another program had it open):
+    nobody should remember that there was no list. Never raises."""
     where = folder(home)
     try:
         data = (where / "brokers.json").read_bytes()
         signature = (where / "brokers.json.sig").read_bytes()
-        return read_signed(data, signature, "the downloaded copy")
-    except (OSError, RegistryError):
-        return None
+    except FileNotFoundError:
+        return None, True
+    except OSError:
+        return None, False
+    try:
+        return read_signed(data, signature, "the downloaded copy"), True
+    except RegistryError:
+        return None, True
 
 
 @dataclass(frozen=True)

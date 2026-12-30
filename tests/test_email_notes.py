@@ -18,7 +18,7 @@ from stealth.inbox import verify as v
 from stealth.inbox.verify import Response
 from stealth.mail import providers
 from stealth_app import tasks, views
-from tests.helpers import checked_by_gmail
+from tests.helpers import checked_by_gmail, form_on
 from tests.test_dashboard import app, client, demo, real  # noqa: F401
 from tests.test_inbox_safety import DELETED, ME, answers, form_email, of_type
 from tests.test_lifecycle import START, at, go_to
@@ -208,7 +208,7 @@ def test_the_address_opened_is_the_one_in_the_email(world, query, layout):  # no
 
 COPY = "copy this address into your web browser: "
 NOT_SHOWN = (
-    "This email has a link that Stealth won't show you, because it can't be sure who wrote it."
+    "This email has a link. Stealth won't let you click it, because it can't be sure who wrote it."
 )
 
 
@@ -244,6 +244,9 @@ def test_a_link_a_stranger_can_have_sent_is_not_shown_to_use(world, pages, to, l
     for page in (pages.get("/cases/acme"), pages.get("/needs"), email_page(world, pages)):
         assert NOT_SHOWN in text_of(page) and "copy this address" not in text_of(page)
         assert "Go to their website yourself instead" in text_of(page)
+        # Beside the email's words the address can be read, so that is said there.
+        said = "Its address is in the email's words, but don't copy it." in text_of(page)
+        assert said is (link in text_of(page))
 
 
 @pytest.mark.parametrize("layout", ["plain", "html"])
@@ -362,8 +365,7 @@ def test_the_person_can_say_so_on_the_companys_page(world, pages):  # noqa: F811
     deadline = world.case().deadline_on
     page = pages.get("/cases/acme").text
     assert f'<label for="o-link_confirmed">{LABEL}</label>' in unescape(page)
-    token = re.search(r'name="csrf" value="([^"]+)"', page)[1]
-    data = {"csrf": token, "outcome": "link_confirmed"}
+    data = {**form_on(page, "/cases/acme/outcome"), "outcome": "link_confirmed"}
     headers = {"origin": "http://127.0.0.1:50127"}
     assert pages.post("/cases/acme/outcome", data=data, headers=headers).status_code == 303
     assert world.case().status is Status.SENT and world.case().deadline_on == deadline

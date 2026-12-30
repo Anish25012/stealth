@@ -12,7 +12,7 @@ from stealth import autopilot
 from stealth.cases import deliveries, engine
 from stealth.cases import waiting as in_question
 from stealth.cases.fence import keep_to
-from stealth.cases.state import Case, Status, all_cases, get_case, transition
+from stealth.cases.state import Case, Status, all_cases, get_case, get_cases, transition
 from stealth.core import clock
 from stealth.core.errors import MayHaveGoneError, ProfileError, StealthError
 from stealth.core.watch import SEND_SECONDS, Stopped, Watch
@@ -397,14 +397,15 @@ def unsure(profile: Profile, *, on_the_way: bool = False) -> list[Sending]:
     answered about: they may have gone, so they are never sent again by themselves. Or,
     `on_the_way`, those being sent right now."""
     found = []
-    for row in profile.conn.execute(
+    rows = profile.conn.execute(
         "SELECT case_id, address, sent_at, raw FROM sender_request WHERE state = 'sending' "
         "ORDER BY rowid"
-    ).fetchall():
+    ).fetchall()
+    cases = get_cases(profile.conn, (row["case_id"] for row in rows))
+    for row in rows:
         started = datetime.fromisoformat(row["sent_at"]) if row["sent_at"] else None
         if deliveries.in_doubt(started) is not on_the_way:
-            case = get_case(profile.conn, row["case_id"])
-            found.append(Sending(case, row["address"], started, row["raw"]))
+            found.append(Sending(cases[row["case_id"]], row["address"], started, row["raw"]))
     return found
 
 

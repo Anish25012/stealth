@@ -42,7 +42,6 @@ from stealth.cases import deliveries, engine
 from stealth.cases.state import (
     MovedOnError,
     Status,
-    all_cases,
     find_case,
     put_back,
     transition,
@@ -68,6 +67,7 @@ from tests.helpers import (
     checked_by_gmail,
     email_broker,
     form_broker,
+    form_on,
     read_with_gmail,
     registry,
 )
@@ -276,7 +276,8 @@ def test_an_answer_that_went_late_isnt_called_a_failure(world, monkeypatch):  # 
         transition(profile.conn, case, Status.ID_REQUESTED, reason="test")
     letters = HungOnce()
     now = hang(world, monkeypatch, letters)
-    url = world.post("/cases/acme/respond").headers["location"]
+    form = form_on(world.client.get("/cases/acme").text, "/cases/acme/respond")
+    url = world.post("/cases/acme/respond", about=form["about"]).headers["location"]
     assert letters.inside.wait(30)
     now.now += STUCK_AFTER + 1
     page = words(world.client.get(url))
@@ -318,20 +319,21 @@ def test_after_a_crash_the_person_is_asked_and_nothing_goes_by_itself(cut_off):
 
 def test_a_letter_that_went_is_counted_from_the_day_it_went(cut_off):
     clock.set_time(NOON + timedelta(days=2))
-    assert cut_off.post("/cases/acme/unsure", went="yes").status_code == 303
+    mark = cut_off.unsure()
+    assert cut_off.post("/cases/acme/unsure", went="yes", email=mark).status_code == 303
     with cut_off.store.open(cut_off.id) as profile:
         case = find_case(profile.conn, "acme")
         assert case.status is Status.SENT and case.relevant_time == NOON.date()
         assert unsure.find(profile) == []
     assert outgoing(cut_off, "acme") == 1
-    cut_off.post("/cases/acme/unsure", went="no")  # an old page: it's settled already
+    cut_off.post("/cases/acme/unsure", went="no", email=mark)  # an old page: it's settled already
     cut_off.check()
     cut_off.finish()
     assert cut_off.sent_to() == ["bolt"]
 
 
 def test_a_letter_goes_again_only_when_the_person_says_so(cut_off):
-    assert cut_off.post("/cases/acme/unsure", went="no").status_code == 303
+    assert cut_off.post("/cases/acme/unsure", went="no", email=cut_off.unsure()).status_code == 303
     cut_off.check()
     cut_off.finish()
     assert sorted(cut_off.sent_to()) == ["acme", "bolt"]
@@ -348,7 +350,11 @@ def test_an_answer_cut_short_goes_again_from_its_button(world):  # noqa: F811
     clock.set_time(NOON + LATER)
     page = words(world.client.get("/cases/acme"))
     assert "Did this email go?" in page and "Send this reply" not in page
-    job = world.post("/cases/acme/unsure", went="no").headers["location"].rsplit("/", 1)[1]
+    job = (
+        world.post("/cases/acme/unsure", went="no", email=world.unsure())
+        .headers["location"]
+        .rsplit("/", 1)[1]
+    )
     assert world.state.jobs.wait(job).state == "done"
     assert world.sent_to() == ["acme"]
 
@@ -772,11 +778,14 @@ def test_off_stops_the_search_for_an_email_instead_of_a_form(profile):
     assert len(report.held) + len(report.switched) == 1
 
 
+@pytest.mark.usefixtures("held_back_features_on")
 def test_off_stops_the_web_forms(profile, monkeypatch):
+    # Forms go by themselves only on Autopilot, with the setting that is locked off for now.
+    monkeypatch.setattr(flow, "AUTO_ALLOWED", True)
+    profile.save_settings(forms="auto", autopilot=True)
     companies = [form_broker(c) for c in COMPANIES]
     for company in companies:
         engine.queue_one(profile, company, actor="you", reason="test")
-    monkeypatch.setattr(flow, "waiting", lambda *_a: all_cases(profile.conn))
     prepared = []
 
     def prepare(_profile, case, _window, _brokers):
@@ -1317,7 +1326,7 @@ def test_a_complaint_cut_short_is_asked_about(world):  # noqa: F811
     world.check()  # a check leaves it alone
     world.finish()
     assert world.sent_to() == []
-    assert world.post("/cases/acme/unsure", went="yes").status_code == 303
+    assert world.post("/cases/acme/unsure", went="yes", email=world.unsure()).status_code == 303
     with world.store.open(world.id) as profile:
         case = find_case(profile.conn, "acme")
         assert (case.status, case.complaint_on) == (Status.COMPLAINT_SENT, went_on)
@@ -1360,7 +1369,7 @@ def test_an_email_about_an_extra_address_cut_short_is_asked_about(world, went): 
     needs = words(world.client.get("/needs"))
     assert "may or may not have gone" in needs and "your other address" in needs
     assert "It went" in words(world.client.get("/cases/acme"))
-    world.post("/cases/acme/unsure", went=went)
+    world.post("/cases/acme/unsure", went=went, email=world.unsure())
     world.check()
     world.finish()
     assert world.sent_to() == (["acme"] if went == "no" else [])

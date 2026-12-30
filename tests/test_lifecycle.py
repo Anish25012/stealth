@@ -521,11 +521,13 @@ def test_a_complaint_that_went_and_couldnt_be_recorded_is_asked_about(
 
 
 def test_the_regulator_draft_for_a_complaint_made_early_claims_no_extra_time(world):
-    """A complaint can be sent by hand before the deadline has passed. The deadline is then
-    later than the complaint, and nobody was given more time."""
+    """Up to 0.5.2 a complaint could be sent by hand before the deadline had passed. The deadline
+    is then later than the complaint, and nobody was given more time."""
     world.cycle()
     go_to(date(2026, 1, 20))
-    engine.send_complaint(world.profile, world.case(), world.transport)
+    with pytest.raises(engine.ComplaintNotDueError, match="too soon"):
+        engine.send_complaint(world.profile, world.case(), world.transport)
+    engine.complained(world.profile, world.case(), was=Status.SENT, actor="you")
     go_to(date(2026, 3, 1))
     world.cycle()
     assert world.case().status is Status.ICO_READY
@@ -1194,7 +1196,7 @@ def test_a_form_link_in_an_email_that_answers_nothing_is_not_offered(world):
 def test_reading_a_reply_again_keeps_what_was_known_about_its_sender(world):
     assert _form_reply(world, "https://acme.example/erase").link
     case = world.case()
-    message_id, raw, stored = reread._latest(world.profile, case)
+    message_id, raw, stored, _came = reread._latest(world.profile, case)
     reread._keep(world.profile, message_id, reread._read(raw)[1], stored, reread.Report())
     assert views.suggestion(world.profile, case, {"acme.example"}).link
 

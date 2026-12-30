@@ -158,6 +158,8 @@ def busy_page(request: Request, exc: BusyError) -> Response:
         action=request.url.path + query,
         fields=[] if secret else fields,
         secret=secret,
+        # As it was sent: still the token of the person whose page it was on.
+        sent_with=dashboard.first(form, dashboard.CSRF_FIELD),
         final=dashboard.final_action(request.url.path, form) if posted else "",
     )
 
@@ -199,6 +201,10 @@ def error_page(request: Request, exc: BaseException) -> Response:
                 "happening, copy the details below."
             )
         details = diagnostics(exc)
+    # After an error nobody expected, it may be the profile on show that is damaged.
+    # A profile that won't unlock isn't tried again: held by another program, each
+    # try waits five seconds, and this one would hold every other page up too.
+    people = status == 500 or isinstance(exc, DatabaseKeyError) or _showing_wont_open(request)
     try:
         return dashboard.render(
             request,
@@ -209,12 +215,8 @@ def error_page(request: Request, exc: BaseException) -> Response:
             message=message,
             hint=hint,
             details=details,
-            # After an error nobody expected, it may be the profile on show that is damaged.
-            # A profile that won't unlock isn't tried again: held by another program, each
-            # try waits five seconds, and this one would hold every other page up too.
-            people=status == 500
-            or isinstance(exc, DatabaseKeyError)
-            or _showing_wont_open(request),
+            people=people,
+            nav_counts={} if people else dashboard.numbers_now(request.app.state.dashboard),
         )
     except Exception:  # the error page itself failed: fall back to plain text
         log.exception("error page failed")

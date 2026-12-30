@@ -317,8 +317,8 @@ def test_check_now_says_everything_the_tray_does():
 def test_clicking_yes_twice_is_calm(world, pages):  # noqa: F811
     forge(world)
     world.cycle()
-    answer_on_the_page(world, pages, "yes")
-    answer_on_the_page(world, pages, "yes")
+    pressed = answer_on_the_page(world, pages, "yes")
+    answer_on_the_page(world, pages, "yes", pressed)
     assert world.case().status is Status.BOUNCED
     assert [e["type"] for e in log(world)].count(waiting.BOUNCE_ANSWERED) == 1
     with pytest.raises(ProfileError):

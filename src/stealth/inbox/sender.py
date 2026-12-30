@@ -368,8 +368,16 @@ class Origin:
     proven: bool = False  # it answers our letter: threaded to it, or quoting the reference
     tied: bool = False  # it's about the request: proven, or the company's form was sent lately
     sender: str = ""  # one of the four words above, or nothing for a reply stored before them
-    addressed: bool = True  # to one of the person's own addresses
+    addressed: bool = False  # to one of the person's own addresses
     earlier: bool = False  # sent before the letter it would be an answer to went
+    # It answers the newest letter, as far as anybody can tell: only for whether that one arrived.
+    # What a reply says counts by when it was written (`earlier`), whichever letter's thread it is
+    # on: companies answer on old ones, and what they say now is about now.
+    latest: bool = False
+    named: bool = False  # it carries the newest letter's own Message-ID, which only it had
+    # An earlier version (to 0.5.2) took it to answer a question about whether a letter arrived.
+    # The question stays closed, though today's rules might ask more of the reply.
+    closed: bool = False
 
     @classmethod
     def of(cls, stored: Mapping[str, Any]) -> Origin:
@@ -378,8 +386,22 @@ class Origin:
             proven,
             bool(stored.get("tied", proven or trusted)),
             str(stored.get("sender", "")),
-            bool(stored.get("addressed", True)),
+            bool(stored.get("addressed")),
             bool(stored.get("earlier")),
+            bool(stored.get("latest")),
+            bool(stored.get("named")),
+            bool(stored.get("closed", cls.closed_before(stored))),
+        )
+
+    @staticmethod
+    def closed_before(stored: Mapping[str, Any]) -> bool:
+        """Whether the version that kept this reply took it to show that a letter arrived. (Those
+        that did kept no `named`.) `reread.check_old_replies` settles it for good."""
+        return (
+            "named" not in stored
+            and bool(stored.get("proven"))
+            and not stored.get("earlier")
+            and stored.get("sender") != FAILED
         )
 
     def stored(self) -> dict[str, object]:
@@ -390,6 +412,9 @@ class Origin:
             "addressed": self.addressed,
             "trusted": self.trusted,
             "earlier": self.earlier,
+            "latest": self.latest,
+            "named": self.named,
+            "closed": self.closed,
         }
 
     @property
@@ -400,10 +425,21 @@ class Origin:
     @property
     def counts(self) -> bool:
         """Whether Stealth may act on what it says without asking. Quoting a reference proves
-        nothing about who wrote it, so where the provider checks senders, its word is needed."""
-        if self.sender in (FAILED, UNCONFIRMED) or self.earlier:
+        nothing about who wrote it, so where the provider checks senders, its word is needed.
+        What isn't known counts as no: a reply kept before Stealth looked at who sent it is
+        checked first (`reread.check_old_replies`)."""
+        if self.sender not in (CONFIRMED, UNCHECKED) or self.earlier:
             return False  # an answer to last time's request says nothing about this one
-        return self.proven and (self.addressed or self.sender != CONFIRMED)
+        return self.proven and self.addressed
+
+    @property
+    def shows_it_arrived(self) -> bool:
+        """Whether it shows that the newest letter reached somebody. One that carries that
+        letter's Message-ID does, whoever it is to and whether or not anything vouches for it:
+        nobody else had that. One that only quotes the reference has to count by itself."""
+        if self.earlier or self.sender == FAILED:
+            return False
+        return self.named or (self.counts and self.latest)
 
     @property
     def warning(self) -> str:
@@ -414,10 +450,10 @@ class Origin:
             return "Stealth couldn't confirm who sent this."
         if self.earlier:
             return "This email was sent before your latest letter to them."
-        if self.sender == CONFIRMED and not self.addressed:
+        if not self.sender or (self.sender == UNCHECKED and not self.proven):
+            return "Stealth can't tell whether this is from them."
+        if not self.addressed:
             return "This email wasn't addressed to you."
         if self.sender == CONFIRMED and not self.tied:
             return "Stealth couldn't match this to your request."
-        if self.sender in ("", UNCHECKED) and not self.proven:
-            return "Stealth can't tell whether this is from them."
         return ""

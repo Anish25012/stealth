@@ -153,6 +153,22 @@ def message_to_read(profile: Profile, case: Case, mail: waiting.Mail | None = No
     return int(rows[0]["id"]) if rows else None
 
 
+def question(profile: Profile, case: Case, mail: waiting.Mail | None = None) -> str:
+    """Which reply a page asks the person about, and where the request stood: its buttons carry
+    this, so an answer from an old page can't be taken for one about something newer."""
+    asked = message_to_read(profile, case, mail) or 0
+    if asked and not waiting.replies(profile.conn, case, mail):
+        # Nothing waits, so nothing is asked about an email that was only filed: one that comes
+        # while the page is open doesn't change what the page asks.
+        asked = _newest_not_filed(profile, case, mail)
+    return f"{profile.id}.{case.round}.{case.status.value}.{asked}"
+
+
+def _newest_not_filed(profile: Profile, case: Case, mail: waiting.Mail | None) -> int:
+    emails = waiting.emails(profile.conn, case, mail)
+    return max((email.message_id for email in emails if not email.files_itself), default=0)
+
+
 def reading_to_show(
     profile: Profile, case: Case, mail: waiting.Mail | None = None
 ) -> Reading | None:
@@ -236,8 +252,8 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
     assert case.contact and case.last_request_on
     today = clock.local_date(jurisdiction.tz)
     if asked == "chase":
-        assert case.deadline_on
-        deadline = case.deadline_on
+        assert case.reply_by
+        deadline = case.reply_by
     else:
         deadline = deadlines.response_deadline(today, jurisdiction)
     letter = render(
@@ -247,6 +263,7 @@ def response_message(profile: Profile, case: Case, asked: str) -> EmailMessage:
         asked=asked,
         request_date=format_date(case.last_request_on),
         deadline=format_date(deadline),
+        more_time=case.has_more_time,
         **identity_context(
             person, account, extended=case.tier == "extended", details=details_for(profile, case)
         ),
@@ -371,7 +388,7 @@ def followed_up(profile: Profile, case: Case, kind: str, *, actor: str) -> Case:
         return case
     if Status.SENT not in TRANSITIONS[case.status]:
         return case
-    due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
+    due = f", reply still due {case.reply_by.isoformat()}" if case.reply_by else ""
     return transition(
         profile.conn, case, Status.SENT, actor=actor, reason=f"{FOLLOWED_UP[kind]}{due}"
     )
@@ -465,7 +482,8 @@ def follow_up_message(profile: Profile, case: Case, kind: str) -> EmailMessage:
         FOLLOW_UP_LETTERS[kind],
         ref=case.ref,
         request_date=format_date(case.last_request_on),
-        deadline=format_date(case.deadline_on) if case.deadline_on else "",
+        deadline=format_date(case.reply_by) if case.reply_by else "",
+        more_time=case.has_more_time,
         **context,
     )
     message = compose(letter, account.address, case.contact)

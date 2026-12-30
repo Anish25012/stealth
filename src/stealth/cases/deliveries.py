@@ -18,7 +18,7 @@ from datetime import datetime, timedelta
 from email.message import EmailMessage
 from typing import Any
 
-from stealth.cases.state import Case, Status, get_case
+from stealth.cases.state import Case, Status, get_case, get_cases
 from stealth.core import clock
 from stealth.core.errors import ProfileError
 from stealth.db import events
@@ -140,7 +140,14 @@ def noted(conn: Connection) -> list[Delivery]:
 def under_way(conn: Connection) -> list[Delivery]:
     """Emails on their way, or that may have gone, oldest first. Not one whose case has moved
     on another way since: whether it went no longer matters, and nothing waits for it."""
-    return [d for d in noted(conn) if d.still_fits(get_case(conn, d.case_id))]
+    return [delivery for delivery, _case in under_way_with_cases(conn)]
+
+
+def under_way_with_cases(conn: Connection) -> list[tuple[Delivery, Case]]:
+    """The same, each with its company's case."""
+    found = noted(conn)
+    cases = get_cases(conn, (d.case_id for d in found))
+    return [(d, cases[d.case_id]) for d in found if d.still_fits(cases[d.case_id])]
 
 
 def find(conn: Connection, case_id: int) -> Delivery | None:
