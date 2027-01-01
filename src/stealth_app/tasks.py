@@ -68,7 +68,7 @@ class Task:
 READINGS: dict[str, tuple[str, str]] = {
     classifier.REMOVED: ("says it has deleted your data", "removed"),
     classifier.NO_DATA: ("says it holds nothing about you", "no_data"),
-    classifier.CANT_IDENTIFY: ("says it can't find anyone by name or email", "no_data"),
+    classifier.CANT_IDENTIFY: ("says it can't find anyone by name or email", "cant_find"),
     classifier.EXTENDED: ("says it needs more time, which the law allows", "extended"),
     classifier.REFUSED: ("has refused", "refused"),
 }
@@ -278,6 +278,18 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
                 more=_case_url(case),
                 why=why,
             )
+    if reading and reading.kind == classifier.SUPPRESSED:
+        return Task(
+            f"read-{case.id}",
+            name,
+            DECISION,
+            f"{who} says your data is suppressed, which isn't the same as deleted. Read it and "
+            "say what happened.",
+            2,
+            "Read the reply",
+            _case_url(case),
+            why=why,
+        )
     if reading and reading.kind == classifier.ID_REQUESTED:
         return _identity(row, reading)
     if reading and reading.kind == classifier.FORM_REQUIRED:
@@ -574,6 +586,41 @@ def _later(case: Case, message_id: int, reading: responses.Reading | None) -> Ta
     )
 
 
+def _not_found(row: views.Row) -> Task:
+    """A company that knows people by a device ID only. There is nothing the person has to do."""
+    case, name = row.case, row.case.broker_name
+    return Task(
+        f"unfound-{case.id}",
+        name,
+        OPTIONAL,
+        f"{name} can't find you without a device ID. Nothing to do.",
+        2,
+        "See the details",
+        _case_url(case),
+        why=[row.explanation, "It isn't a refusal, so Stealth never complains because of it."],
+    )
+
+
+def _recorded_as_nothing(profile: snapshot.Snapshot, row: views.Row) -> Task:
+    """What up to 0.5.3 called "held nothing". Only the person changes what is recorded."""
+    case, name = row.case, row.case.broker_name
+    return Task(
+        f"unfound-{case.id}",
+        name,
+        OPTIONAL,
+        f"{name} is down as holding nothing, but only said it can't find you without a device ID.",
+        1,
+        "Correct it",
+        f"{_case_url(case)}/outcome",
+        {"outcome": "cant_find", "about": responses.question(profile, case, profile.mail)},
+        more=_case_url(case),
+        why=[
+            "Earlier versions of Stealth recorded this reply as holding nothing.",
+            "If you correct it, Stealth stops asking them again, as they would say the same.",
+        ],
+    )
+
+
 def _waiting_for_them(case: Case) -> bool:
     return case.status in (Status.SENT, Status.EXTENDED, Status.COMPLAINT_SENT)
 
@@ -612,7 +659,7 @@ def _look_at(mail: stuck.ToLookAt, case: Case | None) -> Task:
     )
 
 
-SETTLED = (Status.REMOVED, Status.NO_DATA, Status.ESCALATED, Status.SKIPPED)
+SETTLED = (Status.REMOVED, Status.NO_DATA, Status.CANT_FIND, Status.ESCALATED, Status.SKIPPED)
 
 
 def build(
@@ -721,6 +768,16 @@ def build(
             for row in groups[key]
             if row.case.id not in handled and (task := _for_row(profile, row, unlikely, forms))
         ]
+    found += [
+        _not_found(row)
+        for row in groups["done"]
+        if row.case.status is Status.CANT_FIND and row.case.id not in waits_later
+    ]
+    found += [
+        _recorded_as_nothing(profile, row)
+        for row in groups["done"]
+        if row.case.id not in waits_later and views.only_by_device(profile, row.case)
+    ]
     order = list(GROUPS)
     return sorted(found, key=lambda t: (order.index(t.group), t.minutes, t.company.lower()))
 

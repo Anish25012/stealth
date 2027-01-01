@@ -25,6 +25,7 @@ class Status(StrEnum):
     EXTENDED = "extended"  # the company took its two-month extension
     REMOVED = "removed"
     NO_DATA = "no_data"
+    CANT_FIND = "cant_find"  # they only know people by a device ID: nobody has said what they hold
     REFUSED = "refused"
     BOUNCED = "bounced"
     COMPLAINT_SENT = "complaint_sent"
@@ -36,7 +37,7 @@ class Status(StrEnum):
 
 S = Status
 # Anything a person can decide from a reply, reachable from every open state.
-_OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.REFUSED, S.NEEDS_YOU}
+_OUTCOMES = {S.ID_REQUESTED, S.EXTENDED, S.REMOVED, S.NO_DATA, S.CANT_FIND, S.REFUSED, S.NEEDS_YOU}
 
 TRANSITIONS: dict[Status, set[Status]] = {
     # BOUNCED, from DRAFT or QUEUED: a second letter called off, as the first was answered.
@@ -54,13 +55,17 @@ TRANSITIONS: dict[Status, set[Status]] = {
     S.ID_REQUESTED: {S.SENT, S.REPLIED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     S.EXTENDED: {S.REPLIED, S.COMPLAINT_SENT, S.ICO_READY} | _OUTCOMES,
     # Back to a reply to read when Stealth re-reads a "refusal" as something else (`reread`).
-    S.REFUSED: {S.COMPLAINT_SENT, S.ICO_READY, S.REMOVED, S.NO_DATA, S.REPLIED},
-    S.COMPLAINT_SENT: {S.REPLIED, S.BOUNCED, S.ICO_READY, S.REMOVED, S.NO_DATA, S.NEEDS_YOU},
-    S.ICO_READY: {S.ESCALATED, S.REMOVED, S.NO_DATA},
-    S.ESCALATED: {S.REMOVED, S.NO_DATA},
+    S.REFUSED: {S.COMPLAINT_SENT, S.ICO_READY, S.REMOVED, S.NO_DATA, S.CANT_FIND, S.REPLIED},
+    S.COMPLAINT_SENT: {S.REPLIED, S.BOUNCED, S.ICO_READY, S.NEEDS_YOU}
+    | {S.REMOVED, S.NO_DATA, S.CANT_FIND},
+    S.ICO_READY: {S.ESCALATED, S.REMOVED, S.NO_DATA, S.CANT_FIND},
+    S.ESCALATED: {S.REMOVED, S.NO_DATA, S.CANT_FIND},
     # A repeat request or a retry goes back to DRAFT when the person approves each send.
-    S.REMOVED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
-    S.NO_DATA: {S.DRAFT, S.QUEUED, S.AWAITING_FORM},
+    S.REMOVED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.REPLIED},  # see `reread.check_deleted`
+    # CANT_FIND: up to 0.5.3 "only by a device ID" was recorded as holding nothing.
+    S.NO_DATA: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.CANT_FIND},
+    # Never a complaint, nor the regulator, and no repeat by itself: they'd say the same.
+    S.CANT_FIND: {S.REMOVED, S.NO_DATA, S.ID_REQUESTED, S.QUEUED},
     # SENT: the company answered the letter, so it arrived after all.
     S.BOUNCED: {S.DRAFT, S.QUEUED, S.AWAITING_FORM, S.SKIPPED, S.SENT},
     S.NEEDS_YOU: {S.SENT, S.COMPLAINT_SENT, S.ICO_READY} | (_OUTCOMES - {S.NEEDS_YOU}),

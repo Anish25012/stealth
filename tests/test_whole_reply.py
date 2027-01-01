@@ -449,11 +449,11 @@ def test_the_replys_own_date_cannot_be_ahead_of_today():
     assert not settles(text)
 
 
-def test_suppressed_is_an_answer_only_where_it_already_was():
-    """The data may be kept, on a list of people to leave alone. 0.5.2 took "have/has (been)
-    suppressed" for an answer, and nothing else said with that word."""
-    assert settles("Your details have been suppressed.")
-    assert settles("We have suppressed your data.")
+def test_suppressed_is_never_an_answer_by_itself():
+    """The data may be kept, on a list of people to leave alone. Up to 0.5.3 "have/has (been)
+    suppressed" closed a case as deleted."""
+    assert not settles("Your details have been suppressed.")
+    assert not settles("We have suppressed your data.")
     assert not settles("We've suppressed your data.")
     assert not settles("Your data was suppressed.")
     assert not settles("We suppressed all of your personal data.")

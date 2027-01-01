@@ -312,7 +312,13 @@ def _replay_letter(profile: Profile, case: Case, letter: Letter, report: Report)
     case = get_case(profile.conn, case.id)
     with _at(letter.sent_at):
         if letter.kind == REQUEST:
-            if case.status in (Status.REMOVED, Status.NO_DATA, Status.BOUNCED, Status.SKIPPED):
+            if case.status in (
+                Status.REMOVED,
+                Status.NO_DATA,
+                Status.CANT_FIND,
+                Status.BOUNCED,
+                Status.SKIPPED,
+            ):
                 case = transition(profile.conn, case, Status.QUEUED, reason=REASON)
             if case.status in (Status.SENT, Status.EXTENDED):
                 _sent_again(profile, case, jurisdiction)

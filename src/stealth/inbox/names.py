@@ -217,7 +217,7 @@ def _is_people(words: list[str]) -> bool:
     return 0 < len(words) <= MAX_NAMES and all(is_name(word) for word in words)
 
 
-def _is_job(words: list[str]) -> bool:
+def is_job(words: list[str]) -> bool:
     """A job or a team: it ends in what one is called, or in whose it is ("Head of Privacy"),
     and every other word is one of theirs, or the company's own name."""
     lows = [word.lower().strip(".") for word in words]  # "Privacy Team." ends a sentence
@@ -320,7 +320,7 @@ def people_in(line: str, company: re.Pattern[str] | None = None) -> int | None:
             continue
         if words[0].lower() == "for" and is_company(" ".join(words[1:])):
             continue
-        if is_company(" ".join(words)) or _is_job(words):
+        if is_company(" ".join(words)) or is_job(words):
             continue
         if all(word.lower() in _PLACES or word.lower() == "and" for word in words):
             continue

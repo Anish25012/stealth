@@ -274,7 +274,7 @@ def test_link_expected(world):
         "shortly. Please click on the links in that email within 30 days."
     )
     world.cycle()
-    assert world.case().status is Status.SENT
+    assert world.case().status is Status.REPLIED  # it asks for something, so the person is told
     assert responses.latest_reading(world.profile, world.case()).expects_link
 
 

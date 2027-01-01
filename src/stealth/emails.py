@@ -240,7 +240,7 @@ class Missing:
 
 _OPEN = {Status.SENT, Status.EXTENDED, Status.REPLIED, Status.COMPLAINT_SENT, Status.ESCALATED}
 _SETTLED = {Status.REMOVED, Status.NO_DATA}
-_OVER = {*_SETTLED, Status.SKIPPED, Status.BOUNCED, Status.REFUSED}
+_OVER = {*_SETTLED, Status.CANT_FIND, Status.SKIPPED, Status.BOUNCED, Status.REFUSED}
 
 
 def _told(profile: Profile, case: Case, addresses: list[str]) -> set[str] | None:

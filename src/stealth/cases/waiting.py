@@ -27,6 +27,8 @@ BOUNCE_ANSWERED = "bounce_answered"  # and the person said whether that's right
 BOUNCE_FILED = "bounce_filed"  # one that is about our letter, and changes nothing
 REPLY_READ = "reply_read"  # the person opened an email that came after a case was settled
 
+BROUGHT_BACK = "brought_back"  # replies that were filed or settled, read again: to be read now
+
 TO_READ = (Status.REPLIED.value, Status.NEEDS_YOU.value)
 # While one of these is the status, a letter is out and nobody has said that it arrived.
 CAN_BOUNCE = (Status.SENT, Status.COMPLAINT_SENT)
@@ -184,20 +186,24 @@ def replies(conn: Connection, case: Case, mail: Mail | None = None) -> list[Emai
 
     A reply is dealt with when the case moves on: the person said what it meant, Stealth recorded
     a clear one, or it was answered. Using the link in a "click to confirm" email deals with
-    those emails and nothing else. One that needs nothing (an acknowledgement) never waits."""
+    those emails and nothing else. Some are brought back by name (`reread`).
+    One that needs nothing (an acknowledgement) never waits."""
     waiting: list[Email] = []
     status = Status.DRAFT.value
     newest: Email | None = None
     new: Email | None = None  # came while the case was waiting for a reply: filed, unless it moves
+    came: dict[int, Email] = {}
     for event, email in _history(conn, case, mail):
         payload = event["payload"]
         if email is not None:
-            newest = email
+            newest = came[email.message_id] = email
             if status in (*TO_READ, Status.AWAITING_FORM.value):
                 waiting += [] if email.files_itself else [email]
                 new = None
             else:
                 new = email
+        elif event["type"] == BROUGHT_BACK:
+            waiting, new = [came[i] for i in payload["messages"] if i in came], None
         elif event["type"] == LINK_CONFIRMED:
             waiting = [e for e in waiting if not (e.link and _dealt_with(e, payload))]
         elif _confirmed_by_visit(event):  # by Stealth, which opens only a link it is sure of

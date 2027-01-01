@@ -1607,7 +1607,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if first(form, "about") != responses.question(profile, case):
                 return redirect(out_of_date(form, broker_id))
             heard = case.id in waiting.later_replies(profile.conn)
-            if choice not in {value for value, _label in views.outcomes_for(case, heard=heard)}:
+            allowed = {value for value, _label in views.outcomes_for(case, heard=heard)}
+            if views.only_by_device(profile, case):
+                allowed.add("cant_find")
+            if choice not in allowed:
                 raise ProfileError("Choose one of the answers listed.")
             shown = None
             if choice == "link_confirmed":  # about the email the page named, and no other

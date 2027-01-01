@@ -539,7 +539,7 @@ def confirm(
     outcome: Annotated[
         str,
         typer.Argument(
-            help="removed, no_data, refused, id_requested, extended, info_supplied, "
+            help="removed, no_data, cant_find, refused, id_requested, extended, info_supplied, "
             "link_confirmed or escalated"
         ),
     ],
