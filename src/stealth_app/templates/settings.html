@@ -124,7 +124,7 @@
       {% for mode, label, note in [
         ("off", "Off", "you fill in web forms yourself."),
         ("show", "Fill them in and show me first", "Stealth opens the company's own form in a separate browser window, fills in only the details that company is allowed, and waits for your OK."),
-        ("auto", "Fill them in and send", "the same, and Stealth presses send when there's no robot check. A picture of every form is kept.")
+        ("auto", "Fill them in and send", "the same, and Stealth presses send when there's no robot check. This only runs while Autopilot is on. A picture of every form is kept.")
       ] %}
       <div class="choice">
         <input type="radio" name="forms" id="forms-{{ mode }}" value="{{ mode }}"
@@ -279,7 +279,7 @@
     <li>Enter this code: <span class="phone-code">{{ phone.code[:3] }} {{ phone.code[3:] }}</span></li>
   </ol>
   <p class="muted small">{% if phone.session %}A phone is connected. {% endif %}Phone view ends at {{ phone.ends_text }}.
-  The certificate's SHA-256 fingerprint, if your browser shows one: <span class="fingerprint">{{ phone.fingerprint }}</span></p>
+  The certificate's fingerprint, if your browser shows one (the longer one, if there are two): <span class="fingerprint">{{ phone.fingerprint }}</span></p>
   <form method="post" action="/phone/stop" class="button-row" data-anytime>
     {{ csrf_field(csrf) }}
     <button class="button secondary" type="submit">{{ icon("x") }} Turn off phone view</button>

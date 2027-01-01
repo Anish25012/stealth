@@ -80,7 +80,8 @@ def session(
         base = server.base_url  # type: ignore[attr-defined]
         csrf = server.dashboard.csrf  # type: ignore[attr-defined]
         page.request.post(f"{base}/demo/start", form={"csrf": csrf})
-        page.base, page.csrf = base, csrf
+        # The demo is somebody else, with a token of their own.
+        page.base, page.csrf = base, server.dashboard.csrf  # type: ignore[attr-defined]
         if slow > 1:
             context.new_cdp_session(page).send("Emulation.setCPUThrottlingRate", {"rate": slow})
         try:

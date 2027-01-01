@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import icon %}
+{% block toolbar_start %}<a class="back" href="/settings">{{ icon("arrow-left", "s") }} Settings</a>{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>
@@ -16,7 +17,7 @@
     <tbody>
     {% for item in done %}
       <tr data-autopilot="{{ item.case.broker_id }}">
-        <td>{{ item.at.astimezone().strftime("%d %b %Y, %H:%M") }}</td>
+        <td class="nowrap">{{ item.at.astimezone().strftime("%d %b %Y, %H:%M") }}</td>
         <td><a href="/cases/{{ item.case.broker_id|urlencode }}">{{ item.case.broker_name }}</a></td>
         <td>{{ item.label }}</td>
         <td>{{ item.detail }}</td>

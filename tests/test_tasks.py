@@ -72,7 +72,10 @@ def _reply_with(profile, case, urls):
 
     from stealth.cases.engine import save_message
 
-    reading = {"kind": "verify_link", "confident": True, "quote": "", "urls": urls, "proven": True}
+    reading = {
+        "kind": "verify_link", "confident": True, "quote": "", "urls": urls, "proven": True,
+        "sender": "unchecked", "addressed": True,
+    }  # fmt: skip
     save_message(
         profile,
         case,

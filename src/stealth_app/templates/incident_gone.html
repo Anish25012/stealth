@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% from "_macros.html" import icon %}
+{% block toolbar_start %}<a class="back" href="/recovery">{{ icon("arrow-left", "s") }} Something's gone wrong</a>{% endblock %}
+{% block main %}
+<section class="card">
+  <div class="empty">
+    <span class="glyph l">{{ icon("file-text", "xl") }}</span>
+    <h1>This log was deleted</h1>
+    <p>You deleted it, with its steps and notes, so there's nothing to show here.</p>
+    <p><a class="button" href="/recovery">See your other logs, or start one</a></p>
+  </div>
+</section>
+{% endblock %}

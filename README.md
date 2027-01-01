@@ -53,7 +53,8 @@ Mac. Windows is the supported platform.
 - `stealth demo`, a full fake cycle that sends no real email
 - A desktop dashboard: every company and where it stands, each one's full history, replies shown
   as plain text, a downloadable evidence pack per company, and a "Check now" button
-- Approve before send: in the desktop app, every letter waits for your OK first
+- Approve before send: without Autopilot, every letter waits for your OK in the desktop app. With
+  Autopilot on, Stealth sends letters by itself
 - A demo inside the app ("Try the demo") that sends nothing anywhere
 - Help on every screen, and error screens with details you can copy to whoever helps you
 - Light and dark mode that follow Windows, with a choice in Settings
@@ -157,7 +158,7 @@ and does more of the work for you.
 - **Leaked data can't be recalled.** Removal stops future sales, not copies already passed on.
 - **Brokers re-list people**, which is why requests repeat. Very frequent repeats could be called
   excessive under Article 12(5), so the intervals can be changed.
-- **Your data does leave your computer when you choose to send it.** Each letter goes to the company
+- **Your data does leave your computer in the letters sent to companies.** Each letter goes to the company
   it's addressed to, through your email provider.
 - **Some contacts will be out of date.** When a letter bounces, Autopilot looks once for a new
   address on the company's own website and writes again if it's surely theirs. If Stealth can't tell
@@ -305,8 +306,10 @@ before which it sends no first letters or repeats. A company you add yourself is
 straight away, with your name and email only, if Stealth found a privacy address on its own
 privacy page and the site isn't on a public scam list; otherwise it waits for you. All of it is
 listed under **Sent automatically**. With Autopilot off, it sends only letters you've approved, and complaints wait for
-your OK unless you turn on **Send complaints automatically**. Either way, ID documents, web forms,
-ICO complaints and replies it can't read stay with you. Switching Autopilot off in the middle of
+your OK unless you turn on **Send complaints automatically**. Either way, ID documents, ICO
+complaints and replies it can't read stay with you. So do web forms, unless **Settings › Web forms**
+is set to **Fill them in and send**, which only runs while Autopilot is on (form filling is held
+back in this version). Switching Autopilot off in the middle of
 a check stops it before the next email, letters you approved included: those go from the next
 check, within your daily limit. If the computer was off, it catches up
 shortly after it's next on, and the tray tells you when something needs you. Turn on **Start with

@@ -6,8 +6,9 @@
 <div class="page-head">
   <div>
     <h1>Activity</h1>
-    <p>Everything Stealth and the companies have done, newest first.</p>
+    <p>{% if shown %}The newest {{ shown }} things Stealth and the companies have done.{% else %}Everything Stealth and the companies have done, newest first.{% endif %}</p>
   </div>
 </div>
 <section class="card">{{ activity_list(activity) }}</section>
+{% if shown %}<p class="muted small">Anything older isn't listed here. For a company's whole history, open it from <a href="/cases">Requests</a>.</p>{% endif %}
 {% endblock %}

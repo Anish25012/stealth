@@ -33,7 +33,7 @@ from stealth.profiles.models import PROVIDERS, provider_account
 from stealth.profiles.store import Profile
 from stealth_app import dashboard, views
 from stealth_app.turn import STUCK_AFTER, WANT_AT_MOST, Turn
-from tests.helpers import email_broker, registry
+from tests.helpers import email_broker, form_on, registry
 from tests.test_busy import (
     COMPANIES,
     Letters,
@@ -282,7 +282,7 @@ def test_an_extra_email_that_went_keeps_its_place_and_its_copy(world):  # noqa: 
     with world.store.open(world.id) as profile:
         assert used(profile) == 2
     world.save(daily_send_limit=2)
-    assert world.post("/cases/acme/unsure", went="yes").status_code == 303
+    assert world.post("/cases/acme/unsure", went="yes", email=world.unsure()).status_code == 303
     assert outgoing(world, "acme") == before + 1
     with world.store.open(world.id) as profile:
         assert used(profile) == 2
@@ -833,6 +833,22 @@ def test_what_was_typed_in_another_box_is_still_there(live):  # noqa: F811
     assert live.evaluate("sessionStorage.getItem('stealth-typed')") is None
 
 
+@pytest.mark.parametrize("saved", ["automation", "autopilot"])
+def test_saving_one_form_in_settings_keeps_what_was_chosen_in_another(live, saved):  # noqa: F811
+    """These two are saved at once, whatever is under way: that is no reason to lose the rest."""
+    live.goto(live.base + "/settings")
+    if saved == "autopilot":
+        live.select_option("#f-hour", "7")
+    else:
+        live.fill("#f-autopilot_from", "2027-03-01")
+    live.click(f'form[action="/settings/{saved}"] button[type=submit]')
+    live.wait_for_url("**/settings?saved=**")
+    if saved == "autopilot":
+        assert live.input_value("#f-hour") == "7"
+    else:
+        assert live.input_value("#f-autopilot_from") == "2027-03-01"
+
+
 def test_a_second_press_is_dropped(live):  # noqa: F811
     live.goto(live.base + "/details")
     boxes(live, "phone").fill("020 7946 0123")
@@ -1059,7 +1075,7 @@ def in_doubt_with_a_reply(w, quoting, sender="privacy@acme.example"):
     clock.set_time(clock.now() + LATER)
     assert [u.kind for u in unsure.every(w.profile)] == [unsure.REQUEST]
     message = EmailMessage()
-    message["From"], message["To"] = sender, "sam@example.org"
+    message["From"], message["To"] = sender, "test.person@example.org"
     message["Subject"] = quoting
     message["Message-ID"] = "<helpdesk-1@acme.example>"
     message["Date"] = clock.now()
@@ -1155,7 +1171,8 @@ def test_a_button_press_that_off_stopped_isnt_still_waiting(world, monkeypatch, 
     said = []
     mail = Connects(lambda: said.append(off_page(world)))
     monkeypatch.setattr(world.ws, "mail", lambda _p: (mail, Quiet()))
-    job = job_of(world, world.post(f"/cases/acme/{path}"))
+    pressed = form_on(world.client.get("/cases/acme").text, f"/cases/acme/{path}")
+    job = job_of(world, world.post(f"/cases/acme/{path}", **{**pressed, "csrf": world.state.csrf}))
     assert mail.to == [] and job.state == "failed"
     assert NOTHING_ELSE in said[0] and "still waiting" not in said[0]
     assert "wasn't sent" in job.error and "press its button again" in job.hint
@@ -1280,7 +1297,7 @@ def test_a_code_a_sheet_and_an_im_sure_tick_are_never_kept(live):  # noqa: F811
             input.checked = true;
           });
           keepTyped(null);
-          return JSON.parse(sessionStorage.getItem("stealth-typed")).kept;
+          return JSON.parse(sessionStorage.getItem("stealth-typed")).kept["/details"];
         }"""
     )
     assert kept == [["/made-up street", "x"]]

@@ -36,7 +36,7 @@ from stealth_app import snapshot, views
 
 QUICK, DECISION, OPTIONAL = "quick", "decision", "optional"
 GROUPS: dict[str, tuple[str, str]] = {
-    QUICK: ("Quick clicks", "About a minute each."),
+    QUICK: ("Quick clicks", "Stealth has done the work and needs your OK."),
     DECISION: ("Needs a decision", "Only you can judge these."),
     OPTIONAL: ("Optional", "Nothing is lost if you leave these."),
 }
@@ -56,7 +56,8 @@ class Task:
     why: list[str] = field(default_factory=list)  # behind "Why am I seeing this?"
     more: str = ""  # a second, quieter link: the company's page
     other: str = ""  # a second button, for the other answer to a question...
-    other_post: dict[str, str] = field(default_factory=dict)  # ...posted to the same place
+    other_post: dict[str, str] = field(default_factory=dict)  # ...what it posts...
+    other_href: str = ""  # ...and where, if not to the same place
 
     @property
     def time(self) -> str:
@@ -179,6 +180,11 @@ def _why(row: views.Row, reading: responses.Reading | None) -> list[str]:
     return lines
 
 
+def _place_of(profile: Profile, address: str) -> str:
+    """Where an address is on Your details, by its place in the list: never the address itself."""
+    return f"/details#email-{profile.person().emails.index(address) + 1}"
+
+
 def _who(name: str, reading: responses.Reading | None) -> str:
     """Whose words these are: the company's only when something says so."""
     if reading is None or reading.origin.counts or reading.origin.sender == sender.CONFIRMED:
@@ -233,7 +239,7 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
             "email addresses, add them to Your details so Stealth can ask about those too.",
             3,
             "Add an address",
-            "/details",
+            "/details#add-email",
             more=_case_url(case),
             why=why,
         )
@@ -265,7 +271,10 @@ def _about(profile: Profile, row: views.Row, reading: responses.Reading | None) 
                 1,
                 "Yes, that's right",
                 f"{_case_url(case)}/outcome",
-                {"outcome": outcome},
+                {
+                    "outcome": outcome,
+                    "about": responses.question(profile, case, snapshot.of(profile).mail),
+                },
                 more=_case_url(case),
                 why=why,
             )
@@ -350,10 +359,16 @@ def _identity(row: views.Row, reading: responses.Reading | None) -> Task:
     )
 
 
-def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set[int]) -> Task:
+def _for_row(
+    profile: Profile, row: views.Row, unlikely: Skip | None, forms: set[int]
+) -> Task | None:
+    """None when it turns out that nothing waits on the person."""
     case, name, status = row.case, row.case.broker_name, row.case.status
     plain = [f"Status: {row.info.label}.", row.explanation]
     if row.info is views.MAY_NOT_HAVE_ARRIVED:
+        snap = snapshot.of(profile)
+        asked = waiting.unsure_bounce(snap.conn, case, snap.mail)
+        about = {"about": waiting.bounce_question(profile.id, asked)}
         return Task(
             f"arrived-{case.id}",
             name,
@@ -363,11 +378,11 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
             1,
             "Yes, it bounced",
             f"{_case_url(case)}/bounce",
-            {"bounced": "yes"},
+            {"bounced": "yes", **about},
             why=plain,
             more=_case_url(case),
             other="No, ignore it",
-            other_post={"bounced": "no"},
+            other_post={"bounced": "no", **about},
         )
     if row.info is views.COMPLAINT_WAITING:
         return Task(
@@ -384,6 +399,26 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
         link = responses.link_to_confirm(profile, case, snapshot.of(profile).mail)
         if link:
             return _confirm_form(profile, case, link, plain)
+        if flow.may_have_gone(profile, case, _history(profile, case)):
+            url = f"/forms/{quote(case.broker_id)}"
+            return Task(
+                f"form-{case.id}",
+                name,
+                DECISION,
+                f"Your form to {name} may have gone. Check for an email from them.",
+                2,
+                "It went",
+                url + "/went",
+                post={"answer": "went"},
+                other="It didn't go",
+                other_post={"answer": "not-gone"},
+                other_href=url + "/not-gone",
+                why=[
+                    "The form was being sent, and the page didn't clearly say it had arrived.",
+                    "Stealth won't fill it in again unless you say it didn't go.",
+                ],
+                more=_case_url(case),
+            )
         reason = unlikely(case) if unlikely else None
         if reason:
             return Task(
@@ -397,21 +432,16 @@ def _for_row(profile: Profile, row: views.Row, unlikely: Skip | None, forms: set
                 why=[reason, *plain],
             )
         if case.id in forms:
-            url = f"/forms/{quote(case.broker_id)}"
-            latest = next(
-                (
-                    e
-                    for e in reversed(_history(profile, case))
-                    if e["type"] in {"form_blocked", "form_ready", "form_attempt", "form_filled"}
-                ),
-                None,
-            )
-            if latest and latest["type"] == "form_blocked":
+            url, history = f"/forms/{quote(case.broker_id)}", _history(profile, case)
+            if flow.goes_by_itself(profile, case, history):
+                return None
+            trouble = flow.trouble(profile, case, history)
+            if trouble:
                 return Task(
                     f"form-{case.id}",
                     name,
                     DECISION,
-                    f"{name}'s form needs you: {latest['payload']['reason']}",
+                    f"{name}'s form needs you: {trouble}",
                     5,
                     "Open the form",
                     url,
@@ -507,7 +537,7 @@ def _later(case: Case, message_id: int, reading: responses.Reading | None) -> Ta
     name = case.broker_name
     who = _who(name, reading)
     unread = " Stealth couldn't read the email." if reading and reading.unreadable else ""
-    why = [f"Status: {views.STATUS[case.status].label}."]
+    why = [f"Status: {views.plain_info(case.status, by_form=case.method == 'form').label}."]
     if reading and reading.kind != classifier.UNKNOWN and not reading.unreadable:
         why.append(f"Stealth's reading of the email: {reading.label.lower()}.")
     if case.status is Status.BOUNCED:
@@ -669,7 +699,7 @@ def build(
                     + action,
                     5,
                     "Connect it",
-                    "/details",
+                    _place_of(profile, item.missing[0]),
                     why=[classifier.LABELS[classifier.SENDER_ONLY] + "."],
                 )
             )
@@ -687,9 +717,9 @@ def build(
             handled.add(case_id)
     for key in ("you", "problem"):
         found += [
-            _for_row(profile, row, unlikely, forms)
+            task
             for row in groups[key]
-            if row.case.id not in handled
+            if row.case.id not in handled and (task := _for_row(profile, row, unlikely, forms))
         ]
     order = list(GROUPS)
     return sorted(found, key=lambda t: (order.index(t.group), t.minutes, t.company.lower()))

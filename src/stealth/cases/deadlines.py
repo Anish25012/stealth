@@ -17,6 +17,15 @@ def add_months(start: date, months: int) -> date:
     return date(year, month, min(start.day, last_day))
 
 
+MORE_TIME = timedelta(days=14)
+
+
+def after_confirming(day: date) -> date:
+    """The last day before a complaint can go to a company whose confirmation link the person
+    used on `day`: only then did it have a request it could act on."""
+    return day + MORE_TIME
+
+
 def _after(start: date, months: int, days: int) -> date:
     return add_months(start, months) + timedelta(days=days)
 

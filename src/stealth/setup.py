@@ -30,6 +30,7 @@ def new_profile(
     *,
     consent: Consent | None = None,
     check_mail: bool = True,
+    setting_up: bool = False,
 ) -> tuple[str, str]:
     """Create a profile and return (profile id, recovery code). The code is shown only once."""
     if check_mail:
@@ -37,8 +38,10 @@ def new_profile(
     profile_id, code = store.create()
     with store.open(profile_id) as profile:
         profile.save_person(person)
+        # New profiles run themselves (stealth.autopilot). Saved before the mailbox is: the daily
+        # check passes over a profile with no mailbox, and one that is still being set up.
+        profile.save_settings(autopilot=True, setting_up=setting_up)
         profile.save_mail_account(account, password=password)
-        profile.save_settings(autopilot=True)  # new profiles run themselves (stealth.autopilot)
         if consent is not None:
             profile.record_consent(
                 person.display_name,

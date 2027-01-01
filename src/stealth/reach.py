@@ -1,4 +1,7 @@
-"""Try a published privacy contact once before asking someone to fill in a form."""
+"""Try a published privacy contact once before asking someone to fill in a form.
+
+Never while a form for the company is waiting for the person, on its way, or may have gone: they
+would get two requests, and the question about the form would be lost."""
 
 import time
 from dataclasses import dataclass, field
@@ -12,6 +15,7 @@ from stealth.core.errors import StealthError
 from stealth.core.watch import Stopped, Watch
 from stealth.db import events
 from stealth.db.connection import one_step
+from stealth.forms import flow
 from stealth.profiles.store import Profile
 from stealth.registry.loader import Broker
 
@@ -24,6 +28,18 @@ class Report:
     held: list[str] = field(default_factory=list)
 
 
+def _due(profile: Profile, case: Case) -> bool:
+    if not (
+        case.status is Status.AWAITING_FORM
+        and case.tier == "core"
+        and case.method == "form"
+        and case.category != "people-search"
+    ):
+        return False
+    history = events.for_case(profile.conn, case.id)
+    return not (any(e["type"] == EVENT for e in history) or flow.pending(profile, case, history))
+
+
 def due(profile: Profile) -> list[Case]:
     """Cases a live check would look up. A preview never reads a website.
 
@@ -32,15 +48,7 @@ def due(profile: Profile) -> list[Case]:
     today = clock.local_date(engine.jurisdiction_of(profile).tz)
     if not autopilot.sends_letters(profile.settings(), today):
         return []
-    return [
-        case
-        for case in all_cases(profile.conn)
-        if case.status is Status.AWAITING_FORM
-        and case.tier == "core"
-        and case.method == "form"
-        and case.category != "people-search"
-        and not any(e["type"] == EVENT for e in events.for_case(profile.conn, case.id))
-    ]
+    return [case for case in all_cases(profile.conn) if _due(profile, case)]
 
 
 def _try_email(
@@ -64,6 +72,8 @@ def _try_email(
             }
             try:
                 with one_step(profile.conn):
+                    if flow.pending(profile, case):
+                        return None  # a form was filled in while their website was being read
                     events.append(
                         profile.conn, EVENT, case_id=case.id, actor=autopilot.ACTOR, **evidence
                     )

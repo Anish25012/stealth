@@ -10,7 +10,8 @@
     {{ "its" if waiting|length == 1 else "their" }} letter didn't mention it.</p>
   </div>
 </div>
-<form method="post" action="/details/follow-up" data-alone>
+{% if added %}<div class="notice good" role="status">{{ icon("circle-check") }}<p>{{ added }}</p></div>{% endif %}
+<form method="post" action="/details/follow-up" data-alone autocomplete="off">
   {{ csrf_field(csrf) }}
   <section class="card" aria-labelledby="fu-h">
     <h2 id="fu-h">Send a short follow-up</h2>
@@ -22,7 +23,7 @@
       {% for item in waiting %}
       {% for address in item.addresses %}
       {% set id = item.case.id ~ "-" ~ loop.index %}
-      <li><label class="row" for="fu-{{ id }}">
+      <li id="fur-{{ id }}"><label class="row" for="fu-{{ id }}">
         <input type="hidden" name="shown" value="{{ item.case.id }}|{{ address }}">
         <input type="checkbox" id="fu-{{ id }}" name="pair" value="{{ item.case.id }}|{{ address }}" checked>
         <span class="row-main">

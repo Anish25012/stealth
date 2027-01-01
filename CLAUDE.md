@@ -37,7 +37,7 @@ The secret is in Google Cloud › Google Auth Platform › Clients › "Stealth 
 ## Checks (run before every commit)
 
 ```
-pytest -W ignore            # ~600 tests; test_visual needs Edge or Chrome installed
+pytest -W ignore            # ~7,400 tests, about an hour with -n 4; test_visual needs Edge or Chrome
 ruff check .
 ruff format --check .
 mypy
@@ -102,8 +102,9 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   for the country code and the first letter already had it. Complaints go only for real
   refusals: "we can only find people by a device ID" (`classifier.CANT_IDENTIFY`) is held
   nothing (Article 11), never a complaint. Phone numbers in letters are always international
-  (`render.international`). A bounce counts by itself only if it carries our letter's Message-ID
-  or reference (`processor.Matcher.match_bounce`). Any other about the company's present address
+  (`render.international`). A bounce counts by itself only if it carries our letter's Message-ID,
+  or our reference while only one letter has ever gone to that address
+  (`processor.Matcher.match_bounce`). Any other about the company's present address
   is one question under Needs you ("Yes, it bounced" / "No, ignore it", or `stealth bounce`),
   however many come; until it's answered, or a reply answers our letter, nothing goes to them and
   there is no "ready for the ICO" (`cases/waiting.unsure_bounce`). "No" stands until another
@@ -122,11 +123,24 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   Companies the person adds (`custom/autosend.py`, issue #11) are written to straight away only if
   all four checks pass (own privacy/contact page; the company's or a known parent's domain; a
   privacy contact; not on PhishTank/OpenPhish, checked locally), with name and email only
-  (`engine._details`); otherwise they wait under Needs you with the reason. Still the person's: ID documents, web forms/CAPTCHAs, deleting old accounts
+  (`engine._details`); otherwise they wait under Needs you with the reason. A sales or press
+  address is never the privacy contact, and "Data Protection Officer" counts only in the
+  address's own sentence. Still the person's: ID documents, web forms/CAPTCHAs, deleting old accounts
   not marked Delete, replies Stealth can't read confidently, ICO complaints, extended-tier letters.
+- Nothing is sent while setup is unfinished (setting `setting_up`): the daily check and "Check
+  now" say "Setup is not finished". With Autopilot on, automatic first letters start the day
+  after setup (`autopilot_from`), and the last setup page says so.
+- A page acts only on what it showed. A form carries what it is about (`responses.question`,
+  `about`) and a token bound to the person it was made for (`State.token_for`); the server
+  refuses one that is out of date or another person's (`dashboard.out_of_date`), and says so.
+  Ticks are named for their own company, so Back can't move one to the next row.
 - With Autopilot off, approve-before-send applies in the desktop app; the CLI's
   `send --live --yes` counts as approval. Complaints wait too (Needs you, or
   `stealth complain <id>`), unless "Send complaints automatically" (`auto_complaints`) is on.
+- A tick taken off a letter on the approve page is kept (setting `held_back`, saved by
+  `POST /approve/hold`) until the person puts it back. Nothing approves a held letter
+  (`engine.approve`): not the button, the command line or Autopilot. Only the tick itself
+  lets it go. A new letter to a company always starts ticked (`state._not_held`).
 - Switching Autopilot off stops whatever is being sent at that moment, emails the person
   approved included: those stay approved, go from the next check within the daily limit, and the
   page says how many wait
@@ -137,8 +151,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   until the person answers ("It went" files the copy as of when it was sent). Nothing more of any
   kind is handed over in that check (`Watch.in_doubt`), and the daily check looks again in half an
   hour, so a line that keeps dropping asks about one more company each time. An answer names the
-  email it is about. A reply with that email's Message-ID, or one that quotes the reference of a
-  company sent nothing but that first letter, shows that it went.
+  email it is about. An email that carries that email's own Message-ID shows that it went, unless
+  its sender checks failed; one that only quotes the reference shows it only if it counts by
+  itself (`sender.Origin.shows_it_arrived`). "It went" then reads what has come from that company
+  since as a daily check would (`unsure.it_went`), and stored mail read again goes by the daily
+  check's own bounce rule (`processor.bounce_decision`).
 - macOS is untested and its window smoke check may fail (issue #1). Don't fix unless asked.
 - Other countries (EU/EEA, Switzerland, California, Canada, Australia) get lighter, clearly
   labelled letters. Quebec isn't covered.
@@ -177,8 +194,16 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   item, in "Quick clicks", "Needs a decision" and "Optional" (not counted in the sidebar), with
   a one-by-one mode and the detail behind "Why am I seeing this?".
 - Replies settle a case by themselves only on clear, specific wording about that request, from
-  a proven reply; the exact sentence, message and scores are kept (`auto_settled` event), and
-  the company stays in the usual 60/90-day re-check. "We only searched the address you wrote
+  a proven reply, and from 0.5.3 only when every sentence the company wrote is understood
+  (`inbox/understood.py`, `inbox/names.py`, `inbox/words.txt`): a promise, a question, half an
+  answer, hidden text or a line Stealth can't make out leaves it as one click under Needs you.
+  The exact sentence, message and scores are kept (`auto_settled` event), and
+  the company stays in the usual 60/90-day re-check. A "refused" reading is sure only if one
+  sentence plainly refuses this request, as fact, and nothing in the reply says the data is gone
+  or was never held (`classifier._plain_refusal`): talk of refusing ("no fee unless a request is
+  manifestly unfounded") never sends a complaint. One rule says whether a complaint may go, for
+  the page's button, its route and its job, the daily check and the CLI
+  (`engine.why_no_complaint`). "We only searched the address you wrote
   from" (`classifier.SENDER_ONLY`) is never "held nothing": Stealth writes again from each
   other address whose mailbox the person connected for that (`stealth/senders.py`).
 - Confirmation links (`inbox/verify.py`): any link, direct or through an email service, is opened
@@ -217,7 +242,9 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
     just before the visit (`link_opening`), and the case waits under Needs you until it works.
     Links and tokens are never logged. "I've confirmed it myself" is offered only while such an
     email waits, and deals with that email only: the case goes back to what it was waiting for,
-    deadline unchanged, or stays with the person if another reply waits (`cases/waiting.replies`).
+    or stays with the person if another reply waits (`cases/waiting.replies`). The deadline is
+    unchanged, but no complaint goes or is offered until 14 days after the press, once in a round
+    (`deadlines.MORE_TIME`, `cases.more_time_until`, `Case.reply_by`).
 - Reading an email never stops or freezes the check (`inbox/parsing.py` has the limits). Every
   email is remembered once read (`unreadable_mail`: a fingerprint of the whole email, never the
   Message-ID its sender chose, and the mailbox's own name for it) and not downloaded again. The
@@ -267,6 +294,18 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   code (`flow.AUTO_ALLOWED`) until a second safety review: see HANDOFF.md. A robot check
   is never touched: the person ticks it and sends. Never automatic: ID, photos, a signature,
   paying, creating an account, agreeing to marketing, ICO complaints.
+- The form window's only way out is a gate Stealth owns (`forms/gate.py`): HTTPS only, to the
+  company's own domains, at public addresses it looked up and pinned; the robot check's own
+  hosts only while the page has one. It is open while the page loads, shut (every connection
+  cut) from just before the first character is typed until "Send it", then open for one
+  submission, whose fields must match what was in the form when the picture was taken
+  (`window._submission`). With a robot check, the person is let through to it by a button
+  (`flow.hand_over`), and the same one-submission rule holds. A loopback site is reachable only
+  with `demo_origin`, which only the demo workspace passes (`tests/test_forms_gate.py`).
+- A form that may have gone: `form_attempt` is recorded before the gate opens for sending. Until
+  there is a clear receipt (`forms/receipt.py`), or Stealth knows that nothing left, the form
+  "may have gone": it is never filled in or sent again by itself, and Needs you asks "It went" or
+  "It didn't go". Only "It didn't go" (`form_unsent`) allows another try.
 - **Held back since 0.5.0, for everyone:** filling in web forms at all (`flow.AVAILABLE`), links
   that go through another site (`verify.RELAYS_ALLOWED`), pressing a confirm button
   (`verify.PRESS_ALLOWED`) and, from 0.5.1, links in an email tied to the person only by a web
@@ -275,7 +314,10 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   none of the main list's forms, so all four are still `False` in code and nothing in the app
   sets them; each case goes to Needs you instead. Their own tests switch them on with the
   `held_back_features_on` fixture; `tests/test_held_back.py` proves what ships. Don't switch one
-  on without a review that passes it: HANDOFF.md has what each failed on.
+  on without a review that passes it: the maintainer has what each failed on. For 0.5.3 the web
+  forms were made safer (the gate, receipts, "may have gone") and reviewed a fourth time, and
+  failed again, so `flow.AVAILABLE` is still `False`; a form kept on another company's site has
+  a switch of its own, also `False` (`flow.OTHER_SITES_ALLOWED`).
   With them: the "Open the link" button under Needs you (`tasks.LINK_BUTTON`), which could
   offer a forged email's link. No link from an email goes on a button until that is redone.
 - US-only people-search forms with no scan hit are "Unlikely to have you" (`relevance.py`):

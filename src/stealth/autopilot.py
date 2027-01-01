@@ -7,9 +7,10 @@ With Autopilot on, the daily check (in the desktop app) does without asking:
 - formal complaints after a missed deadline or a refusal (the inbox, spam included, is read
   first, so a reply that arrived late still counts).
 
-Still the person's, even on Autopilot: anything involving ID documents, web forms, deleting old
-accounts they haven't marked Delete, replies Stealth can't read with confidence, ICO complaints
-(the ICO only takes them through its own website), and letters to optional (extended) companies.
+Still the person's, even on Autopilot: anything involving ID documents, web forms (unless they
+chose to have those sent by themselves: `stealth.forms.flow`), deleting old accounts they
+haven't marked Delete, replies Stealth can't read with confidence, ICO complaints (the ICO only
+takes them through its own website), and letters to optional (extended) companies.
 
 It answers or chases a company once per request (see `followups`): polite pushback on an ID
 request that names no documents, the first letter's details when asked for more, a chase when a
@@ -92,8 +93,14 @@ def complaints_automatic(settings: Settings) -> bool:
 
 
 def handles_draft(settings: Settings, case: Case) -> bool:
-    """A draft Autopilot will send by itself: core companies only. Optional ones still ask."""
-    return settings.autopilot and case.status is Status.DRAFT and case.tier == "core"
+    """A draft Autopilot will send by itself: core companies only. Optional ones still ask, and
+    so does one the person unticked on the approve page: that waits until they tick it again."""
+    return (
+        settings.autopilot
+        and case.status is Status.DRAFT
+        and case.tier == "core"
+        and case.broker_id not in settings.held_back
+    )
 
 
 def queued_it(profile: Profile, case: Case) -> bool:

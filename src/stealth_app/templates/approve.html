@@ -18,7 +18,7 @@
   <span class="glyph l tone-good">{{ icon("circle-check", "l") }}</span>
   <div>
     <h2 id="started-h">Stealth is set up</h2>
-    <p class="muted">{% if letters %}Your first {{ "letter is" if letters|length == 1 else letters|length ~ " letters are" }} written and waiting below. Approve them and your requests are on their way.{% else %}Stealth will write your first letters at its next daily check.{% endif %}</p>
+    <p class="muted">{% if letters %}Your first {{ "letter is" if letters|length == 1 else letters|length ~ " letters are" }} written and waiting below. Approve them and your requests are on their way.{% elif autopilot_sends %}Autopilot sends your first {{ "letter" if autopilot_sends == 1 else autopilot_sends ~ " letters" }} by itself, {{ autopilot_when }}, within your daily limit. {{ "It doesn't" if autopilot_sends == 1 else "They don't" }} need your OK.{% else %}Stealth will write your first letters at its next daily check.{% endif %}</p>
   </div>
 </section>
 {% endif %}
@@ -26,18 +26,20 @@
 <div class="notice" role="status">{{ icon("info") }}<div>{% for line in gone %}<p>{{ line }}</p>{% endfor %}</div></div>
 {% endif %}
 {% if letters %}
-<form method="post" action="/approve" data-alone>
+<form method="post" action="/approve" data-alone data-hold="/approve/hold" autocomplete="off">
   {{ csrf_field(csrf) }}{% if came_from %}<input type="hidden" name="from" value="{{ came_from }}">{% endif %}
   <fieldset class="card flush letters">
     <legend class="visually-hidden">Letters to approve</legend>
+    {# Each row is named for its case, not its place: a list that changes while the person is
+       away must not hand one company's tick to another. #}
     {% for case, letter in letters %}
-    <article class="letter" aria-labelledby="l-{{ loop.index }}">
+    <article class="letter" aria-labelledby="l-{{ case.id }}">
       <div class="choice">
-        <input type="checkbox" id="b-{{ loop.index }}" name="broker" value="{{ case.broker_id }}" checked>
-        <label for="b-{{ loop.index }}">
+        <input type="checkbox" id="b-{{ case.id }}" name="broker" value="{{ case.broker_id }}"{% if case.broker_id not in held %} checked{% endif %}>
+        <label for="b-{{ case.id }}">
           {{ avatar(case.broker_name) }}
           <span class="row-main">
-            <strong class="row-title" id="l-{{ loop.index }}">{{ case.broker_name }}</strong>
+            <strong class="row-title" id="l-{{ case.id }}">{{ case.broker_name }}</strong>
             <span class="row-text">To {{ case.contact }}</span>
           </span>
         </label>
@@ -76,7 +78,7 @@
   <div class="empty">
     <span class="glyph l tone-good">{{ icon("mail-open", "xl") }}</span>
     <h2>Nothing to approve</h2>
-    <p>When Stealth has new letters ready, they'll appear here first.</p>
+    <p>{% if settings and settings.autopilot %}Only a letter that needs your OK appears here. Autopilot sends the others by itself.{% else %}When Stealth has new letters ready, they'll appear here first.{% endif %}</p>
     <p><a class="button secondary" href="/">Back to the dashboard</a></p>
   </div>
 </section>

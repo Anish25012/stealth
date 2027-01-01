@@ -5,7 +5,7 @@
 <div class="page-head">
   <div>
     <h1>Needs you</h1>
-    <p>{% if waiting %}{{ waiting }} thing{{ "" if waiting == 1 else "s" }} only you can do, about {{ minutes }} minute{{ "" if minutes == 1 else "s" }} in all. Stealth handles the rest.{% elif tasks %}Nothing you have to do. A few optional things are below.{% else %}You're all caught up.{% endif %}</p>
+    <p>{% if waiting %}{{ waiting }} thing{{ "" if waiting == 1 else "s" }} only you can do, about {{ minutes }} in all. Stealth handles the rest.{% elif tasks %}Nothing you have to do. A few optional things are below.{% else %}You're all caught up.{% endif %}</p>
   </div>
   {% if waiting > 1 %}
   <div class="actions"><a class="button" href="/needs/one">{{ icon("circle-check") }} Do these one by one</a></div>
@@ -42,7 +42,7 @@
 <p>Stealth reads every reply and deals with the clear ones itself: "we've deleted your data",
 "we hold nothing", "we need more time", and "we've received your request". What's left is
 here, with the quickest first.</p>
-<p><strong>Quick clicks</strong> take about a minute: Stealth has done the work and needs your
+<p><strong>Quick clicks</strong> are the short ones: Stealth has done the work and needs your
 OK. <strong>Needs a decision</strong> are things only you can judge, such as whether to send a
 company a copy of your ID. <strong>Optional</strong> can be left alone: nothing is lost.</p>
 <p>Stealth never sends ID, photos or a signature, never pays, never creates an account, never

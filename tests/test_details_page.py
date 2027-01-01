@@ -142,7 +142,7 @@ def test_adding_an_email_offers_one_follow_up_and_never_sends_it_twice(client, d
         expected = [item.case.broker_name for item in emails.missing(profile)]
         assert expected == []  # every letter so far names the only address
     added = add(client, "email", NEW)
-    assert added.headers["location"] == "/details/follow-up"  # the address stays out of the URL
+    assert added.headers["location"] == "/details/follow-up?note=added"  # never the address
     with opened(demo) as profile:
         waiting = emails.missing(profile)
         assert waiting

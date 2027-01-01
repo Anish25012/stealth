@@ -23,7 +23,7 @@ from stealth.core.errors import ProfileError
 from stealth.inbox import sender
 from stealth.profiles.store import Profile
 from stealth_app import snapshot
-from stealth_app.views import MAY_NOT_HAVE_ARRIVED, STATUS, StatusInfo, status_info
+from stealth_app.views import MAY_NOT_HAVE_ARRIVED, StatusInfo, plain_info, status_info
 
 MONTH_NAMES = [
     "January",
@@ -325,7 +325,7 @@ def build(profile: Profile, month: Month) -> Monthly:
             if not during(at):
                 continue
             if before == Status.AWAITING_FORM and after == Status.SENT:
-                news[case_id].append((at, 2, "You filled in their web form"))
+                news[case_id].append((at, 2, "Their web form was sent"))
             elif after in HAPPENED:
                 news[case_id].append((at, 2, HAPPENED[after]))
                 confirmed += after in CONFIRMED
@@ -368,7 +368,11 @@ def build(profile: Profile, month: Month) -> Monthly:
         # This month's report is about now, so it says what every other page says now: a
         # missed deadline is "Deadline passed" and needs the person. A finished month keeps
         # the plain status it ended on, so its report never changes.
-        info = status_info(case, today, settings) if so_far else STATUS[status]
+        info = (
+            status_info(case, today, settings)
+            if so_far
+            else plain_info(status, by_form=case.method == "form")
+        )
         at_the_end = None if so_far else until
         if (
             status in waiting.CAN_BOUNCE

@@ -34,6 +34,7 @@ from stealth.custom.policy_fetch import Page
 from stealth.devmail.forms_site import FormsSite
 from stealth.devmail.servers import LocalImap, LocalSmtp
 from stealth.devmail.sites import LocalPeopleSearch, demo_fetch
+from stealth.forms import flow
 from stealth.forms.flow import Prepared
 from stealth.forms.window import FormWindow
 from stealth.mail.base import Mailbox, Transport
@@ -180,6 +181,27 @@ class Workspace(Protocol):
     def close(self) -> None: ...
 
 
+def forget(ws: Workspace, profile: Profile | None = None) -> None:
+    """Close the form that is open for the person, and note that it was. `profile` is the one
+    already open, if there is one."""
+    previous, ws.review = ws.review, None
+    if previous is None:
+        return
+    try:
+        if profile is not None and profile.id == previous.profile_id:
+            flow.let_go(profile, previous.item)
+        else:
+            with ws.store.open(previous.profile_id) as theirs:
+                flow.let_go(theirs, previous.item)
+    except Exception:
+        # Such as a check writing at this moment. The form then still counts as waiting, or as
+        # "may have gone", and the person is asked. A setting already saved must not look as if
+        # it failed.
+        log.warning("couldn't note that a web form was closed", exc_info=True)
+    finally:
+        previous.item.window.close()
+
+
 class RealWorkspace:
     demo = False
 
@@ -241,9 +263,7 @@ class RealWorkspace:
         return GmailSignups(mailbox.session)
 
     def close(self) -> None:
-        if self.review:
-            self.review.item.window.close()
-            self.review = None
+        forget(self)
         if self._window is not None:
             self._window.close()
             self._window = None
@@ -328,9 +348,7 @@ class DemoWorkspace:
         return FixedSignups(demo_messages(clock.local_date("Europe/London")))
 
     def close(self) -> None:
-        if self.review:
-            self.review.item.window.close()
-            self.review = None
+        forget(self)
         if self._window is not None:
             self._window.close()
             self._window = None

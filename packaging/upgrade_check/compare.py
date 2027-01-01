@@ -1,6 +1,7 @@
 """Say what the update did to the made-up profiles, and stop the build if it did harm.
 
-    python packaging/upgrade_check/compare.py <out folder> [<released version> <new version>]
+    python packaging/upgrade_check/compare.py [--same] <out folder>
+                                              [<released version> <new version>]
 
 Reads what the other scripts wrote: the history (`seed.json`), each profile before the first
 day (`before.json`, and `restored.json` just after the update), after one day with the released
@@ -9,7 +10,11 @@ emails it sent in `old/sent.json`), and after the same day with the new version 
 identical copy (`after-new.json`, `new/sent.json`). Needs nothing of Stealth's.
 
 Prints every email the new version sent, in full, and how that differs from the released
-version's day. Differences are printed for a person to judge. These are failures:
+version's day. Every difference in what the two versions sent, and in how they left a company, is
+marked "DIFFERENT" where it is found and listed again at the very end, for a person to judge. With
+`--same`, for a release that must change nothing, any of them is a failure too.
+
+These are always failures:
 
 - a profile that didn't open, lost a case, an event or an email, or wasn't checked today;
 - a formal complaint to a company that already had this round's;
@@ -26,12 +31,15 @@ from __future__ import annotations
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 SETTLED = {"removed", "no_data", "skipped", "ico_ready", "escalated"}
+STATE = ("status", "round", "contact", "deadline_on", "next_action_on", "complaint_on")
 FORM_EVENTS = {"form_filled", "form_attempt", "form_ready", "form_blocked"}
 RULE = "=" * 78
+LOUD = "!" * 78
 
 
 def read(path: Path) -> Any:
@@ -70,12 +78,17 @@ INSIDE = re.compile(r"/(?![/\\])")  # a path inside the app: "//host" and "/\\ho
 class Checks:
     def __init__(self) -> None:
         self.failures: list[str] = []
+        self.differences: list[str] = []  # between the two versions: right or wrong, not to miss
 
     def __call__(self, ok: bool, what: str, detail: object = "") -> None:
         line = what if not detail else f"{what}: {detail}"
         print(("  ok    " if ok else "  FAIL  ") + line)
         if not ok:
             self.failures.append(line)
+
+    def differs(self, what: str) -> None:
+        print(f"  DIFFERENT  {what}")
+        self.differences.append(what)
 
 
 def the_profile(check: Checks, b: Any, r: Any, o: Any, n: Any, today: str) -> None:
@@ -116,17 +129,25 @@ def the_emails(
     today, (was_version, version) = person["today"], person["versions"]
     before, after = by_broker(b), by_broker(n)
     sent_o, sent_n = sent_on(o, today), sent_on(n, today)
+    name = person["name"]
     print(f"\nEmails on the first day: {len(old)} with {was_version}, {len(new)} with {version}")
+    only_o = sorted((Counter(sent_o) - Counter(sent_n)).elements())
+    only_n = sorted((Counter(sent_n) - Counter(sent_o)).elements())
     for label, rows in (
-        (f"only {was_version} sent", [x for x in sent_o if x not in sent_n]),
-        (f"only {version} sent", [x for x in sent_n if x not in sent_o]),
-        ("both sent", [x for x in sent_n if x in sent_o]),
+        (f"only {was_version} sent", only_o),
+        (f"only {version} sent", only_n),
+        ("both sent", sorted((Counter(sent_n) & Counter(sent_o)).elements())),
     ):
         print(f"  {label}: {len(rows)}")
         for broker, kind in rows:
             c = before.get(broker, {})
             was = f"{c.get('status')}, round {c.get('round')}, complaint {c.get('complaint_on')}"
             print(f"    {kind:<10} {broker:<28} was {was}")
+    for whose, rows in ((was_version, only_o), (version, only_n)):
+        for broker, kind in rows:
+            check.differs(f"{name}: only {whose} sent {broker} an email ({kind})")
+    for text in reworded(old, new):
+        check.differs(f"{name}: {text}")
 
     def same_round(broker: str) -> bool:
         return bool(before[broker]["round"] == after[broker]["round"])
@@ -205,7 +226,34 @@ def the_emails(
     check(same, "a second start the same day sent nothing more", again)
 
 
-def the_companies(person: Any, b: Any, o: Any, n: Any) -> None:
+def reworded(old: list[Any], new: list[Any]) -> list[str]:
+    """Where both versions sent an address as many emails, but not in the same words. A reference
+    given to a new request that day is different every time, so references aren't compared."""
+
+    def words(mail: list[Any]) -> dict[str, list[str]]:
+        found: dict[str, list[str]] = {}
+        for m in mail:
+            text = " ".join(f"{m['subject']} {m['body']}".split())
+            found.setdefault(", ".join(sorted(m["envelope_to"])), []).append(
+                REFERENCE.sub("STL-", text)
+            )
+        return {to: sorted(texts) for to, texts in found.items()}
+
+    was, now = words(old), words(new)
+    return [
+        f"what was sent to {to} isn't worded the same"
+        for to in sorted(was.keys() & now.keys())
+        if len(was[to]) == len(now[to]) and was[to] != now[to]
+    ]
+
+
+def left_differently(old: Any, new: Any) -> str:
+    """How two versions left one company's request, if not the same."""
+    keys = [k for k in STATE if old.get(k) != new.get(k)]
+    return ", ".join(f"{k} {old.get(k)} or {new.get(k)}" for k in keys)
+
+
+def the_companies(check: Checks, person: Any, b: Any, o: Any, n: Any) -> None:
     today, (was_version, version) = person["today"], person["versions"]
     before, old, new = by_broker(b), by_broker(o), by_broker(n)
     print("\nThe companies with a part to play: before, then after each version's day")
@@ -224,13 +272,19 @@ def the_companies(person: Any, b: Any, o: Any, n: Any) -> None:
     print(f"\nOther companies left in a different state by the two versions: {len(moved)}")
     for x, was, with_old, with_new in moved:
         print(f"  {x:<28} was {was:<15} {was_version}: {with_old:<15} {version}: {with_new}")
+    for x in sorted(old.keys() | new.keys()):
+        if x not in old or x not in new:
+            whose = version if x in new else was_version
+            check.differs(f"{person['name']}: only {whose} has a request to {x}")
+        elif how := left_differently(old[x], new[x]):
+            check.differs(f"{person['name']}: {x} was left with {how} ({was_version} or {version})")
     if n["needs_you"] is not None:
         print(f"\nNeeds you, after the new version's day: {len(n['needs_you'])}")
         for t in n["needs_you"]:
             print(f"  [{t['group']}] {t['text']}  ({t['button']})")
 
 
-def main(out: Path, versions: list[str]) -> int:
+def main(out: Path, versions: list[str], *, same: bool = False) -> int:
     seed = read(out / "seed.json")
     today = str(seed["today"])
     dumps = [read(out / f) for f in ("before.json", "after-old.json", "after-new.json")]
@@ -260,7 +314,7 @@ def main(out: Path, versions: list[str]) -> int:
         print(f"\n{RULE}\n{name}  ({began})")
         the_profile(check, b, restored.get(name), o, n, today)
         the_emails(check, person, b, o, n, mine_old, mine_new, first)
-        the_companies(person, b, o, n)
+        the_companies(check, person, b, o, n)
         print(f"\nEvery email {read_with[1]} sent for {name} on its first day")
         for m in mine_new:
             print(f"\n--- To: {m['to']}   (delivered to {', '.join(m['envelope_to'])})")
@@ -269,14 +323,25 @@ def main(out: Path, versions: list[str]) -> int:
 
     print(f"\n{RULE}")
     check("link" in tested, "a link through another site was put to the test for someone")
+    if check.differences:
+        found = len(check.differences)
+        print(f"\n{LOUD}\nTHE TWO VERSIONS DID NOT DO THE SAME ({found}). Read each of these:")
+        for difference in check.differences:
+            print(f"!! {difference}")
+        print(LOUD)
+        if same:
+            check.failures.append(f"{found} differences, in a release that must change nothing")
+    else:
+        print("The two versions sent the same emails and left every company the same.")
     if check.failures:
         print(f"{len(check.failures)} FAILED:")
         for failure in check.failures:
             print("  " + failure)
         return 1
-    print("All checks passed.")
+    print("All checks passed" + (", but see the differences above." if check.differences else "."))
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(Path(sys.argv[1]), sys.argv[2:4]))
+    given = [a for a in sys.argv[1:] if a != "--same"]
+    raise SystemExit(main(Path(given[0]), given[1:3], same="--same" in sys.argv[1:]))

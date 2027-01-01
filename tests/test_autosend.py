@@ -105,8 +105,33 @@ def test_an_address_that_isnt_a_privacy_contact_isnt_sent(profile):
 
 
 def test_an_address_named_as_the_data_protection_officer_counts(profile):
-    named = candidate("jane.smith@acme.co.uk", context="Our Data Protection Officer: jane.smith@")
+    named = candidate(
+        "jane.smith@acme.co.uk",
+        context="Read our policy. Our Data Protection Officer: jane.smith@acme.co.uk. Thank you.",
+    )
     assert verdict(profile, named).send
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        "Questions? hello@acme.co.uk. Our data protection officer accepts letters by post.",
+        "Our DPO takes letters by post. For anything else: hello@acme.co.uk",
+        "Our Data Protection Officer: hello@",  # the address isn't in it, so nothing names it
+        "",
+    ],
+)
+def test_the_officer_named_in_another_sentence_doesnt_count(profile, context):
+    result = verdict(profile, candidate("hello@acme.co.uk", context=context))
+    assert not result.send and "doesn't look like a privacy contact" in result.reason
+
+
+@pytest.mark.parametrize("address", ["sales@acme.co.uk", "press.office@acme.co.uk"])
+def test_an_address_for_something_else_isnt_the_officers(profile, address):
+    """Whatever the words beside it say."""
+    named = candidate(address, context=f"Our Data Protection Officer: {address}")
+    result = verdict(profile, named)
+    assert not result.send and "an address for something else" in result.reason
 
 
 def test_a_site_on_a_scam_list_isnt_sent(profile):
@@ -353,4 +378,7 @@ def test_on_autopilot_an_unsafe_company_waits_under_needs_you(client, demo):  # 
 def test_old_accounts_still_ask_before_delete_on_autopilot(client, demo):  # noqa: F811
     turn_on(client)
     wait_for_job(client, post(client, "/old-accounts/scan"))
+    asked = " ".join(client.get("/old-accounts/shopwise.test/delete").text.split())
+    assert "if the company passes every check, the letter goes by itself, within your" in asked
+    assert "Nothing is sent until you've read and approved it" not in asked
     assert post(client, "/old-accounts/shopwise.test/delete").status_code == 400  # not confirmed

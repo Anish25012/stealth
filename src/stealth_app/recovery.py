@@ -33,6 +33,9 @@ def _date(text: str, what: str) -> date:
 
 
 def install(app: FastAPI, state: State) -> None:
+    # The logs deleted since Stealth started: Back can still lead to the page of one.
+    deleted: set[tuple[str, int]] = set()
+
     @app.get("/recovery", response_class=HTMLResponse)
     def recovery_page(request: Request) -> Response:
         with opened(state) as profile:
@@ -56,6 +59,7 @@ def install(app: FastAPI, state: State) -> None:
             incident_id = incidents.start(
                 profile, first(form, "situation"), started, views.today_for(profile)
             )
+        deleted.discard((profile.id, incident_id))  # the database can give a number out again
         return redirect(f"/recovery/{incident_id}")
 
     # Registered before the page, so "3.pdf" isn't read as an incident number.
@@ -81,6 +85,8 @@ def install(app: FastAPI, state: State) -> None:
         with opened(state) as profile:
             if profile is None:
                 return redirect("/recovery")
+            if (profile.id, incident_id) in deleted:
+                return render(request, "incident_gone.html", profile=profile, title="Log deleted")
             incident = incidents.get(profile, incident_id)
             return render(
                 request,
@@ -150,4 +156,5 @@ def install(app: FastAPI, state: State) -> None:
             raise ProfileError("Tick the box to confirm you want to delete this log.")
         with changing(state) as profile:
             incidents.delete(profile, incident_id)
+            deleted.add((profile.id, incident_id))
         return redirect("/recovery")

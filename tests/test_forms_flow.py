@@ -43,10 +43,10 @@ def setup(profile, site):
         "",
         "",
         (),
-        "extended",
+        "core",
         1.0,
     )
-    case = engine._create_for(profile, Selection(broker, "extended"), hold=True)
+    case = engine._create_for(profile, Selection(broker, "core"), hold=True)
     return case, {broker.id: broker}
 
 
@@ -115,8 +115,13 @@ def test_blocked(profile, site, setup, window, page):
     assert not flow.send(profile, item, window, actor="you").sent
     assert not site.posts and not site.clicks
     if page == "robot":
+        # Nothing the person does in the window can send it until they ask for the robot check.
+        window._call(lambda: window._page.locator("form > button").click())
+        assert not flow.sent_by_person(profile, item, window).sent and not site.posts
+        flow.hand_over(profile, item, window)
         window._call(lambda: window._page.locator("form > button").click())
         assert flow.sent_by_person(profile, item, window).sent
+        assert len(site.posts) == 1
         assert not site.clicks and not profile.settings().forms_approved
 
 
@@ -131,7 +136,7 @@ def test_redirect(profile, site, setup, window):
 def test_daily(profile, site, setup, window, page):
     case, brokers = setup
     site.page = page
-    profile.save_settings(forms="show" if page == "show" else "auto")
+    profile.save_settings(forms="show" if page == "show" else "auto", autopilot=True)
     try:
         window.open(site.origin)
     except NoBrowser:
@@ -210,7 +215,7 @@ def test_receipt_without_browser(profile, setup, site, mode):
             return site.origin, "Error" if mode == "error" else "Your request has been received"
 
     case, brokers = setup
-    profile.save_settings(forms="show" if mode == "show" else "auto")
+    profile.save_settings(forms="show" if mode == "show" else "auto", autopilot=True)
 
     def make():
         return LocalWindow(demo_origin=site.origin)
@@ -315,7 +320,7 @@ def test_automatic_sending_is_locked(profile, site, setup, monkeypatch):
     case, brokers = setup
     profile.save_settings(forms="show", forms_approved=9)
     assert not flow.can_offer_auto(profile.settings())
-    profile.save_settings(forms="auto")
+    profile.save_settings(forms="auto", autopilot=True)
 
     def make():
         return FormWindow(headless=True, demo_origin=site.origin)

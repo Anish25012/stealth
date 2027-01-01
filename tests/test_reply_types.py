@@ -5,6 +5,7 @@ import json
 import smtplib
 from dataclasses import replace
 from datetime import timedelta
+from email.message import Message
 
 import pytest
 
@@ -85,10 +86,11 @@ class AutoWorld(World):
         )
 
 
-def make_world(profile, smtp, imap, broker=None, site=None):
+def make_world(profile, smtp, imap, broker=None, site=None, write=True):
     w = AutoWorld(profile, smtp, imap, registry(broker or email_broker("acme")), site=site)
     profile.save_settings(autopilot=True, auto_complaints=False)
-    w.cycle()  # the first letter goes
+    if write:
+        w.cycle()  # the first letter goes
     return w
 
 
@@ -368,7 +370,10 @@ def test_a_settled_companys_phone_answer_waits_behind_one_whose_time_is_nearly_u
         assert w.case("acme").deadline_on == last_day
         profile.save_settings(daily_send_limit=1)
         go_to(last_day)
-        w.reply("acme", PHONE, day=last_day)  # "not stored in our database": settled
+        w.reply("acme", PHONE, day=last_day)
+        process_inbox(profile, w.mailbox, w.brokers)
+        assert w.case("acme").status is Status.REPLIED  # it asks for something, so the person
+        engine.confirm(profile, "acme", "no_data")  # says what the rest of it comes to
         w.reply("zeta", RELATIONSHIP, day=last_day)
         assert w.cycle().followups == ["zeta Ltd"]
         assert w.case("acme").status is Status.NO_DATA
@@ -450,6 +455,9 @@ def test_a_phone_answer_after_a_deletion_waits_behind_one_whose_time_is_nearly_u
         profile.save_settings(daily_send_limit=1)
         go_to(last_day)
         w.reply("acme", DELETED_AND_THE_NUMBER, day=last_day)
+        process_inbox(profile, w.mailbox, w.brokers)
+        assert w.case("acme").status is Status.REPLIED
+        engine.confirm(profile, "acme", "removed")
         w.reply("zeta", RELATIONSHIP, day=last_day)
         assert w.cycle().followups == ["zeta Ltd"]
         assert w.case("acme").status is Status.REMOVED
@@ -525,12 +533,12 @@ def test_an_answer_to_an_id_request_waits_behind_one_whose_time_is_nearly_up(pro
 
 def test_a_request_for_the_country_code_gets_the_number_in_international_form(world):
     report = answer(world, PHONE)
-    assert world.case().status is Status.NO_DATA  # their answer, recorded as usual
+    assert world.case().status is Status.REPLIED  # they haven't looked for the number yet
     assert report.followups == ["acme Ltd"]
     letter = flat(world.bodies_to(COMPANY)[-1])
     assert "Phone: +44 7700 900123" in letter
     assert "07700" not in letter
-    assert world.case().status is Status.NO_DATA  # giving the number doesn't change that
+    assert world.case().status is Status.REPLIED  # giving the number doesn't change that
     assert world.cycle().followups == []  # once
     done = [d for d in autopilot.sent_automatically(world.profile) if d.what == "response"]
     assert "country code" in done[0].detail
@@ -600,6 +608,7 @@ def test_a_number_with_an_extension_is_not_mistaken_for_a_longer_number(world):
 def test_an_old_request_for_the_number_is_not_answered_again_next_time_round(world):
     answer(world, PHONE)
     assert len(world.bodies_to(COMPANY)) == 2  # the letter, and the number
+    engine.confirm(world.profile, "acme", "no_data")
     go_to(world.case().next_action_on)
     world.cycle()  # the repeat request goes
     case = world.case()
@@ -1329,13 +1338,6 @@ def test_transition_from_refused_back_to_replied_is_allowed(world):
             classifier.NO_DATA,
         ),
         (
-            "Hi there, In response to your request, we have already initiated the necessary "
-            "procedures to remove your personal data from Orbit's database, as provided. This "
-            "process will be completed within the next few business days. All relevant data "
-            "associated with your request will be permanently deleted from our systems.",
-            classifier.REMOVED,
-        ),
-        (
             "Thank you for your inquiry. To review the opt-out choices Orbit makes available to "
             "everyone, please visit Orbit's User Choice Porta l. Our Privacy Policy explains our "
             "information practices.",
@@ -1344,7 +1346,10 @@ def test_transition_from_refused_back_to_replied_is_allowed(world):
     ],
 )
 def test_wording_seen_in_real_replies(body, kind):
-    reading = classifier.classify("Re: your request", body)
+    headers = Message()
+    headers["From"] = "privacy@orbitads.example"
+    company = "Orbit Ads" if "Orbit Ads" in body else "Orbit"  # the app always gives it
+    reading = classifier.classify("Re: your request", body, headers, company=company)
     assert reading.kind == kind and reading.confident
 
 
@@ -1354,6 +1359,11 @@ def test_wording_seen_in_real_replies(body, kind):
         "Hello, please note the email sent on 1 December regarding your request. Regards",
         "The query you raised with us has been marked as closed. You can log in to view it.",
         "We did not locate the identifiers you provided, so please send a copy of your passport.",
+        # Begun and promised, not done.
+        "Hi there, In response to your request, we have already initiated the necessary "
+        "procedures to remove your personal data from Orbit's database, as provided. This "
+        "process will be completed within the next few business days. All relevant data "
+        "associated with your request will be permanently deleted from our systems.",
     ],
 )
 def test_unclear_replies_still_go_to_the_person(body):

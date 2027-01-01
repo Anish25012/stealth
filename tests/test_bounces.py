@@ -20,7 +20,7 @@ from stealth.inbox.processor import Matcher, answer_bounce, process_inbox
 from stealth.mail.base import IncomingMail
 from stealth_app import tasks, views
 from stealth_app.scheduler import summary_line
-from tests.helpers import checked_by_gmail, read_with_gmail
+from tests.helpers import checked_by_gmail, form_on, read_with_gmail
 from tests.test_dashboard import app, client, demo, real  # noqa: F401
 from tests.test_email_notes import FAILED, email_page, pages, text_of  # noqa: F401
 from tests.test_lifecycle import START, at, go_to
@@ -371,14 +371,16 @@ def test_nothing_is_said_or_sent_about_them_while_the_question_waits(world, page
         engine.send_complaint(world.profile, world.case(), world.transport)
 
 
-def answer_on_the_page(world, pages, value):  # noqa: F811
-    csrf = re.search(r'name="csrf" value="([^"]+)"', pages.get("/needs").text)[1]
+def answer_on_the_page(world, pages, value, form=None):  # noqa: F811
+    """Answers from Needs you as it is now, or from a page read before (`form`)."""
+    form = form or form_on(pages.get("/needs").text, "/cases/acme/bounce")
     sent = pages.post(
         "/cases/acme/bounce",
-        data={"csrf": csrf, "bounced": value, "from": "needs"},
+        data={**form, "bounced": value, "from": "needs"},
         headers={"origin": str(pages.base_url)},
     )
     assert sent.status_code == 303 and sent.headers["location"] == "/needs"
+    return form
 
 
 def test_yes_does_what_a_matched_bounce_does(world, pages):  # noqa: F811

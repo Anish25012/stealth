@@ -192,7 +192,7 @@ def _advance_setup(
     page: object, server: object, target: str, done: list[str], ports: tuple[int, int]
 ) -> None:
     """Fill in the setup steps before `target`, so it shows as a person would see it."""
-    base, csrf = server.base_url, server.dashboard.csrf  # type: ignore[attr-defined]
+    base = server.base_url  # type: ignore[attr-defined]
     smtp_port, imap_port = ports
     steps = {
         "setup-details": ("/setup/who", {"for": "me"}),
@@ -231,6 +231,7 @@ def _advance_setup(
             page.wait_for_load_state("networkidle")  # type: ignore[attr-defined]
         else:
             url, form = steps[name]
+            csrf = server.dashboard.csrf  # type: ignore[attr-defined]
             page.request.post(base + url, form={"csrf": csrf, **form})  # type: ignore[attr-defined]
         done.append(name)
 
@@ -276,12 +277,20 @@ def _shoot_theme(
     # Let each page settle before moving on: leaving one mid-load cancels its requests, which would
     # be reported as failed ones on the next page.
     page.wait_for_load_state("networkidle")
-    base, csrf = server.base_url, server.dashboard.csrf  # type: ignore[attr-defined]
+    base = server.base_url  # type: ignore[attr-defined]
+
+    def post(url: str, **form: str) -> None:
+        # The token is for whoever is open now, and the demo is somebody else.
+        csrf = server.dashboard.csrf  # type: ignore[attr-defined]
+        # Stopping the demo closes the form's browser first, which has 30 seconds to go
+        # politely and can take more.
+        page.request.post(base + url, form={"csrf": csrf, **form}, timeout=120_000)
+
     demo_started = False
     setup_done: list[str] = []
     for name, path in chosen:
         if name not in BEFORE_DEMO and not demo_started:
-            page.request.post(f"{base}/demo/start", form={"csrf": csrf})
+            post("/demo/start")
             demo_started = True
         target = {"setup-icloud": "setup-email", "settings-mailbox": "setup-recovery"}.get(
             name, name
@@ -289,7 +298,7 @@ def _shoot_theme(
         if target in SETUP:
             _advance_setup(page, server, target, setup_done, ports)
         if name == "form-review":
-            page.request.post(f"{base}/settings/forms", form={"csrf": csrf, "forms": "show"})
+            post("/settings/forms", forms="show")
             _unseen_form_window(server)
         problems.clear()
         page.goto(base + path)
@@ -328,7 +337,7 @@ def _shoot_theme(
         background = page.evaluate("getComputedStyle(document.body).backgroundColor")
         shots.append(Shot(name, theme, page.url, file, list(problems), background))
     if demo_started:
-        page.request.post(f"{base}/demo/stop", form={"csrf": csrf})
+        post("/demo/stop")
     context.close()
     return shots
 

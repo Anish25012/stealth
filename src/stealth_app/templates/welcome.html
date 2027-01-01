@@ -11,9 +11,9 @@
 
 <ul class="features">
   {% for glyph, heading, text in [
-    ("send", "Writes the letters", "Formal deletion requests, sent from your own email once you've approved them."),
+    ("send", "Writes the letters", "Formal deletion requests, sent from your own email. You choose whether Stealth sends them by itself or waits for your OK on each."),
     ("clock", "Keeps the deadlines", "Companies get one month. Stealth chases anyone who's late, and escalates."),
-    ("lock", "Stays on this computer", "No account and no server. Your details go only into letters you approve."),
+    ("lock", "Stays on this computer", "No account and no server. Your details go only into the letters sent to those companies."),
   ] %}
   <li class="card">
     <span class="glyph tone-accent">{{ icon(glyph) }}</span>
@@ -37,7 +37,8 @@
   <section class="card" aria-labelledby="setup">
     <h2 id="setup">Set up Stealth for yourself</h2>
     <p class="muted">About five minutes. You'll need the email address the letters should come
-    from, and an app password for it. Nothing is sent until you've read every letter.</p>
+    from, and an app password for it. Nothing is sent while you set up, and the last step says
+    what will be sent and when.</p>
     <a class="button large" href="/setup">Get started {{ icon("arrow-right") }}</a>
   </section>
 </div>

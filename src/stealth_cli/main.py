@@ -551,6 +551,8 @@ def confirm(
         case = engine.confirm(profile, broker, outcome)
         engine.add_note(profile, case, note)
     typer.echo(f"{case.broker_name}: now {case.status.value}.")
+    if outcome == "link_confirmed" and case.reply_by:
+        typer.echo(f"They must reply by {case.reply_by}.")
     if case.status in (Status.REMOVED, Status.NO_DATA) and case.next_action_on:
         typer.echo(
             f"Stealth will ask them again on {case.next_action_on}, in case they re-list you."
@@ -774,7 +776,7 @@ def _status_rows(profile: Profile) -> list[tuple[Any, ...]]:
             c.broker_name,
             c.status.value,
             c.last_request_on or "",
-            c.deadline_on or "",
+            c.reply_by or "",
             c.next_action_on or "",
             c.ref,
         )

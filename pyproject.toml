@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "stealth-privacy"
-version = "0.5.2"
+version = "0.5.3"
 description = "Open-source, UK-first personal data removal that runs entirely on your own computer."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -86,6 +86,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S", "T20", "DTZ"]
+"tests/test_attack5_reader.py" = ["RUF001"]  # words in other alphabets, on purpose
 "tools/**" = ["T20", "S310"]
 "src/stealth_cli/**" = ["B008", "T20"]   # Typer's documented option-default pattern
 "src/stealth_app/smoke.py" = ["T20", "S310"]  # prints its report; URLs are fixed loopback

@@ -21,7 +21,7 @@ from pathlib import Path
 from stealth.cases import deliveries, engine
 from stealth.cases import waiting as in_question
 from stealth.cases.fence import keep_to
-from stealth.cases.state import Case, Status, all_cases, get_case
+from stealth.cases.state import Case, Status, all_cases, get_case, get_cases
 from stealth.core import clock
 from stealth.core.errors import MailSendError, MayHaveGoneError, ProfileError, StealthError
 from stealth.core.watch import SEND_SECONDS, Stopped, Watch
@@ -436,16 +436,18 @@ def unsure(profile: Profile, *, on_the_way: bool = False) -> list[Missing]:
     Or, `on_the_way`, those being sent right now. One for each email, which can tell a company of
     several addresses."""
     found: dict[tuple[int, str | None], Missing] = {}
-    for row in profile.conn.execute(
+    rows = profile.conn.execute(
         "SELECT case_id, address, sent_at, raw FROM email_followup WHERE state = 'sending' "
         "ORDER BY rowid"
-    ).fetchall():
+    ).fetchall()
+    cases = get_cases(profile.conn, (row["case_id"] for row in rows))
+    for row in rows:
         started = datetime.fromisoformat(row["sent_at"]) if row["sent_at"] else None
         if deliveries.in_doubt(started) is on_the_way:
             continue
         key = (row["case_id"], row["sent_at"])
         if key not in found:
-            found[key] = Missing(get_case(profile.conn, key[0]), [], started, row["raw"])
+            found[key] = Missing(cases[key[0]], [], started, row["raw"])
         found[key].addresses.append(row["address"])
     return sorted(found.values(), key=lambda item: item.case.broker_name)
 

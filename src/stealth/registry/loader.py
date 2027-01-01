@@ -103,13 +103,18 @@ def _checked_packaged() -> dict[str, Any]:
 
 def current_document(home: Path | None = None) -> dict[str, Any]:
     """The newest genuine list: a signed download if it's newer, else the one in the app."""
+    return _current(home)[0]
+
+
+def _current(home: Path | None = None) -> tuple[dict[str, Any], bool]:
+    """`current_document`, and whether the answer holds while the files stay as they are."""
     from stealth.registry import updater
 
     packaged = _checked_packaged()
-    downloaded = updater.cached_document(home)
+    downloaded, settled = updater.read_cached(home)
     if downloaded is not None and downloaded["version"] > packaged["version"]:
-        return downloaded
-    return packaged
+        return downloaded, settled
+    return packaged, settled
 
 
 # The files last read, as they were just before, and the brokers in them.
@@ -144,12 +149,17 @@ def load_registry(extra_path: Path | None = None) -> dict[str, Broker]:
     held = _loaded
     if held is None or held[0] != marks:
         # Noted before they are read: a file that changes meanwhile is read again next time.
-        held = _loaded = (marks, _read_registry(extra))
+        brokers, settled = _read_registry(extra)
+        held = (marks, brokers)
+        # A download that couldn't be read this once is tried again at the next call. Until
+        # then the list in the app stands in, and nothing remembers that.
+        _loaded = held if settled else None
     return dict(held[1])
 
 
-def _read_registry(extra: Path) -> dict[str, Broker]:
-    document = current_document()
+def _read_registry(extra: Path) -> tuple[dict[str, Broker], bool]:
+    """The brokers, and whether the downloaded list could be read (`_current`)."""
+    document, settled = _current()
     merged = {b["id"]: b for b in document["brokers"]}
     if extra.exists():
         try:
@@ -162,7 +172,7 @@ def _read_registry(extra: Path) -> dict[str, Broker]:
             ) from exc
         validate(extras, extra.name)
         merged.update({b["id"]: b for b in extras["brokers"]})
-    return {k: _to_broker(v) for k, v in merged.items()}
+    return {k: _to_broker(v) for k, v in merged.items()}, settled
 
 
 def _choose(

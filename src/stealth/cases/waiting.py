@@ -7,6 +7,7 @@ nothing is kept twice: the audit log already says what came and what was done ab
 
 from __future__ import annotations
 
+import hashlib
 import json
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from stealth.cases.state import Case, Status, all_cases
 from stealth.db import events
 from stealth.db.connection import Connection
 from stealth.inbox import classifier
+from stealth.inbox.sender import Origin
 
 LINK_CONFIRMED = "link_confirmed"  # the person used the link in a company's email
 BOUNCE_UNSURE = "bounce_unsure"  # an email nothing ties to our letter says it didn't arrive
@@ -45,10 +47,9 @@ class Email:
     message_id: int
     kind: str
     confident: bool
-    proven: bool  # it answers our letter
-    sender: str
     urls: tuple[str, ...] = ()
-    earlier: bool = False  # sent before the letter the company is to answer now
+    heard: bool = False  # somebody the newest letter reached wrote it (`Origin.shows_it_arrived`)
+    closed: bool = False  # it closed the question at the time (`Origin.closed`), and no more
 
     @property
     def link(self) -> bool:
@@ -58,12 +59,7 @@ class Email:
     def answers(self) -> bool:
         """It shows that a letter arrived. A mail system that turns one away can send an
         out-of-office reply as well."""
-        return (
-            self.proven
-            and self.sender != "failed"
-            and not self.earlier
-            and self.kind != classifier.AUTO_REPLY
-        )
+        return self.heard and self.kind != classifier.AUTO_REPLY
 
     @property
     def files_itself(self) -> bool:
@@ -84,15 +80,15 @@ def _read(rows: Iterable[Any]) -> list[Email]:
     found = []
     for row in rows:
         data = json.loads(row["classification"] or "{}")
+        origin = Origin.of(data)
         found.append(
             Email(
                 row["id"],
                 str(data.get("kind", classifier.UNKNOWN)),
                 bool(data.get("confident")),
-                bool(data.get("proven")),
-                str(data.get("sender", "")),
                 tuple(data.get("urls", ())),
-                bool(data.get("earlier")),
+                origin.shows_it_arrived,
+                origin.closed,
             )
         )
     return found
@@ -166,6 +162,19 @@ def _side_by_side(emails: list[Email], log: list[dict[str, Any]]) -> History:
     return found
 
 
+def emails(conn: Connection, case: Case, mail: Mail | None = None) -> list[Email]:
+    """Every reply of theirs, as it was read when it came."""
+    if mail is not None and case in mail:
+        return _read(mail.replies[case.id])
+    return _emails(conn, case)
+
+
+def bounce_question(profile_id: str, message: int | None) -> str:
+    """What a page's buttons about such an email carry: `message` alone is the same number in
+    another person's profile."""
+    return f"{profile_id}.{message}"
+
+
 def _confirmed_by_visit(event: dict[str, Any]) -> bool:
     return bool(event["type"] == autopilot.EVENT and event["payload"].get("what") == "verify")
 
@@ -190,7 +199,7 @@ def replies(conn: Connection, case: Case, mail: Mail | None = None) -> list[Emai
             else:
                 new = email
         elif event["type"] == LINK_CONFIRMED:
-            waiting = [e for e in waiting if not e.link]
+            waiting = [e for e in waiting if not (e.link and _dealt_with(e, payload))]
         elif _confirmed_by_visit(event):  # by Stealth, which opens only a link it is sure of
             waiting = [e for e in waiting if not (e.link and e.confident)]
             new = None
@@ -210,6 +219,30 @@ def replies(conn: Connection, case: Case, mail: Mail | None = None) -> list[Emai
     if new is not None and case.status is Status.REPLIED:
         waiting.append(new)  # Stealth was stopped in the middle of dealing with it
     return waiting
+
+
+def _dealt_with(email: Email, confirmed: Mapping[str, Any]) -> bool:
+    """Whether the person's word that they used a link was about this email: the one they were
+    shown, or another with the same link. Up to 0.5.2 it was about every one that waited."""
+    if "message" not in confirmed:
+        return True
+    links = {exactly(url) for url in email.urls}
+    return email.message_id == confirmed["message"] or (
+        bool(links) and links <= set(confirmed.get("exact", ()))
+    )
+
+
+def exactly(url: str) -> str:
+    """A link's fingerprint, with what follows its "#": a website can keep the code of each
+    request there, so two links that differ only in that are two links."""
+    from stealth.inbox import verify  # it uses this module
+
+    return at_place(verify.fingerprint(url), url.partition("#")[2])
+
+
+def at_place(page: str, place: str = "") -> str:
+    """The same, for a page known only by its fingerprint."""
+    return hashlib.sha256(f"{page}#{place}".encode()).hexdigest()
 
 
 def before_reply(conn: Connection, case: Case) -> Status:
@@ -284,9 +317,11 @@ def bounces(
         if until is not None and datetime.fromisoformat(event["at"]) >= until:
             break
         if email is not None:
-            if email.proven and email.sender != "failed" and not email.earlier:
+            if email.heard:
                 found.asked, found.settled = None, True
                 found.answered |= email.answers
+            elif email.closed:
+                found.asked = None  # but a new email that says so is a new question
             heard = True
         elif event["type"] == BOUNCE_UNSURE and not found.settled:
             if until is not None or str(payload.get("contact")).lower() == contact:

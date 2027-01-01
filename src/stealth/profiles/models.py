@@ -32,12 +32,16 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "last_breach_result": "",  # one plain-English line about it
     # Formal complaints after a missed deadline wait for the person's OK unless this is on.
     "auto_complaints": False,
+    "setting_up": False,
     # Autopilot: Stealth sends, repeats and complains by itself (see stealth.autopilot). New
     # profiles start with it on; profiles made before it existed keep it off until the person
     # turns it on. The app explains it once, the first time it opens.
     "autopilot": False,
     "autopilot_explained": False,
     "autopilot_from": None,
+    # Companies whose letter the person unticked on the approve page. Each waits there, unticked,
+    # until they tick it again; Autopilot leaves it alone (`autopilot.handles_draft`).
+    "held_back": [],
     # Weekly encrypted backups to the person's Google Drive (stealth.backup), on Google sign-in.
     "backup_drive": True,
     "forms": "off",
@@ -70,9 +74,11 @@ class Settings:
     last_breach_check: str | None = None
     last_breach_result: str = ""
     auto_complaints: bool = False
+    setting_up: bool = False
     autopilot: bool = False
     autopilot_explained: bool = False
     autopilot_from: str | None = None  # ISO date: no first letters or repeats before it
+    held_back: list[str] = field(default_factory=list)  # drafts the person unticked
     backup_drive: bool = True
     forms: str = "off"
     forms_approved: int = 0

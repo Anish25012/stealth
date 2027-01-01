@@ -8,6 +8,8 @@
 #
 #   $env:FROM_VERSION   the released version to update from, such as 0.4.1
 #   $env:FROM_SHA256    the SHA-256 of that version's Windows installer, from its SHA256SUMS
+#   $env:MUST_BE_THE_SAME   "yes" for a release that must change nothing: then any difference
+#                       in what the two versions send, or in how they leave a company, fails
 #   released\           that version's source (a checkout of its tag)
 #   new-installer\      this build's installer
 
@@ -140,5 +142,6 @@ Invoke-FirstDay 'new' -StartTwice
 Invoke-Script $newSource 'dump.py' @("$out\after-new.json")
 
 # 6. What happened.
-python packaging/upgrade_check/compare.py $out $from $version | Tee-Object "$out\report.txt"
+$strict = @(); if ($env:MUST_BE_THE_SAME -eq 'yes') { $strict = @('--same') }
+python packaging/upgrade_check/compare.py @strict $out $from $version | Tee-Object "$out\report.txt"
 if ($LASTEXITCODE -ne 0) { throw "the update did something it shouldn't have: see the report above" }

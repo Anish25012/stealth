@@ -181,14 +181,16 @@ def save_message(
 
 
 def sent_today(profile: Profile, jurisdiction: Jurisdiction) -> int:
-    """How many of the day's places are taken. An email that may have gone has taken one, and
-    keeps it whatever the person says: "It went" files its copy as of when it was sent, "Send it
-    again anyway" leaves the first try in the history, and so does an outcome they record."""
+    """How many of the day's places are taken, by emails and by web forms. An email that may have
+    gone has taken one, and keeps it whatever the person says: "It went" files its copy as of when
+    it was sent, "Send it again anyway" leaves the first try in the history, and so does an outcome
+    they record. So does a form: each try at sending it is in the history."""
     conn, today = profile.conn, clock.local_date(jurisdiction.tz)
     rows = conn.execute(
         "SELECT occurred_at FROM message WHERE direction = 'out' "
         "UNION ALL SELECT started_at FROM delivery "
         "UNION ALL SELECT sent_at FROM sender_request WHERE state = 'sending' "
+        "UNION ALL SELECT at FROM event WHERE type = 'form_attempt' "
         # One of these emails can tell a company of several addresses.
         "UNION ALL SELECT sent_at FROM email_followup WHERE state = 'sending' "
         "GROUP BY case_id, sent_at "
@@ -533,6 +535,7 @@ def mark_sent(
             complaint_on=None,
             last_request_on=today,
             next_action_on=deadline,
+            more_time_until=None,
         )
         if waits and actor in ("you", "stealth"):  # not when its link was what confirmed it
             case = transition(profile.conn, case, Status.REPLIED, reason=LINK_WAITS)
@@ -542,36 +545,77 @@ def mark_sent(
 LINK_WAITS = "their email with a link to confirm your request is still waiting"
 
 
-def link_confirmed(profile: Profile, case: Case) -> Case:
-    """The person used the link in a company's "click to confirm" email. That deals with such
-    emails and nothing else: see `link_dealt_with`."""
+def link_confirmed(profile: Profile, case: Case, message: int | None = None) -> Case:
+    """The person used the link in a company's "click to confirm" email: `message`, the one they
+    were shown, or else the newest that waits. That deals with it, and with any other that has
+    exactly the same link, and nothing else: see `link_dealt_with`.
+
+    Until then the company had no request it could act on, so it gets at least 14 days from
+    today before any formal complaint: once in a round, whatever else it sends."""
     from stealth.inbox import verify
 
     links = [email for email in waiting.replies(profile.conn, case) if email.link]
+    if message is not None:
+        links = [email for email in links if email.message_id == message]
     to_read = case.status in (Status.REPLIED, Status.NEEDS_YOU)
     if not (to_read and case.last_request_on and links):
         raise ProfileError(f"{case.broker_name} has no link waiting to be confirmed.")
+    shown = links[-1]
+    given = any(
+        e["type"] == waiting.LINK_CONFIRMED
+        and e["payload"].get("round") == case.round
+        and "until" in e["payload"]
+        for e in events.for_case(profile.conn, case.id)
+    )
+    noted: dict[str, object] = {}
     with one_step(profile.conn):
+        if not case.complained and not given:
+            today = clock.local_date(jurisdiction_of(profile).tz)
+            case = _give_more_time(profile, case, deadlines.after_confirming(today))
+            assert case.more_time_until
+            noted["until"] = case.more_time_until.isoformat()
+            noted["reason"] = (
+                f"they have until {case.reply_by.isoformat()} to reply"
+                if case.reply_by
+                else f"no formal complaint goes to them until after {noted['until']}"
+            )
         events.append(
             profile.conn,
             waiting.LINK_CONFIRMED,
             case_id=case.id,
             actor="you",
-            links=sorted(
-                {verify.fingerprint(url) for link in links for url in link.urls}
-            ),  # a copy may come later
+            # A copy may come later.
+            links=sorted({verify.fingerprint(url) for url in shown.urls}),
+            exact=sorted({waiting.exactly(url) for url in shown.urls}),
+            message=shown.message_id,
+            round=case.round,
+            **noted,
         )
         return link_dealt_with(profile, case, actor="you")
+
+
+def _give_more_time(profile: Profile, case: Case, until: date) -> Case:
+    profile.conn.execute(
+        "UPDATE cases SET more_time_until = ? WHERE id = ?", (until.isoformat(), case.id)
+    )
+    case = get_case(profile.conn, case.id)
+    if case.has_more_time:
+        profile.conn.execute(
+            "UPDATE cases SET next_action_on = ? WHERE id = ?", (until.isoformat(), case.id)
+        )
+    return get_case(profile.conn, case.id)
 
 
 def link_dealt_with(profile: Profile, case: Case, *, actor: str) -> Case:
     """A company's link has been used and the request confirmed. If another reply is waiting to
     be read, the case stays with the person for that one. Otherwise it goes back to waiting for
-    whatever it was waiting for before, with the deadline unchanged."""
+    whatever it was waiting for before. The deadline itself is unchanged: `Case.reply_by` is the
+    day they have until, if the person's confirming gave them longer."""
     if waiting.replies(profile.conn, case):
         return case
     who = "you" if actor == "you" else "Stealth"
-    due = f", reply still due {case.deadline_on.isoformat()}" if case.deadline_on else ""
+    now = "now" if case.has_more_time else "still"
+    due = f", reply {now} due {case.reply_by.isoformat()}" if case.reply_by else ""
     back = Status.COMPLAINT_SENT if case.complained else Status.SENT
     if waiting.before_reply(profile.conn, case) is Status.ID_REQUESTED:
         back = Status.ID_REQUESTED
@@ -732,20 +776,44 @@ def approve(
     actor: str = "you",
     reason: str = "approved by you",
 ) -> list[Case]:
-    """Let drafts be sent. They join the queue, which still respects the daily limit."""
+    """Let drafts be sent. They join the queue, which still respects the daily limit.
+
+    A letter the person unticked on the approve page is left as it is, whoever asks: Autopilot,
+    the command line, or a page that was open before they unticked it. It goes only once they
+    have ticked it again (`hold_back`). What is held is read in the same step that lets each
+    letter go, so a tick taken off a moment before counts."""
     approved = []
     for broker_id in broker_ids:
-        case = find_case(profile.conn, broker_id)
-        if case.status is not Status.DRAFT:
-            raise ProfileError(f"The letter to {case.broker_name} isn't waiting for approval.")
-        try:
-            case = transition(profile.conn, case, Status.QUEUED, actor=actor, reason=reason)
-        except MovedOnError:
-            if actor == "you":
-                raise
-            continue  # the person dealt with it this instant: that stands
-        approved.append(case)
+        with one_step(profile.conn):
+            case = find_case(profile.conn, broker_id)
+            if case.status is not Status.DRAFT:
+                raise ProfileError(f"The letter to {case.broker_name} isn't waiting for approval.")
+            if case.broker_id in profile.settings().held_back:
+                continue
+            try:
+                case = transition(profile.conn, case, Status.QUEUED, actor=actor, reason=reason)
+            except MovedOnError:
+                if actor == "you":
+                    raise
+                continue  # the person dealt with it this instant: that stands
+            approved.append(case)
     return approved
+
+
+def hold_back(profile: Profile, broker_id: str, held: bool) -> None:
+    """The person took the tick off a letter that waits for their OK, or put it back.
+
+    An unticked letter stays unticked on the approve page, and nothing approves it (`approve`),
+    until they tick it again. Only a letter that is waiting can be held: any other is forgotten
+    here, and a new letter to a company always starts ticked (`state._not_held`)."""
+    with one_step(profile.conn):  # read and written as one, whatever else is saving a tick
+        waiting = {case.broker_id for case in drafts_waiting(profile)}
+        before = profile.settings().held_back
+        after = [each for each in before if each in waiting and each != broker_id]
+        if held and broker_id in waiting:
+            after.append(broker_id)
+        if after != before:
+            profile.save_settings(held_back=after)
 
 
 def _details(profile: Profile, broker_id: str, broker: Broker | None, tier: str) -> allowed.Details:
@@ -815,13 +883,14 @@ OUTCOMES = {
 }
 
 
-def confirm(profile: Profile, broker: str, outcome: str) -> Case:
-    """Record what a reply meant, as the person read it."""
+def confirm(profile: Profile, broker: str, outcome: str, *, message: int | None = None) -> Case:
+    """Record what a reply meant, as the person read it. `message`: the email with the link
+    they used, for "link_confirmed"."""
     case = find_case(profile.conn, broker)
     if outcome == "info_supplied":
         return _clock_restarted(profile, case, jurisdiction_of(profile))
     if outcome == "link_confirmed":
-        return link_confirmed(profile, case)
+        return link_confirmed(profile, case, message)
     if case.status is Status.BOUNCED and case.id in waiting.later_replies(profile.conn):
         with one_step(profile.conn):  # it says something, so the letter it answers arrived
             return _said(profile, arrived_after_all(profile, case, actor="you"), outcome)
@@ -962,6 +1031,74 @@ class ComplaintNotDueError(ProfileError):
     """The case, as it stands now, can't take a complaint: one has gone, or it's settled."""
 
 
+def why_no_complaint(
+    profile: Profile, case: Case, today: date, mail: waiting.Mail | None = None
+) -> ComplaintNotDueError | None:
+    """Why a formal complaint can't go to this company as things stand, or None if it can.
+
+    The one answer for the page's button, its route and its job, the daily check and the CLI."""
+    name = case.broker_name
+    if case.status is Status.COMPLAINT_SENT:
+        return ComplaintNotDueError(
+            f"A formal complaint has already been sent to {name}.",
+            hint="Nothing more was sent. They have until the date on the company's page to answer.",
+        )
+    if waiting.unsure_bounce(profile.conn, case, mail) is not None:
+        return ComplaintNotDueError(
+            f"An email says your letter to {name} didn't arrive. Nothing was sent.",
+            hint="Say whether that's right first, under Needs you.",
+        )
+    if case.can_complain(today):
+        from stealth.inbox import stuck  # it uses this module
+
+        if case.id not in stuck.companies(profile):
+            return None
+        return ComplaintNotDueError(
+            f"Stealth couldn't read an email that may be from {name}. Nothing was sent.",
+            hint="Look for it in your mailbox first, then say so under Needs you.",
+        )
+    if not case.contact:
+        return ComplaintNotDueError(
+            f"Stealth has no email address for {name}.",
+            hint="Use the contact details on the company's own privacy page.",
+        )
+    if Status.COMPLAINT_SENT not in TRANSITIONS[case.status]:
+        return ComplaintNotDueError(
+            f"{name} isn't waiting on a complaint: nothing was sent.",
+            hint="Open the company's page to see where it stands now.",
+        )
+    if case.complained:
+        # It has answered, been given more time or been chased since, and may be late again.
+        # It still gets one formal complaint in a round: after that comes the regulator.
+        return _already_complained(case, jurisdiction_of(profile))
+    if case.status is Status.ID_REQUESTED:
+        return ComplaintNotDueError(
+            f"{name} has asked for ID or more details, so nothing was sent.",
+            hint="Answer them first, or say what else they told you.",
+        )
+    if case.status is Status.NEEDS_YOU and not waiting.replies(profile.conn, case, mail):
+        return ComplaintNotDueError(
+            f"{name} is waiting for you, so nothing was sent.",
+            hint="Open the company's page and say what they told you.",
+        )
+    if case.status in (Status.REPLIED, Status.NEEDS_YOU):
+        # The complaint would say that they never answered, over a reply nobody has read.
+        return ComplaintNotDueError(
+            f"{name} has replied, so nothing was sent.",
+            hint="Read their reply first, and say what it means.",
+        )
+    if case.more_time_until and case.too_soon_to_complain(today):
+        until = format_date(case.more_time_until)
+        hint = f"You confirmed your request with their link: they have until {until} to act on it."
+    elif case.reply_by:
+        hint = f"They have until {format_date(case.reply_by)} to answer."
+    else:
+        hint = "They still have time to answer."
+    return ComplaintNotDueError(
+        f"It's too soon to complain to {name}. Nothing was sent.", hint=hint
+    )
+
+
 def send_complaint(
     profile: Profile,
     case: Case,
@@ -983,31 +1120,11 @@ def send_complaint(
     case = find_case(profile.conn, case.broker_id)
     if case.status is Status.REFUSED:
         grievance = REFUSED  # never "you didn't reply" to a company that did, and refused
-    if case.status is Status.COMPLAINT_SENT:
-        raise ComplaintNotDueError(
-            f"A formal complaint has already been sent to {case.broker_name}.",
-            hint="Nothing more was sent. They have until the date on the company's page to answer.",
-        )
-    if waiting.unsure_bounce(profile.conn, case) is not None:
-        raise ComplaintNotDueError(
-            f"An email says your letter to {case.broker_name} didn't arrive. Nothing was sent.",
-            hint="Say whether that's right first, under Needs you.",
-        )
-    person, account, jurisdiction = profile.person(), _account(profile), jurisdiction_of(profile)
-    if not case.contact:
-        raise ProfileError(
-            f"Stealth has no email address for {case.broker_name}.",
-            hint="Use the contact details on the company's own privacy page.",
-        )
-    if Status.COMPLAINT_SENT not in TRANSITIONS[case.status]:
-        raise ComplaintNotDueError(
-            f"{case.broker_name} isn't waiting on a complaint: nothing was sent.",
-            hint="Open the company's page to see where it stands now.",
-        )
-    if case.complaint_on:
-        # It has answered, been given more time or been chased since, and may be late again.
-        # It still gets one formal complaint in a round: after that comes the regulator.
-        raise _already_complained(case, jurisdiction)
+    jurisdiction = jurisdiction_of(profile)
+    refusal = why_no_complaint(profile, case, clock.local_date(jurisdiction.tz))
+    if refusal is not None:
+        raise refusal
+    person, account = profile.person(), _account(profile)
     message = complaint_message(
         person, account, jurisdiction, case, grievance=grievance, details=details_for(profile, case)
     )
@@ -1112,6 +1229,10 @@ def draft_ico_complaint(profile: Profile, broker: str) -> Path:
             "was given more time to answer. I still did not receive a substantive response "
             "by it."
             if _more_time_after_complaint(profile, case)
+            else "I later confirmed the request with the link the organisation had emailed, and "
+            f"gave it until {format_date(case.more_time_until)} to act on it. I did not receive a "
+            "substantive response by then."
+            if case.more_time_until and case.deadline_on and case.more_time_until > case.deadline_on
             else "I did not receive a substantive response by that date."
         ),
         complaint_outcome=(

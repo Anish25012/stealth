@@ -22,7 +22,7 @@ REPLIES = [
         "Using your details, we were unable to locate any personal information stored by "
         "Firnest. For a cookie identifier please use our form to verify your identity.",
         c.NO_DATA,
-        True,
+        False,  # it asks for something, so the person looks
     ),
     (
         "listed",
@@ -56,7 +56,7 @@ REPLIES = [
         "All relevant data will be permanently deleted from our systems. Some identifiers will "
         "be added to our suppression list.",
         c.REMOVED,
-        True,
+        False,  # begun and promised, not done
     ),
     (
         "outlook",
@@ -108,7 +108,7 @@ REPLIES = [
         "Thanks for getting in touch. Your listing has been removed and will no longer appear in "
         "search results within 48 hours.",
         c.REMOVED,
-        True,
+        False,
     ),
     (
         "request_completed",
@@ -124,7 +124,7 @@ REPLIES = [
         "We've removed your details and added your email address to our suppression list so you "
         "won't be contacted again.",
         c.REMOVED,
-        True,
+        False,
     ),
     (
         "opted_out_quoted",
@@ -169,7 +169,7 @@ REPLIES = [
         "Re: Removal",
         "We could not find any account linked to sam@example.org.",
         c.NO_DATA,
-        True,
+        False,  # no account isn't no data
     ),
     (
         "not_in_database",
@@ -379,7 +379,7 @@ REPLIES = [
         "Your details have been suppressed and you will no longer be included in any of our "
         "marketing lists.",
         c.REMOVED,
-        True,
+        False,
     ),
     (
         "no_data_search",
@@ -448,7 +448,7 @@ REPLIES = [
         "We conducted a database search for the email address you provided and did not find any "
         "records. We have added the address to our global opt-out list.",
         c.NO_DATA,
-        True,
+        False,
     ),
     (
         "not_stored_in_database",
@@ -465,7 +465,7 @@ REPLIES = [
         "records. Separately, as a service provider / processor we handle data for app developers: "
         "please contact the app developer directly.",
         c.NO_DATA,
-        True,
+        False,
     ),
     (
         "unable_to_identify_without_more",
@@ -549,13 +549,25 @@ REPLIES = [
 ]
 
 
+# What they quote back is known by its words, and by nothing else.
+OUR_LETTER = """Subject: Erasure request
+To the Data Protection Officer,
+I am writing to request that you erase all personal data you hold about me under Article 17.
+Please confirm within one month. If you need to verify my identity, ask only for what is needed.
+To the Data Protection Officer, I need you to verify my identity"""
+
+
 @pytest.mark.parametrize(
     ("subject", "body", "kind", "confident"),
     [r[1:] for r in REPLIES],
     ids=[r[0] for r in REPLIES],
 )
 def test_reading_a_reply(subject, body, kind, confident):
-    result = c.classify(subject, body)
+    headers = Message()  # their own name in their own reply is known from their address
+    headers["From"] = "Privacy <privacy@mail.firnest.example>"
+    result = c.classify(
+        subject, body, headers, own_details=["sam@example.org"], letters=lambda: OUR_LETTER
+    )
     assert (result.kind, result.confident) == (kind, confident), result.scores
 
 
@@ -595,7 +607,8 @@ def test_a_reply_asking_for_the_phone_number_with_its_country_code_is_flagged():
         "because it does not include a country code. Please reply with the number in "
         "international format.",
     )
-    assert (result.kind, result.confident) == (c.NO_DATA, True)
+    # It asks for something, so it doesn't settle the case.
+    assert (result.kind, result.confident) == (c.NO_DATA, False)
     assert result.phone_format and not result.documents
 
 
@@ -713,12 +726,28 @@ NOT_AN_ANSWER = {
         "We do not hold any data about you in our marketing system, but our parent company "
         "may. Please contact them."
     ),
+    # Finished as far as anybody can tell, and still the person's to read: each speaks of the
+    # emails they stopped, of what will be, or has an "or" in it.
+    "erased, and off the mailing list too": (
+        "We have deleted all the personal data we held about you and removed you from our "
+        "mailing list."
+    ),
+    "erased, nothing retained": "Your data has been erased and will not be retained.",
+    "erased whether or not": (
+        "We have deleted your data whether or not you had an account with us."
+    ),
+    "erased, will keep you informed": (
+        "We have deleted your personal data and will keep you informed."
+    ),
+    "data and mailing list": (
+        "We have removed all your data and removed you from our mailing list."
+    ),
 }
 
 
 @pytest.mark.parametrize("text", NOT_AN_ANSWER.values(), ids=NOT_AN_ANSWER.keys())
 def test_a_reply_that_does_not_clearly_settle_it_is_never_a_confident_answer(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     closes = (c.REMOVED, c.NO_DATA, c.CANT_IDENTIFY)  # each is recorded by itself when proven
     assert not (reading.kind in closes and reading.confident), reading
 
@@ -731,17 +760,9 @@ STILL_AN_ANSWER = {
         "questions, please contact us."
     ),
     "nothing found": "We were not able to find any records matching your details.",
-    "erased, and off the mailing list too": (
-        "We have deleted all the personal data we held about you and removed you from our "
-        "mailing list."
-    ),
     "erased as asked": "As you requested, we have erased your personal data from our systems.",
-    "erased, nothing retained": "Your data has been erased and will not be retained.",
     "erased, no copies kept": ("We have deleted your data. No copies are retained in backups."),
     "erased, confirmed by post": "We have deleted your data. We will confirm this by post.",
-    "erased whether or not": (
-        "We have deleted your data whether or not you had an account with us."
-    ),
     "asked, and done": (
         "You asked us to delete your data. Your data has been erased from all our systems."
     ),
@@ -749,18 +770,12 @@ STILL_AN_ANSWER = {
         "We do not hold any personal data about you. Your ticket has been closed."
     ),
     "as you asked": "As you asked us to do, we have deleted your personal data.",
-    "erased, will keep you informed": (
-        "We have deleted your personal data and will keep you informed."
-    ),
-    "data and mailing list": (
-        "We have removed all your data and removed you from our mailing list."
-    ),
 }
 
 
 @pytest.mark.parametrize("text", STILL_AN_ANSWER.values(), ids=STILL_AN_ANSWER.keys())
 def test_a_clear_answer_is_still_read_confidently(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert reading.kind in (c.REMOVED, c.NO_DATA) and reading.confident, reading
 
 
@@ -813,7 +828,7 @@ NOT_A_REFUSAL_OR_ID_REQUEST = {
     ("kind", "text"), NOT_A_REFUSAL_OR_ID_REQUEST.values(), ids=NOT_A_REFUSAL_OR_ID_REQUEST.keys()
 )
 def test_a_reply_that_is_not_a_refusal_or_an_id_request_never_reads_as_a_sure_one(kind, text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert not (reading.kind == kind and reading.confident), reading
 
 
@@ -842,7 +857,7 @@ STILL_A_REFUSAL_OR_ID_REQUEST = {
     ids=STILL_A_REFUSAL_OR_ID_REQUEST.keys(),
 )
 def test_a_real_refusal_or_id_request_is_still_read_confidently(kind, text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert reading.kind == kind and reading.confident, reading
 
 
@@ -887,7 +902,7 @@ NOT_AN_EXTENSION = {
 
 @pytest.mark.parametrize("text", NOT_AN_EXTENSION.values(), ids=NOT_AN_EXTENSION.keys())
 def test_saying_an_extension_is_possible_is_not_taking_one(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert not (reading.kind == c.EXTENDED and reading.confident), reading
 
 
@@ -906,7 +921,7 @@ def test_saying_an_extension_is_possible_is_not_taking_one(text):
     ],
 )
 def test_taking_an_extension_is_still_read_confidently(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert reading.kind == c.EXTENDED and reading.confident, reading
 
 
@@ -1053,7 +1068,7 @@ STILL_ONLY_AUTOMATIC = [
     "text", MORE_THAN_AN_ACKNOWLEDGEMENT.values(), ids=MORE_THAN_AN_ACKNOWLEDGEMENT.keys()
 )
 def test_an_acknowledgement_that_asks_refuses_or_redirects_is_not_filed_away(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert not reading.needs_nothing, reading
 
 
@@ -1067,7 +1082,7 @@ def test_an_automatic_reply_with_something_in_it_is_not_filed_away(text):
 
 @pytest.mark.parametrize("text", STILL_NOTHING_TO_DO)
 def test_a_plain_acknowledgement_still_needs_nothing(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
 
 
@@ -1123,13 +1138,13 @@ ONLY_A_FOOTER = [
 
 @pytest.mark.parametrize("text", STILL_HIDES_SOMETHING)
 def test_an_acknowledgement_with_one_of_these_in_it_is_not_filed_away(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert not reading.needs_nothing, reading
 
 
 @pytest.mark.parametrize("text", ONLY_A_FOOTER)
 def test_an_everyday_footer_does_not_stop_an_acknowledgement_being_filed(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
 
 
@@ -1144,7 +1159,7 @@ def test_an_everyday_footer_does_not_stop_an_acknowledgement_being_filed(text):
     ],
 )
 def test_more_ways_of_saying_an_extension_is_only_possible(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert not (reading.kind == c.EXTENDED and reading.confident), reading
 
 
@@ -1168,7 +1183,7 @@ def test_more_ways_of_saying_an_extension_is_only_possible(text):
 def test_the_opposite_or_the_merely_possible_is_never_a_sure_reading(kinds, text):
     """Each of these sure readings makes Autopilot write something by itself: a push-back on
     an ID request, a letter to another company, a formal complaint."""
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert not (reading.kind in kinds and reading.confident), reading
 
 
@@ -1244,7 +1259,7 @@ SAID_ANOTHER_WAY = [
     "text", CLOSED_OR_REJECTED + A_COURTESY_EXCUSES_NO_REAL_REQUEST + SAID_ANOTHER_WAY
 )
 def test_a_reply_that_closes_asks_or_redirects_is_shown_however_it_is_worded(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert not reading.needs_nothing, reading
 
 
@@ -1257,7 +1272,7 @@ def test_a_reply_that_closes_asks_or_redirects_is_shown_however_it_is_worded(tex
 )
 def test_a_courtesy_still_excuses_getting_in_touch_and_logging_in(text):
     """Also when the email wraps its lines."""
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert reading.needs_nothing, reading
 
 
@@ -1321,7 +1336,7 @@ def test_an_address_not_plainly_the_controllers_is_not_kept_as_one(text):
     ],
 )
 def test_a_contraction_does_not_hide_that_they_still_mean_to_answer_in_the_month(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert not (reading.kind == c.EXTENDED and reading.confident), reading
 
 
@@ -1502,7 +1517,7 @@ SHUT_FOR_MORE_THAN_A_HOLIDAY = [
 )
 def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(text):
     """Shown, and no more than that: a surer "refused" would have Autopilot complain."""
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert not reading.needs_nothing, reading
     assert not (reading.kind == c.REFUSED and reading.confident), reading
 
@@ -1529,7 +1544,7 @@ def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(
     ],
 )
 def test_words_that_only_look_like_an_ask_are_still_filed(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert reading.needs_nothing, reading
 
 
@@ -1633,19 +1648,19 @@ STILL_ABOUT_THE_MESSAGE = [
 
 @pytest.mark.parametrize("text", NOT_ABOUT_THE_MESSAGE)
 def test_by_mistake_and_must_not_are_footers_only_about_the_message(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert not reading.needs_nothing, reading
 
 
 @pytest.mark.parametrize("text", STILL_ABOUT_THE_MESSAGE)
 def test_a_confidentiality_footer_is_still_filed(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
 
 
 @pytest.mark.parametrize("text", NO_LONGER_EXCUSED + HID_BEHIND_AN_EXCUSE)
 def test_a_footer_is_excused_only_by_a_plain_courtesy(text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", RECEIVED + text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert not reading.needs_nothing, reading
 
 
@@ -1656,7 +1671,7 @@ def test_a_sentence_that_repeats_itself_is_read_at_once(again):
     """One of the excuses took twice as long for each repeat: 10 seconds at 22 of them."""
     text = RECEIVED + "For more information please contact us " + again * 60 + "today."
     began = time.perf_counter()
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert time.perf_counter() - began < 2
     assert not reading.needs_nothing, reading
 
@@ -1738,5 +1753,5 @@ def test_an_address_that_may_be_somebody_elses_is_not_the_controllers(text):
     ],
 )
 def test_a_contraction_does_not_make_a_doubtful_reading_sure(kind, text):
-    reading = c.classify("Re: Erasure request [Ref STL-TEST1234]", text)
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert reading.kind == kind and not reading.confident, reading

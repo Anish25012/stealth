@@ -8,6 +8,7 @@ a batch of sends) runs as a background job with a progress page that refreshes i
 from __future__ import annotations
 
 import hashlib
+import hmac
 import logging
 import re
 import secrets
@@ -15,7 +16,8 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from contextvars import ContextVar
+from dataclasses import dataclass, field, replace
 from datetime import date
 from email.message import EmailMessage
 from email.utils import parsedate_to_datetime
@@ -29,7 +31,17 @@ from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Red
 from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.responses import Response
 
-from stealth import __version__, addresses, alerts, autopilot, backup, cycle, emails, unsure
+from stealth import (
+    __version__,
+    addresses,
+    alerts,
+    autopilot,
+    backup,
+    cycle,
+    emails,
+    relevance,
+    unsure,
+)
 from stealth.cases import deliveries, engine, waiting
 from stealth.cases.fence import keep_to
 from stealth.cases.state import Case, Status, all_cases, find_case
@@ -39,7 +51,7 @@ from stealth.db.connection import is_locked, one_step
 from stealth.forms import flow
 from stealth.guard import Guard
 from stealth.inbox import responses, stuck
-from stealth.inbox.processor import answer_bounce
+from stealth.inbox.processor import answer_bounce, answered_already
 from stealth.mail import google_oauth
 from stealth.mail.factory import open_drive
 from stealth.profiles.store import Profile
@@ -66,6 +78,7 @@ from stealth_app.workspace import (
     Workspace,
     watch_for,
 )
+from stealth_app.workspace import forget as forget_form
 
 log = logging.getLogger("stealth.app.dashboard")
 
@@ -96,6 +109,9 @@ FINAL: dict[str, str | tuple[str, dict[str, str]]] = {
     "/cases/[^/]+/unsure": ("went", {"yes": "It went", "no": "It didn't go: send it again"}),
     "/forms/[^/]+/send": "Send the form",
     "/forms/[^/]+/sent": "I've sent the form myself",
+    "/forms/[^/]+/robot": "Go to the robot check",  # opens the way out for the form
+    "/forms/[^/]+/went": "It went",
+    "/forms/[^/]+/not-gone": "It didn't go",  # so it can be sent again
     "/old-accounts/[^/]+/delete": "Delete my data",
     "/recovery/[^/]+/delete": "Delete this log",
     "/recovery/[^/]+/log/[^/]+/delete": "Delete this entry",
@@ -156,11 +172,27 @@ def _mail_date(raw: str) -> str:
 TEMPLATES.filters["mail_date"] = _mail_date
 TEMPLATES.filters["day"] = lambda d: format_date(d) if d else ""
 TEMPLATES.filters["score_words"] = views.score_words
-TEMPLATES.filters["when"] = lambda dt: f"{format_date(dt.date())}, {dt:%H:%M} UTC"
+TEMPLATES.filters["when"] = lambda dt: views.local_time(dt)
+
+
+ACTIVITY_SHOWN = 200  # the newest entries, on the Activity page
 
 
 class CsrfError(StealthError):
-    """A form arrived without this launch's token: a stale page or another site's form."""
+    """A form arrived without the token of this launch and of the person on show: a page made for
+    somebody else, a stale one, or another site's form."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "This page was out of date, so nothing was changed.",
+            hint="Go back, refresh the page and try again.",
+        )
+
+
+# Whose page the form being answered was on, and whose profile this request has opened. Both are
+# told as `State.whose` does, and last as long as the request.
+_FORM_OF: ContextVar[str | None] = ContextVar("form_of", default=None)
+_OPENED: ContextVar[str | None] = ContextVar("opened", default=None)
 
 
 @dataclass
@@ -168,7 +200,7 @@ class State:
     """Everything the pages share for the life of one server."""
 
     real: Workspace
-    csrf: str
+    secret: str  # this launch's own; `token_for` makes each person's token from it
     jobs: Jobs
     demo: DemoWorkspace | None = None
     form_confirmation: tuple[str, str] | None = None
@@ -177,13 +209,28 @@ class State:
     # launch. "Not now" lasts until Stealth next starts, so it isn't saved.
     updates_pending: Callable[[], bool] = lambda: False
     update_declined: str | None = None
-    # The sidebar's numbers as last worked out, and for which workspace: pages that open no
-    # profile (a running job, an error) show these and don't lose the badge.
-    nav_seen: tuple[Any, dict[str, int]] | None = None
+    # The newest change to each tick on the approve page that Stealth has saved
+    # (`/approve/hold`): whose, which open page and which company, and that page's own count.
+    # One page's changes can arrive out of order or twice; an older one is dropped.
+    ticks: dict[tuple[str, str, str], int] = field(default_factory=dict)
 
     @property
     def workspace(self) -> Workspace:
         return self.demo or self.real
+
+    def whose(self, profile_id: str | None) -> str:
+        """Whose page it is, in a word that says nothing about them: "" for nobody's."""
+        return f"{profile_id}{' demo' if self.workspace.demo else ''}" if profile_id else ""
+
+    def token_for(self, whose: str) -> str:
+        """What every form on a page of theirs carries. It is no use on anyone else's: a button
+        on a page left open while the window was switched to another person must do nothing."""
+        return hmac.new(self.secret.encode(), whose.encode(), hashlib.sha256).hexdigest()
+
+    @property
+    def csrf(self) -> str:
+        """The token of whoever is on show now."""
+        return self.token_for(self.whose(_on_show(self)))
 
 
 def offered_update(state: State) -> str | None:
@@ -205,8 +252,31 @@ def _on_show(state: State) -> str | None:
     """Whose pages the window shows now; None if nobody's, or it can't be told."""
     try:
         return state.workspace.store.active_id()
-    except Exception:  # no profile yet, or the list can't be read: no numbers then
+    except Exception:  # no profile yet, or the list can't be read
         return None
+
+
+def sidebar_numbers(state: State, profile: Profile) -> dict[str, int]:
+    """How many things need the person, for the sidebar."""
+    snap = snapshot.of(profile)
+    return {
+        "/needs": tasks.count(tasks.for_profile(snap, brokers=state.workspace.brokers())),
+        "/protect": len(alerts.open_alerts(snap)),
+    }
+
+
+def numbers_now(state: State, profile: Profile | None = None) -> dict[str, int]:
+    """The same, for a page that isn't about one person: of the person on show, whose `profile`
+    may be open already. Never the numbers of an earlier page: a check may have run since. None
+    at all if they can't be worked out, which mustn't cost the person the page."""
+    try:
+        if profile is not None:
+            return sidebar_numbers(state, profile)
+        with opened(state) as found:
+            return sidebar_numbers(state, found) if found is not None else {}
+    except Exception as exc:
+        log.info("no numbers for the sidebar: %s", type(exc).__name__)
+        return {}
 
 
 def render(
@@ -216,21 +286,22 @@ def render(
     profile: Profile | None = None,
     **context: Any,
 ) -> HTMLResponse:
-    """Render a page. Given the open profile, the sidebar shows how many things need the person."""
+    """Render a page. Given the open profile (or `nav_counts`), the sidebar shows how many things
+    need the person."""
     state: State = request.app.state.dashboard
     if profile is not None:
         profile = snapshot.of(profile)  # the page's own, so nothing it read is read again
-        context["nav_counts"] = {
-            "/needs": tasks.count(tasks.for_profile(profile, brokers=state.workspace.brokers())),
-            "/protect": len(alerts.open_alerts(profile)),
-        }
-        state.nav_seen = ((state.workspace, profile.id), context["nav_counts"])
-    elif state.nav_seen and state.nav_seen[0] == (state.workspace, _on_show(state)):
-        # A page about nobody in particular: the numbers last worked out for the person on show.
-        context.setdefault("nav_counts", state.nav_seen[1])
+        context["nav_counts"] = sidebar_numbers(state, profile)
     jurisdiction = views.jurisdiction_for(profile)
+    if profile is not None:
+        whose = state.whose(profile.id)
+    else:  # what this request has read is theirs, whoever is on show by now
+        whose = _OPENED.get() or state.whose(_on_show(state))
     page = TEMPLATES.get_template(name).render(
-        csrf=state.csrf,
+        # Whose page it is: an id that says nothing about them. What the page's script keeps of
+        # theirs is only ever put back on a page of theirs.
+        whose=whose,
+        csrf=state.token_for(whose),
         demo=state.workspace.demo,
         # Only then does the page's script ask for the "Install now?" sheet.
         ask_for_update=state.updates_pending() or offered_update(state) is not None,
@@ -320,19 +391,38 @@ def redirect(url: str) -> RedirectResponse:
     return RedirectResponse(url, status_code=303)
 
 
+SWITCH = "/people/switch"
+
+
 async def read_form(request: Request) -> dict[str, list[str]]:
-    """Parse a posted form and check its CSRF token. Every state-changing route calls this, or
-    asks for it with `Posted`."""
+    """Parse a posted form and check its CSRF token, which is the person's on show and nobody
+    else's. Every state-changing route calls this, or asks for it with `Posted`."""
     state: State = request.app.state.dashboard
     form = parse_qs((await request.body()).decode("utf-8", "replace"), keep_blank_values=True)
     sent = form.get(CSRF_FIELD, [""])[0]
-    if not secrets.compare_digest(sent, state.csrf):
-        raise CsrfError(
-            "This page was out of date, so nothing was changed.",
-            hint="Go back, refresh the page and try again.",
-        )
+    whose = state.whose(_on_show(state))
+    # Switching says itself who to show, and changes nothing of anyone's: from any page of ours.
+    pages = [whose, *_everyone(state)] if request.url.path == SWITCH else [whose]
+    given = sent.encode("utf-8", "replace")
+    if not any(secrets.compare_digest(given, state.token_for(each).encode()) for each in pages):
+        raise CsrfError
+    if request.url.path != SWITCH:
+        _FORM_OF.set(whose)  # and it is answered for them, or not at all (`opened_afresh`)
     request.state.form = form  # so nothing typed is lost if it isn't this form's turn (busy.html)
     return form
+
+
+def _everyone(state: State) -> list[str]:
+    """Everyone whose page there may be, and nobody (before there is a profile)."""
+    return ["", *(state.whose(each) for each in state.workspace.store.list_ids())]
+
+
+def acting_for(state: State) -> str:
+    """The id of the person the form being answered is about, or else of the one on show."""
+    now = state.workspace.store.active_id()
+    if _FORM_OF.get() not in (None, state.whose(now)):
+        raise CsrfError
+    return now
 
 
 # The posted form, for a route that may take a while: a mail server, Google, a lot of files. Such a
@@ -357,12 +447,15 @@ def opened(state: State) -> Iterator[Profile | None]:
 
 
 @contextmanager
-def opened_afresh(state: State, *, page: bool = True) -> Iterator[Profile | None]:
+def opened_afresh(
+    state: State, *, page: bool = True, profile_id: str | None = None
+) -> Iterator[Profile | None]:
     """The same, reading from the database every time: for work that takes a while or changes
     things, and must see what another program has changed meanwhile.
 
     For a `page`, writing gives up quickly if something else is writing to the database, and
-    the page says so calmly (`server.error_page`). Work in the background waits longer."""
+    the page says so calmly (`server.error_page`). Work in the background waits longer, and says
+    whose it is (`profile_id`): someone else may be on show by the time it starts."""
     store = state.workspace.store
     index = store.read_index()
     if not index["profiles"]:
@@ -370,7 +463,11 @@ def opened_afresh(state: State, *, page: bool = True) -> Iterator[Profile | None
         return
     # Opening it tells the log scrubber about the person: anything about them that reaches a
     # log or a copied error report gets redacted.
-    with store.open(index=index) as profile:
+    with store.open(profile_id, index=index) as profile:
+        whose = state.whose(profile.id)
+        if profile_id is None and _FORM_OF.get() not in (None, whose):
+            raise CsrfError  # the window was switched while this form was on its way
+        _OPENED.set(whose)
         if page:
             profile.conn.execute(f"PRAGMA busy_timeout = {PAGE_WAITS}")
         if profile.person_at_opening is None:
@@ -423,10 +520,12 @@ def saving(state: State) -> Iterator[Profile]:
 
 
 @contextmanager
-def the_profile(state: State, *, page: bool = True) -> Iterator[Profile]:
+def the_profile(
+    state: State, *, page: bool = True, profile_id: str | None = None
+) -> Iterator[Profile]:
     """The profile for work that changes things or takes a while: read from the database every
     time, never a page's snapshot, so it sees what a check has changed meanwhile."""
-    with opened_afresh(state, page=page) as profile:
+    with opened_afresh(state, page=page, profile_id=profile_id) as profile:
         if profile is None:
             raise ProfileError("There's no profile yet.")
         yield profile
@@ -437,18 +536,22 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     stops before its next email, whether or not the setting can be saved this instant, and it
     stays off if Stealth is closed the next moment. That goes for emails the person approved
     too: they stay approved, and go from the next check. Returns what there is to say about it,
-    for `stopped_note`: something is stopping, or an email had already left."""
+    for `stopped_note`: something is stopping, an email had already left, emails the person
+    approved are still to go, letters are back to waiting for their OK, or (switched on) letters
+    that waited for their OK now go by themselves."""
     ws = state.workspace
-    profile_id = ws.store.active_id()
+    profile_id = acting_for(state)
 
     def save() -> None:
         with saving(state) as profile:
             profile.save_settings(autopilot=on, **others)
 
     if on:
-        with ws.switched_off.switching_on(profile_id):
-            save()
-        return ""
+        with ws.switched_off.switching_on(profile_id), saving(state) as profile:
+            before = profile.settings()
+            taken_on = bool(_taken_on(profile, replace(before, autopilot=True)))
+            profile.save_settings(autopilot=on, **others)  # last: nothing after it can fail
+        return "autopilot=on" if taken_on and not autopilot.is_on(before) else ""
     sending = ws.lock.sending_for(profile_id)
     ws.switched_off.press(profile_id)
 
@@ -484,15 +587,26 @@ def set_autopilot(state: State, on: bool, **others: Any) -> str:
     if going:
         to = dict.fromkeys(case.broker_id for case in going)
         return urlencode([("autopilot", "going"), *(("to", each) for each in to)])
-    return "autopilot=stopped" if was_on and sending else ""
+    if not was_on or sending:
+        return "autopilot=stopped" if was_on else ""
+    with ws.store.open(profile_id) as profile:
+        return "autopilot=off" if back_to_waiting(profile) or approved_and_waiting(profile) else ""
 
 
 def stopped_note(profile: Profile, request: Request) -> str:
-    """What to say after Autopilot was switched off part-way through something."""
+    """What to say after Autopilot was switched off, part-way through something or with letters
+    lined up, or switched on with letters waiting for an OK."""
     said = request.query_params.get("autopilot", "")
-    if said not in ("stopped", "going"):
+    if said not in ("stopped", "going", "off", "on"):
         return ""  # the usual case: nothing to work out
-    waiting = approved_and_waiting(profile)
+    # The address may be an old one, opened again after Autopilot was switched the other way.
+    if (said == "on") != autopilot.is_on(profile.settings()):
+        return ""
+    if said == "on":
+        return now_going(profile)
+    waiting = f"{back_to_waiting(profile)} {approved_and_waiting(profile)}".strip()
+    if said == "off":
+        return f"Autopilot is off. {waiting}" if waiting else ""
     if said == "stopped":
         return f"{STOPPED} {waiting}".strip()
     chosen = request.query_params.getlist("to")
@@ -505,6 +619,64 @@ def stopped_note(profile: Profile, request: Request) -> str:
         them = f"{_names(names[:-1])} and {names[-1]}"
         going = f"Autopilot is off. Emails to {them} were already on their way."
     return f"{going} {waiting}".strip()
+
+
+def _taken_on(profile: Profile, settings: Any = None) -> list[Case]:
+    """The letters waiting for the person's OK that Autopilot sends itself: as it is set now, or
+    as `settings` would have it."""
+    settings = settings or profile.settings()
+    return [c for c in engine.drafts_waiting(profile) if autopilot.handles_draft(settings, c)]
+
+
+def now_going(profile: Profile) -> str:
+    """Autopilot has just been switched on with letters waiting for an OK: how many of them go by
+    themselves now, from when, and how many still wait."""
+    going = len(_taken_on(profile))
+    if not going:
+        return ""
+    when = from_when(profile)
+    them = (
+        "1 letter that was waiting for your OK now goes by itself"
+        if going == 1
+        else f"{going} letters that were waiting for your OK now go by themselves"
+    )
+    said = f"Autopilot is on. {them}, {when}, within your daily limit."
+    left = len(engine.drafts_waiting(profile)) - going
+    if left:
+        still = "1 letter still waits" if left == 1 else f"{left} letters still wait"
+        said += f" {still} for your OK."
+    return said
+
+
+def from_when(profile: Profile) -> str:
+    """When Autopilot's first letters start to go: the start date the person chose, if that is
+    still to come, or the next check."""
+    settings = profile.settings()
+    start = autopilot.starts_on(settings)
+    later = start is not None and start > views.today_for(profile)
+    due = views.next_daily_check(settings)
+    if due is None:  # Stealth doesn't check by itself
+        on_or_after = f", on or after {format_date(start)}" if start and later else ""
+        return f"the next time you press Check now{on_or_after}"
+    if start and later:  # nothing brings that forward, Check now included
+        return f"from {format_date(start)}"
+    return f"from the next daily check, on {format_date(due)}, or sooner if you press Check now"
+
+
+def back_to_waiting(profile: Profile) -> str:
+    """Autopilot has been switched off: how many letters it would have sent wait for the
+    person's OK instead. Those it had lined up count, whether or not they have been handed back
+    yet (`_stand_down`); one the person had unticked was waiting for them anyway."""
+    held = profile.settings().held_back
+    lined_up, _requests = autopilot.lined_up(profile)
+    drafts = [
+        c for c in engine.drafts_waiting(profile) if c.tier == "core" and c.broker_id not in held
+    ]
+    n = len(drafts) + len(lined_up)
+    if not n:
+        return ""
+    them = "1 letter is" if n == 1 else f"{n} letters are"
+    return f"{them} back to waiting for your OK."
 
 
 def approved_and_waiting(profile: Profile) -> str:
@@ -602,15 +774,17 @@ def start_job(
     alone: bool = False,
     first: Callable[[Profile], object] | None = None,
 ) -> Job:
-    """Run `work` in the background. `first` and `alone`: see `Jobs.start`."""
+    """Run `work` in the background, for the person it was asked for whoever is on show by then.
+    `first` and `alone`: see `Jobs.start`."""
+    profile_id = acting_for(state)
 
     def run(job: Job) -> None:
-        with the_profile(state, page=False) as profile:
+        with the_profile(state, page=False, profile_id=profile_id) as profile:
             work(profile, job)
 
     def before() -> None:
         if first is not None:
-            with the_profile(state) as profile:
+            with the_profile(state, profile_id=profile_id) as profile:
                 can_write(profile, alone=alone)
                 first(profile)
 
@@ -664,10 +838,20 @@ def after(form: dict[str, list[str]], broker_id: str) -> str:
     return back_to(first(form, "from")) or f"/cases/{quote(broker_id)}"
 
 
+def out_of_date(form: dict[str, list[str]], broker_id: str) -> str:
+    """The company's page, saying that the page an answer came from no longer held, so nothing was
+    done with it. It shows what waits now, and leads back to where the person came from."""
+    came = first(form, "from")
+    query = {"changed": "1", **({"from": came} if back_to(came) else {})}
+    return f"/cases/{quote(broker_id)}?{urlencode(query)}"
+
+
 def _complaint_draft(profile: Profile, case: Case, today: date) -> EmailMessage | None:
     """The complaint as it would go, to read before pressing send. Building it sends nothing."""
     account = profile.mail_account()
-    if not (views.can_complain(case, today) and account and case.last_request_on):
+    if not (account and case.last_request_on):
+        return None
+    if engine.why_no_complaint(profile, case, today) is not None:
         return None
     grievance = engine.REFUSED if case.status is Status.REFUSED else engine.NO_REPLY
     try:
@@ -698,7 +882,7 @@ def _names(items: list[str]) -> str:
 
 
 def install(app: FastAPI, real: Workspace | None = None) -> State:
-    state = State(real=real or RealWorkspace(), csrf=secrets.token_urlsafe(32), jobs=Jobs())
+    state = State(real=real or RealWorkspace(), secret=secrets.token_urlsafe(32), jobs=Jobs())
     app.state.dashboard = state
 
     # Pages ----------------------------------------------------------------------------------
@@ -708,6 +892,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with opened(state) as profile:
             if profile is None:
                 return render(request, "welcome.html", title="Stealth")
+            if profile.settings().setting_up:
+                current = request.app.state.setup_drafts.get("current")
+                if current is None or current.profile_id != profile.id:
+                    return redirect("/setup/companies")
             raise_due_alerts(state, profile)
             rows = views.rows(profile)
             groups = views.grouped(rows)
@@ -795,9 +983,12 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             today = views.today_for(profile)
             settings = profile.settings()
             origin = request.query_params.get("from")
-            arrived_unsure = waiting.unsure_bounce(profile.conn, case) is not None
+            # The page reads the company's mail once, however many of its parts ask about it.
+            mail = waiting.Mail(profile.conn, [case.id])
+            arrived_unsure = waiting.unsure_bounce(profile.conn, case, mail)
             heard = case.id in waiting.later_replies(profile.conn)
-            link = responses.link_to_confirm(profile, case) is not None
+            link = responses.link_to_confirm(profile, case, mail)
+            shown = responses.message_to_read(profile, case, mail)
             confirmed = state.form_confirmation == (profile.id, broker_id)
             if confirmed:
                 state.form_confirmation = None
@@ -816,7 +1007,10 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 if views.in_doubt(stopped_partway)
                 else views.status_info(case, today, settings),
                 arrived_unsure=arrived_unsure,
-                arrived=waiting.bounces(profile.conn, case).answered,
+                bounce_question=waiting.bounce_question(profile.id, arrived_unsure),
+                question=responses.question(profile, case, mail),
+                changed=bool(request.query_params.get("changed")),
+                arrived=waiting.bounces(profile.conn, case, mail=mail).answered,
                 explanation=(
                     views.MAY_NOT_HAVE_ARRIVED_TEXT
                     if arrived_unsure
@@ -832,12 +1026,23 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 unsure=stopped_partway,
                 goes_again=stopped_partway and unsure.goes_again(profile, stopped_partway),
                 story=views.story(profile, case),
+                form_maybe=flow.may_have_gone(profile, case),
+                form_goes=broker is not None
+                and bool(broker.form_url)
+                and not relevance.unlikely(profile, case, broker)
+                and flow.goes_by_itself(profile, case),
                 journey=views.JOURNEY,
                 stage=views.stage(case),
                 record=insights.record(profile, case),
                 risk=insights.risk(broker.category if broker else None),
                 kind=views.KINDS.get(broker.category) if broker else None,
-                outcomes=views.outcomes_for(case, link=link, heard=heard),
+                outcomes=views.outcomes_for(case, link=link is not None, heard=heard),
+                link=link.message_id if link else "",
+                # Its own words, when the reply shown is a newer one: the answer about a link
+                # is about this email.
+                link_email=views.readable(profile, case, link.message_id)
+                if link and link.message_id != shown
+                else None,
                 reply=views.latest_reply(profile, case),
                 suggestion=views.suggestion(
                     profile, case, set(broker.all_domains) if broker else set()
@@ -846,8 +1051,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 draft=draft,
                 can_skip=views.can_skip(case),
                 can_complain=going is None
-                and not arrived_unsure
-                and views.can_complain(case, today),
+                and engine.why_no_complaint(profile, case, today) is None,
                 late=views.overdue(case, today),
                 can_ico=case.status in (Status.ICO_READY, Status.ESCALATED),
                 form_url=case.custom_url
@@ -892,12 +1096,14 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with opened(state) as profile:
             if profile is None:
                 return not_set_up(request)
+            newest = insights.recent(profile, ACTIVITY_SHOWN + 1)
             return render(
                 request,
                 "activity.html",
                 profile=profile,
                 title="Activity",
-                activity=insights.recent(profile, 200),
+                activity=newest[:ACTIVITY_SHOWN],
+                shown=ACTIVITY_SHOWN if len(newest) > ACTIVITY_SHOWN else 0,
             )
 
     @app.get("/approve", response_class=HTMLResponse)
@@ -907,11 +1113,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             if profile is None:
                 return not_set_up(request)
             settings = profile.settings()
-            drafts = [  # on Autopilot, letters to core companies don't wait for an OK
-                c
-                for c in engine.drafts_waiting(profile)
-                if not autopilot.handles_draft(settings, c)
-            ]
+            written = engine.drafts_waiting(profile)
+            # On Autopilot, letters to core companies don't wait for an OK.
+            drafts = [c for c in written if not autopilot.handles_draft(settings, c)]
             letters = list(zip(drafts, engine.draft_letters(profile, drafts), strict=True))
             return render(
                 request,
@@ -919,6 +1123,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 profile=profile,
                 title="Waiting for your OK",
                 letters=letters,
+                held=set(settings.held_back),
+                autopilot_sends=len(written) - len(drafts),
+                autopilot_when=from_when(profile) if start else "",
                 came_from=origin if back_to(origin) else "",
                 back=back_to(origin),
                 started=bool(start),
@@ -939,7 +1146,8 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             f"Taking too long: {job.title}" if job.late else f"Didn't finish: {job.title}",
         )
         if job.state == "running":
-            return render(request, "job.html", title=title, job=job)
+            now = numbers_now(state)
+            return render(request, "job.html", title=title, job=job, nav_counts=now)
         with opened(state) as profile:  # finished: the sidebar's numbers may have changed
             return render(request, "job.html", title=title, job=job, profile=profile)
 
@@ -962,7 +1170,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 groups=tasks.grouped(found),
                 group_text=tasks.GROUPS,
                 waiting=len(must),
-                minutes=sum(t.minutes for t in must),
+                minutes=views.duration(sum(t.minutes for t in must)),
             )
 
     @app.get("/needs/one", response_class=HTMLResponse)
@@ -1267,6 +1475,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
         def work(profile: Profile, job: Job) -> None:
             assert job.hold is not None
+            if profile.settings().setting_up:
+                job.lines.append("Finish setting up before checking your mailbox.")
+                return
             transport, mailbox = state.workspace.mail(profile)
             job.lines.append("Checking your mailbox for replies...")
             with saying_who_was_written_to(profile, job):
@@ -1298,6 +1509,24 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
         return redirect(f"/jobs/{start_job(state, 'Checking now', work, '/', alone=True).id}")
 
+    @app.post("/approve/hold")
+    async def hold_back(request: Request) -> Response:
+        """A tick taken off a letter, or put back, the moment it is: the page's script tells
+        us, so the letter is still unticked however the person comes back to the page."""
+        form = await read_form(request)
+        broker_id, number = first(form, "broker"), first(form, "n")
+        which = (acting_for(state), first(form, "page")[:64], broker_id)
+        count = int(number) if number.isdigit() and len(number) < 10 else 0
+        if count and count <= state.ticks.get(which, 0):
+            return Response(status_code=204)  # saved already, or from before one that was
+        with saving(state) as profile:
+            engine.hold_back(profile, broker_id, first(form, "held") == "yes")
+        if count:
+            state.ticks[which] = max(count, state.ticks.pop(which, 0))  # and the newest is last
+            while len(state.ticks) > 5000:
+                state.ticks.pop(next(iter(state.ticks)))  # the oldest: a page long closed
+        return Response(status_code=204)
+
     @app.post("/approve")
     async def approve(request: Request) -> Response:
         form = await read_form(request)
@@ -1321,9 +1550,15 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
             return redirect(_too_late(too_late, came) if too_late else back or "/approve")
 
         def let_go(profile: Profile) -> None:
-            """The person's OK for every one that still waits for it."""
+            """The person's OK for every one that still waits for it. Not for a letter Stealth
+            has as unticked (`/approve/hold`), whatever this page showed: a tick is saved as it
+            is put back, so one that is still held was unticked somewhere else since, or
+            couldn't be saved. It stays as it is, and they are told."""
             cases = [_case(profile, broker_id) for broker_id in chosen]
-            waiting = [c.broker_id for c in cases if c.status is Status.DRAFT]
+            held = profile.settings().held_back
+            waiting = [
+                c.broker_id for c in cases if c.status is Status.DRAFT and c.broker_id not in held
+            ]
             queued = [
                 c.broker_id
                 for c in cases
@@ -1369,10 +1604,18 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         choice = first(form, "outcome")
         with changing(state) as profile:
             case = _case(profile, broker_id)
+            if first(form, "about") != responses.question(profile, case):
+                return redirect(out_of_date(form, broker_id))
             heard = case.id in waiting.later_replies(profile.conn)
             if choice not in {value for value, _label in views.outcomes_for(case, heard=heard)}:
                 raise ProfileError("Choose one of the answers listed.")
-            engine.confirm(profile, case.broker_id, choice)
+            shown = None
+            if choice == "link_confirmed":  # about the email the page named, and no other
+                link = responses.link_to_confirm(profile, case)
+                if link is None or first(form, "link") != str(link.message_id):
+                    return redirect(out_of_date(form, broker_id))
+                shown = link.message_id
+            engine.confirm(profile, case.broker_id, choice, message=shown)
         return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/bounce")
@@ -1382,7 +1625,13 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with changing(state) as profile:
             if answer not in ("yes", "no"):
                 raise ProfileError("Choose one of the answers listed.")
-            answer_bounce(profile, _case(profile, broker_id).broker_id, bounced=answer == "yes")
+            case = _case(profile, broker_id)
+            asked = waiting.unsure_bounce(profile.conn, case)
+            again = asked is None and answered_already(profile, case, answer == "yes")
+            about = waiting.bounce_question(profile.id, asked)
+            if not again and (asked is None or first(form, "about") != about):
+                return redirect(out_of_date(form, broker_id))
+            answer_bounce(profile, case.broker_id, bounced=answer == "yes")
         return redirect(after(form, broker_id))
 
     @app.post("/needs/looked")
@@ -1416,8 +1665,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                 and ws.review.profile_id == profile.id
                 and ws.review.item.case.broker_id == broker_id
             ):
-                ws.review.item.window.close()
-                ws.review = None
+                forget_form(ws, profile)
         return redirect(after(form, broker_id))
 
     @app.post("/cases/{broker_id}/skip")
@@ -1429,10 +1677,28 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
     @app.post("/cases/{broker_id}/complain")
     async def complain(request: Request, broker_id: str) -> Response:
-        target = after(await read_form(request), broker_id)
+        form = await read_form(request)
+        target = after(form, broker_id)
+
+        def same_as_shown(profile: Profile, case: Case) -> bool:
+            """Pressed twice, the second is told that the complaint has gone."""
+            now = responses.question(profile, case)
+            return case.complained or first(form, "about") == now
+
+        with the_profile(state, page=False) as profile:
+            case = _case(profile, broker_id)
+            if not same_as_shown(profile, case):
+                return redirect(out_of_date(form, broker_id))
+            if refusal := engine.why_no_complaint(profile, case, views.today_for(profile)):
+                raise refusal  # and the job looks again, when its turn comes
 
         def work(profile: Profile, job: Job) -> None:
             case = _case(profile, broker_id)
+            if not same_as_shown(profile, case):
+                raise ProfileError(
+                    f"{case.broker_name} has written since you opened that page. Nothing was sent.",
+                    hint="Open the company's page to see where it stands now.",
+                )
             transport, _mailbox = state.workspace.mail(profile)
             refused = case.status is Status.REFUSED
             grievance = engine.REFUSED if refused else engine.NO_REPLY
@@ -1446,23 +1712,34 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
 
     @app.post("/cases/{broker_id}/respond")
     async def respond(request: Request, broker_id: str) -> Response:
-        target = after(await read_form(request), broker_id)
-        with opened(state) as profile:
-            if profile is None or views.can_respond(profile, _case(profile, broker_id)) is None:
-                raise ProfileError("There's nothing for Stealth to answer here.")
-        return send_answer(broker_id, target)
+        form = await read_form(request)
 
-    def send_answer(broker_id: str, target: str) -> Response:
+        def still_asked(profile: Profile) -> None:
+            case = _case(profile, broker_id)
+            if first(form, "about") != responses.question(profile, case):
+                raise _OutOfDateError("Something newer has come from them.")
+            if views.can_respond(profile, case) is None:
+                raise ProfileError("There's nothing for Stealth to answer here.")
+
+        try:
+            return send_answer(broker_id, after(form, broker_id), still_asked)
+        except _OutOfDateError:
+            return redirect(out_of_date(form, broker_id))
+
+    def send_answer(
+        broker_id: str, target: str, check: Callable[[Profile], None] | None = None
+    ) -> Response:
         def work(profile: Profile, job: Job) -> None:
             case = _case(profile, broker_id)
             transport, _mailbox = state.workspace.mail(profile)
             watch = letters_watch(state, profile, job)
             case = responses.send_response(profile, case, transport, may_go=watch.carry_on)
             job.lines.append(f"Your answer was sent to {case.broker_name}.")
-            if case.deadline_on:
-                job.lines.append(f"They now have until {format_date(case.deadline_on)} to act.")
+            if case.reply_by:
+                job.lines.append(f"They now have until {format_date(case.reply_by)} to act.")
 
-        return redirect(f"/jobs/{start_job(state, 'Sending your answer', work, target).id}")
+        job = start_job(state, "Sending your answer", work, target, first=check)
+        return redirect(f"/jobs/{job.id}")
 
     @app.post("/cases/{broker_id}/unsure")
     async def say_what_happened(request: Request, broker_id: str) -> Response:
@@ -1479,7 +1756,9 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
                     return redirect(after(form, broker_id))
                 again = unsure.send_again(profile, email) and email.kind in unsure.ANSWERS
                 answer = views.can_respond(profile, _case(profile, broker_id)) if again else None
-        if email is not None and answer:
+        if email is None:
+            return redirect(out_of_date(form, broker_id))
+        if answer:
             return send_answer(broker_id, after(form, broker_id))
         return redirect(f"/cases/{quote(broker_id)}")
 
@@ -1509,9 +1788,7 @@ def install(app: FastAPI, real: Workspace | None = None) -> State:
         with demo_changes:  # a second press waits for the first, and finds the demo there
             if state.demo is None:
                 _wait_for_jobs()
-                if state.real.review:
-                    state.real.review.item.window.close()
-                    state.real.review = None
+                forget_form(state.real)
                 state.demo = DemoWorkspace()
         return redirect("/")
 
@@ -1547,6 +1824,10 @@ WILL_ASK = (
 MAY_HAVE_GONE_TO = "Stealth can't tell whether its email went to: {}. It will ask you about it."
 
 
+class _OutOfDateError(StealthError):
+    """The email a page asked about is no longer the one waiting."""
+
+
 class _AllGoneError(StealthError):
     """Every letter that was ticked has gone, or been skipped, since the page was opened."""
 
@@ -1559,9 +1840,14 @@ def _too_late(broker_ids: list[str], came_from: str) -> str:
 
 def _gone_already(profile: Profile, broker_ids: list[str]) -> list[str]:
     """What had already happened to these letters, in a sentence or three."""
-    skipped, going, gone = [], [], []
+    skipped, going, gone, unticked = [], [], [], []
+    held = profile.settings().held_back if broker_ids else []
     for case in all_cases(profile.conn):
-        if case.broker_id not in broker_ids or case.status is Status.DRAFT:
+        if case.broker_id not in broker_ids:
+            continue
+        if case.status is Status.DRAFT:
+            if case.broker_id in held:
+                unticked.append(case.broker_name)
             continue
         if case.status is Status.SKIPPED:
             skipped.append(case.broker_name)
@@ -1573,6 +1859,13 @@ def _gone_already(profile: Profile, broker_ids: list[str]) -> list[str]:
         (gone, "The letter to {} had already gone.", "The letters to {} had already gone."),
         (going, "The letter to {} is on its way.", "The letters to {} are on their way."),
         (skipped, "The letter to {} was skipped.", "The letters to {} were skipped."),
+        (
+            unticked,
+            "The letter to {} wasn't sent, because it was unticked. To send it, tick it and "
+            "press the button again.",
+            "The letters to {} weren't sent, because they were unticked. To send them, tick "
+            "them and press the button again.",
+        ),
     ]
     return [
         (one if len(names) == 1 else many).format(_names(names))

@@ -18,7 +18,7 @@ pytest.importorskip("fastapi")
 
 from fastapi.testclient import TestClient
 
-from stealth import autopilot
+from stealth import autopilot, unsure
 from stealth.cases import engine
 from stealth.cases.state import Status, all_cases, find_case, transition
 from stealth.core import clock
@@ -113,6 +113,11 @@ class World:
 
     def post(self, url, **fields):
         return self.client.post(url, data={"csrf": self.state.csrf, **fields})
+
+    def unsure(self, broker="acme"):
+        """The email the page asks about now: "Did this email go?"."""
+        with self.store.open(self.id) as profile:
+            return next(u.mark for u in unsure.every(profile) if u.case.broker_id == broker)
 
     def settings(self):
         with self.store.open(self.id) as profile:
@@ -597,11 +602,16 @@ def test_the_update_job_has_all_the_time_it_needs(world, monkeypatch):
     monkeypatch.setattr(app_update, "supported", lambda: True)
     monkeypatch.setattr(updates, "newer_app", lambda _state: "9.9.9")
     installing, done = threading.Event(), threading.Event()
-    monkeypatch.setattr(app_update, "install", lambda *_a: (installing.set(), done.wait(30)))
+    installs = []
+    monkeypatch.setattr(
+        app_update, "install", lambda *_a: (installs.append(1), installing.set(), done.wait(30))
+    )
     response = world.post("/updates/install", version="9.9.9")
     assert installing.wait(30)
     try:
         assert world.ws.lock.holder.patience is None
+        assert world.post("/updates/install", version="9.9.9").status_code == 409  # pressed twice
+        assert installs == [1]
     finally:
         done.set()
     world.state.jobs.wait(response.headers["location"].rsplit("/", 1)[1])
@@ -1061,7 +1071,7 @@ def test_deleting_waits_in_its_sheet_and_then_goes(live):
     assert len(live.posts) == 1 and live.world.id not in live.world.store.list_ids()
 
 
-@pytest.mark.parametrize("way", ["Escape", "outside", "the sheet's Cancel", "the note's Cancel"])
+@pytest.mark.parametrize("way", ["Escape", "outside", "the note's Cancel"])
 def test_closing_the_delete_sheet_calls_the_delete_off(live, way):
     with live.lock.take(READING):
         sheet = open_delete(live)
@@ -1076,20 +1086,22 @@ def test_closing_the_delete_sheet_calls_the_delete_off(live, way):
                 " return performance.now() - Number(sheet.dataset.opened) >= 500; }"
             )
             live.mouse.click(5, 5)
-        elif way == "the sheet's Cancel":
-            sheet.locator("button[formmethod=dialog]").click()
         else:
+            assert sheet.get_by_role("button", name="Cancel").count() == 1  # never two
             sheet.locator(".waiting-turn button").click()
         says(live, CALLED_OFF)
         assert live.locator("dialog[open]").count() == (way == "the note's Cancel")
         assert live.locator(".waiting-turn").count() == 0
+        if way == "the note's Cancel":  # and the sheet has its own again
+            sheet.get_by_role("button", name="Cancel").click()
+            live.wait_for_function("() => !document.querySelector('dialog[open]')")
     one_look(live)
     assert live.posts == [] and live.world.id in live.world.store.list_ids()
 
 
 def test_a_sheets_own_cancel_never_waits(live):
     with live.lock.take(READING):
-        open_delete(live).locator("button[formmethod=dialog]").click()
+        open_delete(live).locator("button[data-close]").click()
         live.wait_for_function("() => !document.querySelector('dialog[open]')")
         assert live.locator(".waiting-turn").count() == 0
 
@@ -1101,7 +1113,7 @@ def test_closing_the_remove_sheet_calls_the_removal_off(live):
         live.locator("[data-open^=remove-phone]").first.click()
         live.locator("dialog[open] button.destructive").click()
         live.locator("dialog[open] .waiting-turn").wait_for()
-        live.locator("dialog[open] .button-row button[data-close]").click()
+        live.keyboard.press("Escape")  # (its own Cancel makes way for the note's)
         says(live, CALLED_OFF)
     one_look(live)
     assert live.posts == []

@@ -519,11 +519,14 @@ def test_a_missed_deadline_waits_until_you_run_complain(ready):
     with LocalSmtp() as smtp, LocalImap("app-password") as imap:
         _point_at(ready, smtp, imap)
         assert run("send", "--live", "--yes", "--only", "experian-uk").exit_code == 0
-        clock.set_time(datetime(2026, 2, 16, 10, tzinfo=UTC))  # the day after its deadline
 
         def to_experian():
             return [d for d in smtp.delivered if "uk.dpo@experian.com" in d.recipients]
 
+        clock.set_time(datetime(2026, 1, 20, 10, tzinfo=UTC))  # they still have time to answer
+        early = run("complain", "experian-uk")
+        assert early.exit_code == 1 and "too soon to complain" in early.output
+        clock.set_time(datetime(2026, 2, 16, 10, tzinfo=UTC))  # the day after its deadline
         assert len(to_experian()) == 1  # the request
         preview = run("cycle").output
         assert "complaint waiting for your OK: Experian" in preview

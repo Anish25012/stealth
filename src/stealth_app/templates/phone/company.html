@@ -8,7 +8,7 @@
   <dl class="facts">
     <div><dt>Website</dt><dd>{{ row.case.broker_domain }}</dd></div>
     {% if row.case.last_request_on %}<div><dt>Last letter sent</dt><dd>{{ row.case.last_request_on|day }}</dd></div>{% endif %}
-    {% if row.case.deadline_on %}<div><dt>Reply due by</dt><dd>{{ row.case.deadline_on|day }}</dd></div>{% endif %}
+    {% if row.case.reply_by %}<div><dt>Reply due by</dt><dd>{{ row.case.reply_by|day }}</dd></div>{% endif %}
   </dl>
 </section>
 {% if timeline %}

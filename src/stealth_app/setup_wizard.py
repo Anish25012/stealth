@@ -14,6 +14,7 @@ import logging
 import os
 import re
 from dataclasses import dataclass, field, replace
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -21,11 +22,13 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
-from stealth import backup, emails
+from stealth import autopilot, backup, emails
 from stealth.cases import engine
+from stealth.core import clock
 from stealth.core.errors import DatabaseKeyError, ProfileError, StealthError
 from stealth.core.jurisdictions import choices
 from stealth.db import events
+from stealth.db.connection import one_step
 from stealth.mail import gmail_api, google_oauth, providers
 from stealth.mail.google_drive import Drive
 from stealth.mail.smtp_imap import check_connection
@@ -47,6 +50,7 @@ from stealth_app.dashboard import (
     can_write,
     changing,
     first,
+    numbers_now,
     opened,
     read_form,
     redirect,
@@ -130,6 +134,11 @@ def install(app: FastAPI, state: State) -> None:
     def profile_made() -> Draft:
         current = draft()
         if current.profile_id is None:
+            # After a restart only the profile remains. The recovery code is gone.
+            with opened(state) as profile:
+                if profile is not None and profile.settings().setting_up:
+                    current.profile_id = profile.id
+                    return current
             raise ProfileError("Start setting up from the beginning.", hint="Go to Set up Stealth.")
         return current
 
@@ -338,6 +347,7 @@ def install(app: FastAPI, state: State) -> None:
                     account,
                     password,
                     consent=consent,
+                    setting_up=True,
                 )
             except StealthError as exc:
                 # The most common failure is the password: keep the form and say why, beside it.
@@ -428,6 +438,7 @@ def install(app: FastAPI, state: State) -> None:
             google_account(address, is_own_mailbox=own),
             token,
             consent=consent,
+            setting_up=True,
             check_mail=False,  # finish_sign_in has just proved Gmail works
         )
         current.profile_id, current.recovery_code = profile_id, code
@@ -766,6 +777,7 @@ def install(app: FastAPI, state: State) -> None:
                 person=profile.person(),
                 account=profile.mail_account(),
                 autostart_available=autostart.available(),
+                autopilot_on=autopilot.is_on(profile.settings()),
                 hour=profile.settings().auto_run_hour,
             )
 
@@ -773,8 +785,14 @@ def install(app: FastAPI, state: State) -> None:
     async def finish(request: Request) -> Response:
         form = await read_form(request)
         profile_made()
-        with changing(state) as profile:
+        with changing(state) as profile, one_step(profile.conn):
             engine.open_cases(profile, state.workspace.brokers(), hold=True)
+            settings = profile.settings()
+            start = settings.autopilot_from
+            if autopilot.is_on(settings):
+                tomorrow = clock.local_date(engine.jurisdiction_of(profile).tz) + timedelta(days=1)
+                start = max(tomorrow, autopilot.starts_on(settings) or tomorrow).isoformat()
+            profile.save_settings(setting_up=False, autopilot_from=start)
         if first(form, "autostart") == "yes":
             autostart.set_enabled(True)
         drafts.pop("current", None)
@@ -786,7 +804,7 @@ def install(app: FastAPI, state: State) -> None:
     def people(request: Request) -> Response:
         store = state.workspace.store
         active = store.active_id() if store.list_ids() else None
-        people = []
+        people, numbers = [], {}
         for profile_id in store.list_ids():
             shown: dict[str, Any]
             folder = store.root / profile_id
@@ -801,6 +819,8 @@ def install(app: FastAPI, state: State) -> None:
                         "consents": profile.consents(),
                         "broken": "",
                     }
+                    if profile_id == active:
+                        numbers = numbers_now(state, profile)
             except Exception as exc:
                 # One profile that won't open mustn't take the page, and its Delete, with it:
                 # whatever went wrong, the password store's own kinds of error included.
@@ -832,7 +852,7 @@ def install(app: FastAPI, state: State) -> None:
                     "letters_left": LETTERS_LEFT,
                 }
             people.append({"id": profile_id, "active": profile_id == active, **shown})
-        return render(request, "people.html", title="People", people=people)
+        return render(request, "people.html", title="People", people=people, nav_counts=numbers)
 
     @app.post("/people/switch")
     async def switch(request: Request) -> Response:
@@ -851,10 +871,9 @@ def install(app: FastAPI, state: State) -> None:
             with state.workspace.lock.claim(alone=True):
                 state.workspace.store.delete(first(form, "profile"))
         finally:
-            # Nothing about their letters, or their numbers in the sidebar, stays in memory:
-            # also when some of their files were still in use and go later.
+            # Nothing about their letters stays in memory: also when some of their files were
+            # still in use and go later.
             emails.forget()
-            state.nav_seen = None
         return redirect("/people")
 
 

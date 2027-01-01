@@ -36,7 +36,9 @@
 {% if not demo %}
 {% for p in people %}
 <dialog class="sheet" id="delete-{{ p.id }}" aria-labelledby="delete-h-{{ p.id }}">
-  <form method="post" action="/people/delete" data-alone>
+  <form method="post" action="/people/delete" data-alone data-done="Deleted. Nothing about them is left in Stealth on this computer.">
+    {# Enter in the box presses the form's first button: this one, which can't be pressed. #}
+    <button type="submit" disabled hidden></button>
     {{ csrf_field(csrf) }}<input type="hidden" name="profile" value="{{ p.id }}">
     <span class="glyph l tone-problem">{{ icon("triangle-alert", "l") }}</span>
     <h2 id="delete-h-{{ p.id }}">Delete {{ p.name }}{% if p.broken %} (profile {{ p.id }}){% endif %}?</h2>
@@ -53,10 +55,11 @@
     {% endif %}
     <div class="field">
       <label for="confirm-{{ p.id }}">Type DELETE to confirm</label>
-      <input id="confirm-{{ p.id }}" name="confirm" autocomplete="off" spellcheck="false">
+      <p class="hint" id="confirm-hint-{{ p.id }}">Then press Delete for good. Pressing Enter here does nothing.</p>
+      <input id="confirm-{{ p.id }}" name="confirm" autocomplete="off" spellcheck="false" aria-describedby="confirm-hint-{{ p.id }}">
     </div>
     <div class="button-row">
-      <button class="button secondary" type="submit" formmethod="dialog" formnovalidate>Cancel</button>
+      <button class="button secondary" type="button" data-close>Cancel</button>
       <button class="button destructive" type="submit">Delete for good</button>
     </div>
   </form>

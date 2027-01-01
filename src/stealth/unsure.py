@@ -15,17 +15,21 @@ from __future__ import annotations
 
 import json
 import logging
-from dataclasses import dataclass
+import re
+from collections.abc import Iterable
+from dataclasses import dataclass, replace
 from datetime import datetime
+from email.message import Message
 from typing import TYPE_CHECKING, Any
 
 from stealth import autopilot, emails, followups, senders
-from stealth.cases import deliveries, engine
-from stealth.cases.state import Case, Status, get_case, transition
+from stealth.cases import deliveries, engine, waiting
+from stealth.cases.state import Case, Status, get_case, get_cases, transition
 from stealth.core import clock
 from stealth.db import events
 from stealth.db.connection import one_step
 from stealth.inbox import parsing, responses, sender
+from stealth.inbox.sender import CONFIRMED, UNCHECKED, check, checks_failed, sent_to
 from stealth.profiles.store import Profile
 
 if TYPE_CHECKING:
@@ -67,8 +71,8 @@ class Unsure:
 def every(profile: Profile) -> list[Unsure]:
     """Every email that may have gone."""
     found = [
-        Unsure(get_case(profile.conn, d.case_id), d.what, d.started_at, d.message_id)
-        for d in deliveries.under_way(profile.conn)
+        Unsure(case, d.what, d.started_at, d.message_id)
+        for d, case in deliveries.under_way_with_cases(profile.conn)
         if d.unsure
     ]
 
@@ -97,21 +101,15 @@ def for_case(profile: Profile, case: Case) -> Unsure | None:
 
 def asked_about(profile: Profile, case: Case, mark: str) -> Unsure | None:
     """The email an answer is about: `mark` is what the page that asked said. None if that one
-    has been settled since, or if the page didn't say and there is more than one."""
-    found = [u for u in every(profile) if u.case.id == case.id]
-    if not mark:
-        return found[0] if len(found) == 1 else None
-    return next((u for u in found if u.mark == mark), None)
+    has been settled since, or if the page didn't say."""
+    found = (u for u in every(profile) if u.case.id == case.id)
+    return next((u for u in found if mark and u.mark == mark), None)
 
 
 def on_its_way(profile: Profile) -> list[Case]:
     """The companies an email is going to at this moment, however long it has been going."""
-    going = [get_case(profile.conn, i) for i in deliveries.handing_over(profile.id)]
-    going += [
-        get_case(profile.conn, d.case_id)
-        for d in deliveries.under_way(profile.conn)
-        if not d.unsure
-    ]
+    going = list(get_cases(profile.conn, deliveries.handing_over(profile.id)).values())
+    going += [c for d, c in deliveries.under_way_with_cases(profile.conn) if not d.unsure]
     going += [item.case for item in senders.unsure(profile, on_the_way=True)]
     going += [item.case for item in emails.unsure(profile, on_the_way=True)]
     return list({case.id: case for case in going}.values())
@@ -144,6 +142,8 @@ def it_went(profile: Profile, unsure: Unsure) -> None:
         if unsure.kind == OTHER_ADDRESS:
             for address in unsure.addresses:
                 senders.went(profile, case, address, actor="you")
+            if unsure.at is not None and get_case(profile.conn, case.id).status is not case.status:
+                _read_again(profile, case, unsure.at)
         elif unsure.kind == EXTRA_ADDRESS:
             emails.went(profile, case, list(unsure.addresses), actor="you")
         else:
@@ -153,22 +153,44 @@ def it_went(profile: Profile, unsure: Unsure) -> None:
         _note(profile, case, "delivery_went", f"you said that {unsure.what} went")
 
 
-def shown_to_have_gone(profile: Profile, matcher: Matcher, raw: bytes, sender: str) -> None:
+def shown_to_have_gone(
+    profile: Profile,
+    matcher: Matcher,
+    raw: bytes,
+    sender: str,
+    message: Message | None = None,
+    authserv: Iterable[str] = (),
+) -> None:
     """An email has arrived. If it carries the Message-ID of one that may have gone, that one
     went: only somebody it reached could know it. So it did if it quotes the reference of a
-    company that has been sent nothing but that one letter. (After that a reference shows only
+    company that has been sent nothing but that one letter, is to the person, and nothing speaks
+    against its sender. (After that a reference shows only
     that something reached them.) Settled before the new email is dealt with, so a reply finds
-    the case waiting for one. (Not our own copy: that is only on its way.)"""
+    the case waiting for one. (Not our own copy: that is only on its way.) An email that failed
+    its sender checks (`message`, by what the provider `authserv` says) shows nothing."""
     account = profile.mail_account()
     if account is not None and sender == account.address.lower():
         return
+    own = {*profile.person().emails, account.address if account else ""}
     for delivery in deliveries.under_way(profile.conn):
         case = get_case(profile.conn, delivery.case_id)
-        if delivery.message_id.encode() not in raw and not (
+        carries_it = _carries(raw, delivery.message_id)
+        if not carries_it and not (
             delivery.what == REQUEST
             and case.last_request_on is None
             and sender not in {address.lower() for address in profile.person().emails}
             and _quotes(raw, case.ref)
+        ):
+            continue
+        if message is None:
+            message = parsing.parse(raw)
+        domains = matcher.domains.get(case.id, ())
+        if checks_failed(message, domains, authserv):
+            continue
+        # The reference alone is on whatever was sent on to somebody else, too.
+        if not carries_it and (
+            check(message, domains, authserv) not in (CONFIRMED, UNCHECKED)
+            or not sent_to(message, own)
         ):
             continue
         with one_step(profile.conn):
@@ -182,6 +204,14 @@ def shown_to_have_gone(profile: Profile, matcher: Matcher, raw: bytes, sender: s
                 actor="stealth",
             )
         matcher.sent_ids[delivery.message_id] = delivery.case_id
+
+
+def _carries(raw: bytes, message_id: str) -> bool:
+    """Whether an email holds this Message-ID anywhere, in a copy of our letter too: all of it,
+    never as part of a longer one."""
+    more = rb"[\w.+=@/~$!#%&'*?^`{|}-]"
+    whole = re.escape(message_id.strip("<> ").encode())
+    return re.search(rb"(?<!" + more + rb")" + whole + rb"(?!" + more + rb")", raw) is not None
 
 
 def _quotes(raw: bytes, ref: str) -> bool:
@@ -231,24 +261,40 @@ def _read_again(profile: Profile, case: Case, since: datetime) -> None:
     from stealth.inbox.sender import Origin
 
     rows = profile.conn.execute(
-        "SELECT kind, path, rfc_message_id, classification FROM message WHERE case_id = ? "
+        "SELECT id, kind, path, rfc_message_id, classification FROM message WHERE case_id = ? "
         "AND direction = 'in' AND kind IN ('reply', 'bounce') AND occurred_at >= ? "
         "ORDER BY occurred_at, id",
         (case.id, since.isoformat()),
     ).fetchall()
+    if not rows:
+        return
+    matcher = processor.Matcher(profile, {})
     for row in rows:
         now = get_case(profile.conn, case.id)
-        if row["kind"] == "bounce":
-            if now.status in (Status.SENT, Status.COMPLAINT_SENT):
-                transition(profile.conn, now, Status.BOUNCED, reason="email bounced")
-            continue
         try:
             raw = (profile.folder / row["path"]).read_bytes()
         except OSError as exc:  # its file is gone: the person has it on the page, unread
             log.warning("A stored email couldn't be read: %s", type(exc).__name__)
             continue
-        message, reading = reread._read(raw)
+        if row["kind"] == "bounce":
+            if now.status in waiting.CAN_BOUNCE:
+                # Unproven reports are filed separately as unmatched_bounce.
+                bounce = parsing.parse(raw)
+                why, matched = processor.bounce_decision(
+                    profile, matcher, now, bounce, processor._body_text(bounce), proven=True
+                )
+                if matched and not why:
+                    transition(profile.conn, now, Status.BOUNCED, reason="email bounced")
+            continue
+        message, reading = reread._read(raw, now, profile)
         origin = Origin.of(json.loads(row["classification"] or "{}"))
+        earlier = processor._sent_before(matcher.request_began(profile, now), now, message)
+        latest, named = processor.answers_the_latest(profile, matcher, now, message)
+        origin = replace(origin, earlier=earlier, latest=latest, named=named)
+        profile.conn.execute(
+            "UPDATE message SET classification = ? WHERE id = ?",
+            (json.dumps(processor._stored(reading, origin)), row["id"]),
+        )
         processor._act_on(
             profile,
             now,

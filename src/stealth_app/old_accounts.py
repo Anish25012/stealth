@@ -8,6 +8,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse
 from starlette.responses import Response
 
+from stealth import autopilot
 from stealth.cases.state import all_cases
 from stealth.core.errors import ProfileError
 from stealth.custom import store as custom
@@ -125,6 +126,7 @@ def install(app: FastAPI, state: State) -> None:
                 title=f"Delete your data at {account.name}?",
                 account=account,
                 handled_by=_handled_by(state, profile, account.domain),
+                sends=autopilot.sends_letters(profile.settings(), views.today_for(profile)),
             )
 
     @app.post("/old-accounts/{domain}/delete")

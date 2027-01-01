@@ -12,7 +12,7 @@
 {% if company.auto_status == "held" %}
 <div class="notice action" role="note" data-auto-held>{{ icon("info") }}
 <p><strong>Not sent automatically.</strong> {{ company.auto_reason }} Check the address yourself
-before sending. The letter waits for your OK, as usual.</p></div>
+before sending. The letter waits for your OK.</p></div>
 {% endif %}
 
 <form method="post" action="/companies/add/{{ company.id|urlencode }}">
@@ -64,13 +64,13 @@ before sending. The letter waits for your OK, as usual.</p></div>
   </section>
 
   <div class="action-bar">
-    <p class="muted small">{{ icon("info", "s") }} The letter waits for your OK, like every other.</p>
+    <p class="muted small">{{ icon("info", "s") }} The letter waits for your OK.</p>
     <div class="button-row">
       <button class="button" type="submit">Add {{ company.name }} {{ icon("arrow-right") }}</button>
     </div>
   </div>
 </form>
-<form method="post" action="/companies/add/{{ company.id|urlencode }}/forget" class="inline-form">
+<form method="post" action="/companies/add/{{ company.id|urlencode }}/forget" class="inline-form" data-done="Not added. Stealth won't write to {{ company.name }}.">
   {{ csrf_field(csrf) }}
   <button class="button secondary" type="submit">Don't add them</button>
 </form>

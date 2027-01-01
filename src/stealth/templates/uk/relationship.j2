@@ -11,7 +11,7 @@ Please search all of your systems, including data you received from others, for 
 {% include "_shared/details.j2" %}
 Please do not add any of these details to your records if you do not already hold them.
 
-The time limit for my request has not changed: please reply by {{ deadline }}.
+{% if more_time is defined and more_time %}I have since confirmed my request with the link you emailed, so please reply by {{ deadline }}.{% else %}The time limit for my request has not changed: please reply by {{ deadline }}.{% endif %}
 
 Please reply to this email address, quoting reference {{ ref }}.
 

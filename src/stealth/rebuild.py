@@ -348,7 +348,7 @@ def _sent_again(profile: Profile, case: Case, jurisdiction: Jurisdiction) -> Non
     deadline = deadlines.response_deadline(today, jurisdiction)
     profile.conn.execute(
         "UPDATE cases SET status = ?, relevant_time = ?, deadline_on = ?, last_request_on = ?, "
-        "next_action_on = ?, complaint_on = NULL WHERE id = ?",
+        "next_action_on = ?, complaint_on = NULL, more_time_until = NULL WHERE id = ?",
         (
             Status.SENT.value,
             today.isoformat(),

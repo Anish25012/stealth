@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_macros.html" import badge, help, csrf_field, icon %}
+{% block toolbar_start %}<a class="back" href="/protect">{{ icon("arrow-left", "s") }} Protect yourself</a>{% endblock %}
 {% block main %}
 <div class="page-head">
   <div>

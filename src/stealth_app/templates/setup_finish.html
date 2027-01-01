@@ -5,7 +5,11 @@
 <div class="page-head">
   <div>
     <h1>Check it over, then start</h1>
+    {% if autopilot_on %}
+    <p>Stealth writes one letter for each company. Today it sends nothing by itself, so you can check your details first. From tomorrow it sends the letters to your main list, a few each day, without asking you. Any other letter waits for your OK and goes only when you approve it. To approve every letter yourself, switch Autopilot off in Settings.</p>
+    {% else %}
     <p>Stealth writes one letter for each company. Nothing goes out until you've read them and said OK.</p>
+    {% endif %}
   </div>
 </div>
 {% set total = by_email + by_form %}
@@ -32,7 +36,7 @@
 <section class="card" aria-labelledby="next-h">
   <h2 id="next-h">What happens when you start</h2>
   <ol class="next-steps">
-    <li><span class="glyph tone-accent">{{ icon("mail") }}</span><div><strong data-stat="letters">{{ by_email }} letter{{ "" if by_email == 1 else "s" }} for you to read.</strong> <span class="muted">Stealth writes them now and sends only the ones you approve.</span></div></li>
+    <li><span class="glyph tone-accent">{{ icon("mail") }}</span><div><strong data-stat="letters">{{ by_email }} letter{{ "" if by_email == 1 else "s" }} {% if autopilot_on %}written today{% else %}for you to read{% endif %}.</strong> <span class="muted">{% if autopilot_on %}None goes today by itself. From tomorrow Stealth sends the ones to your main list. Any other goes only when you approve it.{% else %}Stealth writes them now and sends only the ones you approve.{% endif %}</span></div></li>
     {% if by_form %}<li><span class="glyph tone-action">{{ icon("file-text") }}</span><div><strong>{{ by_form }} web form{{ "" if by_form == 1 else "s" }} for you to fill in.</strong> <span class="muted">Some companies only take requests that way. Stealth shows you each one.</span></div></li>{% endif %}
     <li><span class="glyph tone-waiting">{{ icon("clock") }}</span><div><strong>One month for each to reply.</strong> <span class="muted">Stealth keeps the deadlines and chases anyone who's late.</span></div></li>
   </ol>
@@ -44,7 +48,7 @@
       <div>
         <h2 id="auto-h">Let Stealth run by itself</h2>
         <p class="muted">Every day at {{ "%02d:00"|format(hour) }} it reads replies, chases late
-        companies and sends letters you've approved.{% if autostart_available %} Starting with
+        companies and sends {% if autopilot_on %}letters{% else %}letters you've approved{% endif %}.{% if autostart_available %} Starting with
         Windows means this happens even if you never open Stealth.{% endif %} You can change this
         in Settings.</p>
       </div>

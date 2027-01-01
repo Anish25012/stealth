@@ -45,7 +45,7 @@
       </ul>
     </nav>
     <div class="sidebar-foot">
-      <p>{{ icon("lock", "s") }}<span>Your data stays on this computer, except the letters you choose to send.</span></p>
+      <p>{{ icon("lock", "s") }}<span>Your data stays on this computer, except the letters sent to companies.</span></p>
       <p class="version">Stealth {{ version }}</p>
     </div>
    </div>
@@ -73,7 +73,7 @@
         {% endif %}
       </div>
     </header>
-    <main id="main" tabindex="-1">
+    <main id="main" tabindex="-1"{% if whose %} data-whose="{{ whose }}"{% endif %}>
     {% block main %}{% endblock %}
     </main>
   </div>

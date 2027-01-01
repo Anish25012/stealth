@@ -1,5 +1,6 @@
 """The dashboard's web form controls, using only local companies."""
 
+from dataclasses import replace
 from http.client import HTTPConnection
 from urllib.parse import urlencode
 
@@ -105,7 +106,9 @@ def test_review(client, demo, window_type):  # noqa: F811
     item = demo.review.item
     with demo.store.open() as profile:
         person = profile.person()
-        for value in [person.display_name, *person.emails, *person.addresses, *person.phones]:
+        # What was typed is listed as words, and nothing else about the person is on the page.
+        assert person.display_name in html and person.emails[0] in html
+        for value in [*person.emails[1:], *person.addresses, *person.phones]:
             assert value not in html
     result = post(client, FORM + "/send", review=token)
     assert result.headers["location"] == CASE
@@ -130,7 +133,9 @@ def test_stop(client, demo, page, window_type):  # noqa: F811
     if page in {"robot", "id"}:
         assert FORM + "/send" not in html
         if page == "robot":
-            assert "Tick the robot check" in html and FORM + "/sent" in html
+            # The way out is opened only when the person asks for the robot check.
+            assert "Go to the robot check" in html and FORM + "/robot" in html
+            assert FORM + "/sent" not in html
         else:
             assert "proof of identity" in html and CASE + "/form-done" in html
     if page == "error":
@@ -190,7 +195,7 @@ def test_cycle(demo, window_type):  # noqa: F811
                 make_window=make,
             )
 
-        profile.save_settings(forms="show")
+        profile.save_settings(forms="show", autopilot=True)
         run()
         profile.save_settings(forms="auto", forms_off=[ID])
         run()
@@ -207,11 +212,10 @@ def test_cycle(demo, window_type):  # noqa: F811
         assert report.form_lines == ["Form sent to Orbit Data."]
 
 
-def test_local_address_refused(client, profile):  # noqa: F811
-    case = engine._create_for(profile, Selection(DASHBOARD_BROKERS[ID], "core"), hold=True)
-    profile.conn.execute(
-        "UPDATE cases SET custom_url=? WHERE id=?", ("http://127.0.0.1:1/", case.id)
-    )
+def test_local_address_refused(client, real, profile):  # noqa: F811
+    broker = replace(DASHBOARD_BROKERS[ID], form_url="http://127.0.0.1:1/")
+    real._brokers = {ID: broker}
+    engine._create_for(profile, Selection(broker, "core"), hold=True)
     show(client)
     job, page = wait_for_job(client, post(client, FORM + "/fill"))
     assert job.state == "failed" and "not an approved company form address" in page.text
@@ -221,6 +225,6 @@ def test_csrf(client, demo):  # noqa: F811
     for path in [
         "/settings/forms",
         CASE + "/forms",
-        *(FORM + "/" + a for a in ("fill", "send", "sent", "cancel")),
+        *(FORM + "/" + a for a in ("fill", "send", "sent", "cancel", "robot", "went", "not-gone")),
     ]:
         assert client.post(path).status_code == 403

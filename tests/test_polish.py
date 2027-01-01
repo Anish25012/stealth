@@ -221,14 +221,14 @@ def test_the_big_figures_share_a_line(page, path):  # noqa: F811
 
 def test_chart_numbers_sit_on_their_lines(page):  # noqa: F811
     page.goto(page.base + "/")
-    lines = page.evaluate(
-        "() => [...document.querySelectorAll('.chart .chart-grid')]"
-        ".map((l) => l.getBoundingClientRect().top).sort((a, b) => a - b)"
-    )
-    labels = page.evaluate(
-        "() => [...document.querySelectorAll('.chart-y span')].map((s) => {"
+    # Both in one look: the first page of a session rises into place, so between two looks on a
+    # busy computer it moves.
+    lines, labels = page.evaluate(
+        "() => [[...document.querySelectorAll('.chart .chart-grid')]"
+        ".map((l) => l.getBoundingClientRect().top).sort((a, b) => a - b),"
+        " [...document.querySelectorAll('.chart-y span')].map((s) => {"
         " const r = s.getBoundingClientRect(); return (r.top + r.bottom) / 2; })"
-        ".sort((a, b) => a - b)"
+        ".sort((a, b) => a - b)]"
     )
     assert len(lines) == len(labels) >= 3
     assert all(abs(a - b) <= 2 for a, b in zip(lines, labels, strict=True)), (lines, labels)

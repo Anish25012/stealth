@@ -16,7 +16,7 @@
     {% elif final %}
     <p>Nothing has been sent, deleted or changed yet. This can't be undone, so it goes only when you press the button.</p>
     <form method="{{ method }}" action="{{ action }}" data-busy{% if alone %} data-alone{% endif %}>
-      {{ csrf_field(csrf) }}
+      {{ csrf_field(sent_with) }}
       {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
       {% endfor %}
       <div class="button-row centred">
@@ -27,7 +27,7 @@
     {% else %}
     <p>{% if fields or method == "post" %}What you entered is kept here.{% endif %} {% if alone %}This goes ahead as soon as that's done.{% else %}This goes ahead as soon as there's a gap.{% endif %} Keep this page open, or press Try again.</p>
     <form method="{{ method }}" action="{{ action }}" class="button-row centred" data-busy{% if alone %} data-alone{% endif %}>
-      {% if method == "post" %}{{ csrf_field(csrf) }}{% endif %}
+      {% if method == "post" %}{{ csrf_field(sent_with) }}{% endif %}
       {% for name, value in fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
       {% endfor %}
       <button class="button" type="submit">Try again</button>
