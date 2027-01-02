@@ -5,6 +5,8 @@ Skipped when Playwright or a browser isn't available.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 pytest.importorskip("playwright.sync_api")
@@ -273,7 +275,8 @@ def test_an_email_shows_its_date_the_way_the_app_writes_dates(page):  # noqa: F8
     link.click()
     page.wait_for_url("**/messages/*")
     head = page.inner_text(".page-head")
-    assert "+0000" not in head and "December 2026" in head
+    # The demo's email is dated the day before the test runs, so no month is named here.
+    assert "+0000" not in head and re.search(r"Dated \d{1,2} [A-Z][a-z]+ 20\d\d, \d\d:\d\d", head)
 
 
 def test_one_by_one_keeps_its_place(page):  # noqa: F811
