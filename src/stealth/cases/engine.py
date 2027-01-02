@@ -876,6 +876,7 @@ def draft_letters(profile: Profile, cases: list[Case]) -> list[EmailMessage]:
 OUTCOMES = {
     "removed": Status.REMOVED,
     "no_data": Status.NO_DATA,
+    "cant_find": Status.CANT_FIND,
     "refused": Status.REFUSED,
     "id_requested": Status.ID_REQUESTED,
     "extended": Status.EXTENDED,
@@ -938,6 +939,17 @@ def apply_outcome(
             actor=actor,
             reason=reason,
             next_action_on=deadlines.resend_on(case.last_request_on, case.category, settings),
+        )
+    if target is Status.CANT_FIND:
+        return transition(
+            conn,
+            case,
+            target,
+            actor=actor,
+            reason=reason,
+            deadline_on=None,
+            next_action_on=None,
+            more_time_until=None,
         )
     if target is Status.ID_REQUESTED:
         # Art 12A: the period runs from when the company gets what it reasonably asked for.
@@ -1120,6 +1132,14 @@ def send_complaint(
     case = find_case(profile.conn, case.broker_id)
     if case.status is Status.REFUSED:
         grievance = REFUSED  # never "you didn't reply" to a company that did, and refused
+    from stealth.inbox import reread  # it uses this module
+
+    if reread.check_filed(profile, case):
+        raise ComplaintNotDueError(
+            f"An earlier reply from {case.broker_name} may ask you for something. Nothing was "
+            "sent.",
+            hint="Read it first: it's under Needs you.",
+        )
     jurisdiction = jurisdiction_of(profile)
     refusal = why_no_complaint(profile, case, clock.local_date(jurisdiction.tz))
     if refusal is not None:

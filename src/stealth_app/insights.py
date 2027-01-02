@@ -168,6 +168,7 @@ _ANSWERS = {
     Status.EXTENDED,
     Status.REMOVED,
     Status.NO_DATA,
+    Status.CANT_FIND,
     Status.REFUSED,
     Status.NEEDS_YOU,
 }

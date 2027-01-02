@@ -111,7 +111,7 @@ class Delivery:
         if case.round != self.case_round:
             return False
         if self.what == COMPLAINT:
-            over = (Status.REMOVED, Status.NO_DATA, Status.SKIPPED)
+            over = (Status.REMOVED, Status.NO_DATA, Status.CANT_FIND, Status.SKIPPED)
             return case.complaint_on is None and case.status not in over
         if self.what == PHONE:
             again = (Status.DRAFT, Status.QUEUED, Status.AWAITING_FORM, Status.BOUNCED)

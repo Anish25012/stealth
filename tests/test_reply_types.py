@@ -150,13 +150,13 @@ def test_an_unsure_acknowledgement_is_not_called_nothing_to_do(world):
     assert "Read it" in suggestion.advice
 
 
-# Device IDs: held nothing, never a complaint -------------------------------------------------
+# Device IDs: a status of their own, never a complaint ----------------------------------------
 
 
-def test_only_a_device_id_will_do_is_recorded_as_held_nothing(world):
+def test_only_a_device_id_will_do_is_not_recorded_as_held_nothing(world):
     report = answer(world, AD_ID)
     case = world.case()
-    assert case.status is Status.NO_DATA
+    assert case.status is Status.CANT_FIND
     assert report.complaints == [] and report.followups == []
     assert len(world.bodies_to(COMPANY)) == 1  # nothing more went to them
 
@@ -426,10 +426,20 @@ DELETED_AND_THE_NUMBER = (
 )
 
 
-def test_a_phone_answer_to_an_acknowledgement_waits_behind_one_whose_time_is_nearly_up(profile):
+def test_a_phone_answer_to_an_acknowledgement_waits_behind_one_whose_time_is_nearly_up(
+    profile, monkeypatch
+):
     """An acknowledgement that asks for the number leaves the case waiting, and the number is
     still sent after the deadline. So it can wait a day. Sorted by its deadline (here already
-    past) it took the day's one place, and the other company's answer was never sent."""
+    past) it took the day's one place, and the other company's answer was never sent. Since 0.5.4
+    such a reply isn't filed, so this is one that an earlier version did."""
+    real = classifier._answers
+    monkeypatch.setattr(
+        classifier,
+        "_answers",
+        lambda *a, receipt=False, **k: {"receipt": ""} if receipt else real(*a, **k),
+    )
+    monkeypatch.setattr(reread, "check_filed", lambda *_: False)
     go_to(START)
     with LocalSmtp() as smtp, LocalImap("pw") as imap:
         w = two_written_a_day_apart(profile, smtp, imap)  # zeta's deadline is a day before acme's
@@ -893,7 +903,7 @@ def as_if_read_by_an_older_version(world, kind, status):
     profile.conn.execute("UPDATE cases SET status = ? WHERE broker_id = 'acme'", (status.value,))
 
 
-def test_an_old_refusal_reread_as_device_id_only_becomes_held_nothing(profile):
+def test_an_old_refusal_reread_as_device_id_only_is_no_refusal(profile):
     go_to(START)
     with LocalSmtp() as smtp, LocalImap("pw") as imap:
         world = make_world(profile, smtp, imap)
@@ -901,10 +911,12 @@ def test_an_old_refusal_reread_as_device_id_only_becomes_held_nothing(profile):
         answer(world, AD_ID)
         as_if_read_by_an_older_version(world, classifier.REFUSED, Status.REFUSED)
         preview = reread.reread(profile)
-        assert [(c.before, c.after) for c in preview.changes] == [(Status.REFUSED, Status.NO_DATA)]
+        assert [(c.before, c.after) for c in preview.changes] == [
+            (Status.REFUSED, Status.CANT_FIND)
+        ]
         assert world.case().status is Status.REFUSED  # a dry run changes nothing
         reread.reread(profile, live=True)
-        assert world.case().status is Status.NO_DATA
+        assert world.case().status is Status.CANT_FIND
         assert reread.reread(profile).changes == []  # and once is enough
 
 
@@ -992,6 +1004,7 @@ def test_reread_leaves_alone_a_reply_stealth_has_written_after(world, monkeypatc
     """Filed by an older Stealth, and a complaint has gone since: that complaint is the latest
     word, and the case's dates belong to it."""
     filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
+    monkeypatch.setattr(reread, "check_filed", lambda *_: False)  # as up to 0.5.3
     go_to(START + timedelta(days=45))
     assert world.cycle().complaints == ["acme Ltd"]
     assert world.case().status is Status.COMPLAINT_SENT
@@ -1003,6 +1016,7 @@ def test_reread_goes_by_what_happened_since_not_by_row_numbers(world, monkeypatc
     """After a rebuild from Gmail every letter is stored before every reply, so a reply's row
     number is higher than that of a complaint sent long after it."""
     filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
+    monkeypatch.setattr(reread, "check_filed", lambda *_: False)  # as up to 0.5.3
     go_to(START + timedelta(days=45))
     assert world.cycle().complaints == ["acme Ltd"]
     world.profile.conn.execute("UPDATE message SET id = id + 1000 WHERE direction = 'in'")
@@ -1132,8 +1146,8 @@ def test_reread_leaves_alone_a_reply_answered_without_a_change_of_status(
 
 
 def test_reread_stopped_half_way_still_shows_the_reply(world, monkeypatch):
-    """The case moves first, so a stop before the new reading is kept leaves it with the person.
-    The next run puts the reading right, so the page doesn't go on saying "nothing to do"."""
+    """The move and the new reading are saved together or not at all, and the next run does both,
+    so the page never says "nothing to do" about a reply that was brought back."""
     from stealth_app import views
 
     filed_by_an_older_version(world, monkeypatch, PORTAL_ONLY)
@@ -1145,8 +1159,8 @@ def test_reread_stopped_half_way_still_shows_the_reply(world, monkeypatch):
         patch.setattr(reread, "_stored", stop)
         with pytest.raises(RuntimeError):
             reread.reread(world.profile, live=True)
-    assert world.case().status is Status.REPLIED
-    assert moves(reread.reread(world.profile, live=True)) == []
+    assert world.case().status is Status.SENT
+    assert moves(reread.reread(world.profile, live=True)) == [(Status.SENT, Status.REPLIED)]
     suggestion = views.suggestion(world.profile, world.case(), {"acme.example"})
     assert not suggestion.confident and "Read it" in suggestion.advice
     assert world.case().status is Status.REPLIED

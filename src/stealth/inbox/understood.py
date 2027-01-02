@@ -41,6 +41,13 @@ NOTHING_HELD = "nothing held"
 # counts only where the older rules (`classifier.RULES`) know the wording as an answer too, and
 # there it settles as removed (decided).
 SUPPRESSED = "suppressed"
+RECEIPT = "receipt"  # "we have received your request", and no more
+# What a reply that can find people only by a device ID is made of (`only_by_device`).
+NO_NAMES = "no names kept"  # "we don't hold names or emails", which alone says nothing more
+WANTS_DEVICE = "a device ID is wanted"
+ASKS_FOR_DEVICE = "a device ID is asked for"  # "please send us it": the person may answer that
+CANT_WITHOUT_IT = "nothing without it"  # and only another sentence says what "it" is
+CANT_WITHOUT = "nothing without a device ID"
 
 MAX_SENTENCE = 700  # longer than any plain answer
 MAX_SAME = 12  # times one word, or one mark, may stand in a sentence
@@ -541,6 +548,200 @@ _HARMLESS = re.compile(
         )
     )
 )
+# A receipt ------------------------------------------------------------------------------------
+# What a reply that only says "we've got it" is made of, whole sentences as above. It is filed
+# without a word to the person, so a demand nobody has a pattern for must fail to match: no
+# sentence here tells the person to do anything about the request, and none has free words.
+_ASKED = (
+    r"(?:(?:your|this|the) (?:recent )?(?:(?:data )?(?:erasure|deletion|removal|privacy|gdpr|"
+    r"subject|data) )?(?:request|e-?mail|message|enquiry|inquiry|letter|correspondence)s?)"
+)
+# No longer than the month they have: a longer wait is news, and the person's to see.
+_LONG = (
+    r"(?:(?:a|one|1)(?: \(1\))? (?:full )?(?:calendar )?month|"
+    r"(?:[1-9]|[12]\d|30|one|two|three|five|seven|ten|fourteen|thirty)(?: \(\d{1,2}\))? "
+    r"(?:calendar )?days?|"
+    r"(?:[1-9]|1\d|20|one|two|three|five|ten)(?: \(\d{1,2}\))? (?:working|business) days?|"
+    r"(?:a|one|two|three|[1-4]) weeks?|(?:[1-9]|[1-6]\d|7[0-2]) hours?)"
+)
+_SOON = (
+    rf"(?:(?:within|in) (?:the next )?{_LONG}(?: of (?:receipt|receiving {_ASKED}))?"
+    r"(?:,? as required by (?:the )?law)?|as soon as (?:possible|we can|we are able)|shortly|"
+    r"soon|in due course|at the earliest(?: opportunity)?)"
+)
+_TEAM = (
+    r"(?:(?:our|the) (?:(?:data protection|privacy|support|legal|compliance|customer service) )?"
+    r"(?:team|staff|officer|department)|our (?:data protection officer|dpo)|"
+    r"(?:a|one) member of (?:our|the) (?:(?:privacy|support|data protection) )?team|someone)"
+)
+_ANSWERS_YOU = (
+    r"(?:will|aims? to|(?:will )?endeavou?r to|(?:will )?try to|hopes? to) "
+    r"(?:(?:respond|reply|write|write back|get back|come back)(?: to (?:you|it|"
+    rf"{_ASKED}))?|(?:be|get) in touch(?: with you)?|answer(?: you| it)?)(?: {_SOON})?"
+)
+_HANDLED = (
+    r"(?:processed|resolved|completed|actioned|reviewed|looked into|dealt with|handled|"
+    r"investigated|considered)"
+)
+_NO_ACTION = (
+    r"(?:(?:there is )?no (?:further |other |more )?action is (?:needed|required)"
+    r"(?: from you| by you| on your part)?(?: at this (?:time|stage))?|"
+    r"(?:you|there is) (?:do not need|nothing) (?:further |more |else )?(?:(?:for you )?to do|"
+    r"you need to do)(?: anything)?(?: further| more| else)?(?: at this (?:time|stage))?|"
+    r"no (?:further|more|other) information is (?:needed|required)(?: from you)?|"
+    r"you need take no (?:further |more )?action|"
+    r"there is no need to (?:reply|respond)(?: to this (?:e-?mail|message))?|"
+    r"we do not need anything (?:further |more |else )?from you(?: at this (?:time|stage))?)"
+)
+_A_REF = (
+    rf"(?: (?:under|with) (?:the )?(?:reference|ref|ticket|case)(?: (?:number|no))?\.? {_CODE})"
+)
+_RECEIVED = "|".join(
+    (
+        rf"(?:we|i|{_CO}) (?:(?:have|has) )?(?:now |safely |successfully )?(?:received|logged|"
+        rf"registered|recorded) {_ASKED}(?: (?:on|of|dated) {_DATE})?{_A_REF}?",
+        r"(?:which )?we received (?:it )?today",
+        rf"{_ASKED}(?: \({_CODE}\)| {_CODE})? (?:has been|was|is) (?:now |safely |successfully )?"
+        rf"(?:received|logged|registered|recorded){_A_REF}?",
+        rf"(?:we|i|{_CO}) (?:(?:write|(?:are|am) (?:writing|contacting you)) to )?(?:acknowledges?|"
+        rf"confirms?) (?:receipt of )?{_ASKED}(?: (?:on|of|dated) {_DATE})?",
+        rf"(?:we|i|{_TEAM}) (?:are|am|is) (?:now |currently )?(?:looking into|reviewing|processing|"
+        rf"dealing with|working on|investigating) (?:it|{_ASKED})",
+        rf"(?:it|{_ASKED}) (?:is (?:now |currently )?being|will be) {_HANDLED}"
+        rf"(?: by {_TEAM})?(?: {_SOON})?",
+        rf"(?:will be|is (?:now |currently )?being) {_HANDLED}(?: by {_TEAM})?(?: {_SOON})?",
+        rf"(?:(?:we|i) )?(?:have )?passed (?:it|{_ASKED}) (?:on )?to {_TEAM}",
+        rf"(?:(?:we|i|they|who|{_TEAM}) )?{_ANSWERS_YOU}",
+        rf"(?:we )?will process (?:it|{_ASKED})(?: using the information you (?:have )?provided)?"
+        rf"(?: {_SOON})?",
+        r"we are (?:currently )?(?:experiencing|receiving|dealing with) a high (?:number|"
+        r"volume) of (?:requests|enquiries|e-?mails|messages)",
+        r"(?:we|i) will (?:notify you|let you know|inform you|update you|tell you) (?:once|when|"
+        rf"as soon as) (?:it|{_ASKED}) (?:has been|is) (?:completed?|done|{_HANDLED})",
+        r"we (?:have )?submitted an? (?:delete my personal information|deletion|erasure) request "
+        r"on your behalf",
+        r"this is an? (?:automated|automatic|auto-generated) (?:e-?mail|message|response|reply|"
+        rf"acknowledge?ment)(?: to confirm (?:that )?we have received {_ASKED})?",
+        rf"please allow (?:up to )?{_LONG} for (?:a|our) (?:full )?(?:response|reply)",
+        rf"(?:please )?quote (?:your )?(?:reference|ref|ticket)(?: number)?(?: {_CODE})? in any "
+        r"(?:future |further )?correspondence",
+        rf"your (?:request|ticket|reference|case)(?: (?:number|id|reference))? is:? {_CODE}",
+        rf"{_ASKED} (?:has been|was|is) (?:now )?(?:assigned|given) (?:the )?(?:reference|ticket|"
+        rf"case)(?: number)? {_CODE}",
+        _NO_ACTION,
+    )
+)
+_DAY_BACK = (
+    rf"(?:{_DATE}|(?:next )?(?:monday|tuesday|wednesday|thursday|friday|week)|tomorrow|"
+    r"\d{1,2} (?:january|february|march|april|may|june|july|august|september|october|november|"
+    r"december))"
+)
+_AWAY = "|".join(
+    (
+        r"i am (?:currently |now )?(?:out of (?:the )?office|away(?: from (?:the|my) (?:office|"
+        rf"desk))?|on (?:annual )?leave)(?: (?:until|from {_DAY_BACK} (?:to|until)) {_DAY_BACK})?"
+        r"(?:,? with limited access to (?:my )?e-?mails?)?",
+        r"i will (?:reply|respond|get back to you)(?: to (?:you|your e-?mail))? "
+        r"(?:on my return|when i am back|when i return|as soon as i (?:can|am back|return))",
+        r"will (?:reply|respond) (?:on my return|when i am back|when i return)",
+        r"for urgent (?:matters|enquiries|queries|requests),? (?:please )?contact "
+        rf"(?:my colleague )?(?:{_REACH_US}|@mail)",
+    )
+)
+_IN_RECEIPT = rf"(?:{_RECEIVED}|{_AWAY}|{_THANKS} for {_FOR_WHAT})"
+_ONLY_RECEIVED = re.compile(
+    rf"(?:(?:please note|note|this is (?:just )?to (?:confirm|let you know)) that |"
+    rf"(?:{_THANKS})(?: for {_FOR_WHAT})?(?:,|;| -)? (?:and )?)?{_IN_RECEIPT}"
+    rf"(?:(?:,|;)?(?: (?:and|which|as|so))? {_IN_RECEIPT}){{0,3}}"
+)
+_PAPERS = r"(?:privacy (?:policy|notice)|data protection policy)"
+_THIS_EMAIL = (
+    r"(?:(?:the (?:information|contents?) (?:in|of) )?this (?:e-?mail|message)"
+    r"(?: (?:and|or) (?:any|its) attachments)?)"
+)
+_DO_WITH_IT = r"(?:copy|disclose|use|read|store|forward|distribute|share)"
+# More that only a receipt is let say. Each is a whole sentence, like the rest.
+_ALSO_HARMLESS = re.compile(
+    r"(?:please )?do not reply to this (?:e-?mail|message),? as (?:this|the) (?:e-?mail |mailbox "
+    r"|inbox |address )+is not monitored|"
+    # If they need something they will say so: nothing is asked for yet.
+    r"(?:if|should|where) (?:we (?:need|require) (?:any )?(?:more|further|additional) information|"
+    r"(?:any )?(?:more|further|additional) information is (?:needed|required)),? "
+    r"we will (?:be in touch|contact you|let you know)|"
+    r"we will (?:be in touch|contact you|let you know) if (?:we need (?:any )?(?:more|further) "
+    r"information|(?:any )?(?:more|further) information is (?:needed|required))|"
+    r"to add (?:additional|further|more|any) comments,? (?:please )?reply to this e-?mail|"
+    r"(?:please (?:note|be aware) that )?our offices are closed (?:on|over) (?:bank holidays|"
+    r"weekends|christmas)|"
+    r"please (?:be|rest) assured that we take (?:your privacy|data protection) (?:very )?seriously|"
+    # Their own policy, to read: never "to exercise your rights".
+    rf"(?:you can |please )(?:read|see|view|find)(?: more in)? our {_PAPERS}"
+    r"(?: (?:at|on|here:?) @url)?(?: for (?:more|further) (?:details|information))?|"
+    rf"please (?:click here|follow the link below) to (?:read|view|see) our {_PAPERS}|"
+    rf"(?:if|should) you (?:do )?have any (?:questions?|queries) about our {_PAPERS},? "
+    rf"{_GET_IN_TOUCH}|"
+    rf"(?:if|should) you (?:do )?have {_QUESTIONS},? (?:please )?send us an e-?mail|"
+    rf"(?:if|should) you (?:do )?have {_QUESTIONS} in the meantime,? {_GET_IN_TOUCH}|"
+    # The message reached the wrong reader.
+    r"if (?:you (?:have )?received? this (?:e-?mail|message) (?:in error|by mistake)|"
+    r"this (?:e-?mail|message) has reached you (?:in error|by mistake)),? please (?:contact|"
+    r"notify|tell) the sender(?: immediately)?(?: and delete (?:it|this (?:e-?mail|message)))?|"
+    rf"(?:if you are not the intended recipient,? )?you must not {_DO_WITH_IT}"
+    rf"(?:(?:,| or|, or) {_DO_WITH_IT}){{0,4}} {_THIS_EMAIL}"
+)
+# Harmless beside an answer, but not when nothing else has been said: these speak of an outcome,
+# or send the person somewhere.
+_NOT_IN_A_RECEIPT = re.compile(
+    r"\A(?:\w+ |, )*(?:done|sorted|complete|completed|confirmed|deleted|erased|removed)|"
+    r"(?:this|the data) (?:includes|included) .*|it may take up to .*|any old data .*|"
+    r"(?:we|i) cannot delete .*|to make sure .*|(?:separately, )?as a service provider.*|"
+    r"(?:i|we) (?:hope|trust) (?:this|that) (?:is|answers|resolves) .*"
+)
+# A receipt is let say only this much of one: each is a whole sentence, and its "if" is there.
+_RECEIPT_FOOTER = re.compile(
+    rf"{_THIS_EMAIL} (?:is|are|may be) (?:strictly )?(?:private|confidential)(?: and (?:may be )?"
+    r"(?:private|confidential|legally privileged|privileged))?(?: and (?:is |are )?intended "
+    r"(?:solely|only) for the (?:intended recipient|addressee|person addressed))?|"
+    r"if you (?:are not the intended recipient|(?:have )?received? (?:this|it) (?:e-?mail |message "
+    r")?(?:in error|by mistake)),? please (?:(?:notify|tell|contact) the sender(?: immediately)?"
+    r"(?: and )?)?(?:delete (?:it|this (?:e-?mail|message)))?(?: immediately)?"
+)
+# "We can find people only by a device ID" --------------------------------------------------------
+# A reply that says so puts an end to the case, so each sentence in it is one of these, whole. What
+# they want is the ID and nothing beside it, and what they can't do is for want of that.
+# An "online ID" or a "digital ID" by itself may be an account, or an identity document.
+_ITS_KINDS = r"\((?:idfa|aaid|gaid|maid)(?:(?:,| or|/) ?(?:idfa|aaid|gaid|maid)){0,3}\)"
+_A_DEVICE_ID = (
+    r"(?:(?:(?:mobile|digital|online|pseudonymous) )?(?:advertising|device|cookie) "
+    rf"(?:ids?|identifiers?)(?: {_ITS_KINDS})?|"
+    rf"(?:mobile|digital|online|pseudonymous) (?:ids?|identifiers?) {_ITS_KINDS})"
+)
+_TO_ACT = r"(?:act on|process|fulfil|fulfill|action) (?:your|this|the) request"
+_CANNOT = rf"we (?:are (?:unable|not able) to|cannot|can not) (?:act|{_TO_ACT})"
+_KNOW_BY = (
+    r"(?:your )?(?:(?:full |first and last |first |last )?names?|e-?mail(?: address(?:es)?)?)"
+)
+_WE_KEEP = r"(?:hold|maintain|collect|store|keep)"
+_KEEPS_NO_NAMES = re.compile(
+    rf"(?:we|our systems) do not (?:generally |currently )?{_WE_KEEP} (?:any )?(?:traditional |"
+    rf"directly identifying |personal )?(?:information|data|identifiers|details),? "
+    rf"(?:such as|like) {_KNOW_BY}(?:(?:,| or| and|, or) {_KNOW_BY}){{0,3}}"
+)
+_NOTHING_WITHOUT_IT = re.compile(
+    rf"(?:in the absence of|without) (?:such (?:an )?identifiers?|(?:this|that) identifier),? "
+    rf"{_CANNOT}"
+)
+_WANTS_A_DEVICE_ID = re.compile(
+    rf"(?:to {_TO_ACT},? )?we (?:need|require|would need) (?:your|the|a) {_A_DEVICE_ID}"
+    rf"(?: to (?:act|{_TO_ACT}))?"
+)
+_PLEASE_SEND_ONE = re.compile(rf"please (?:provide|send)(?: us(?: with)?)? your {_A_DEVICE_ID}")
+_NOTHING_WITHOUT_ONE = re.compile(
+    rf"(?:in the absence of|without) (?:your|an?|this|that|such an?) {_A_DEVICE_ID},? {_CANNOT}|"
+    rf"{_CANNOT} without (?:your|an?|this|that|such an?) {_A_DEVICE_ID}"
+)
+
+
 # A confidentiality or company footer: it opens as one, and every word in it is a footer's word.
 # None of them can speak of the person's data, account or request, or of what "we" did with it.
 _FOOTER_OPENS = re.compile(
@@ -687,19 +888,65 @@ class _Known:
     name: re.Pattern[str] | None  # the company's
     own: frozenset[str]  # the words of the person's own names
     today: date
+    receipt: bool = False  # only what a receipt says is known, and no answer
+    device: bool = False  # and what one says that can find people only by a device ID
+
+
+def only_a_receipt(
+    text: str, headers: Message | None = None, company: str = "", own: Iterable[str] = ()
+) -> bool:
+    """Whether the whole reply says that they have the request, or are away, and nothing else:
+    every sentence in it is one known to ask for nothing and to settle nothing."""
+    return bool(answers(text, headers, company, own, receipt=True))
+
+
+def only_by_device(said: Iterable[str]) -> bool:
+    """Whether what a reply is made of (`answers`, with `device`) says that they can't look anyone
+    up without a device ID, and doesn't ask the person to send it. Wanting one isn't enough, nor
+    is keeping no names."""
+    said = set(said)
+    if ASKS_FOR_DEVICE in said:
+        return False
+    return CANT_WITHOUT in said or {WANTS_DEVICE, CANT_WITHOUT_IT} <= said
+
+
+def _about_a_device(flat: str) -> str | None:
+    flat = flat.replace("n't ", " not ")
+    if _NOTHING_WITHOUT_ONE.fullmatch(flat):
+        return CANT_WITHOUT
+    if _NOTHING_WITHOUT_IT.fullmatch(flat):
+        return CANT_WITHOUT_IT
+    if _PLEASE_SEND_ONE.fullmatch(flat):
+        return ASKS_FOR_DEVICE
+    if _WANTS_A_DEVICE_ID.fullmatch(flat):
+        return WANTS_DEVICE
+    return NO_NAMES if _KEEPS_NO_NAMES.fullmatch(flat) else None
 
 
 def answers(
-    text: str, headers: Message | None = None, company: str = "", own: Iterable[str] = ()
+    text: str,
+    headers: Message | None = None,
+    company: str = "",
+    own: Iterable[str] = (),
+    *,
+    receipt: bool = False,
+    device: bool = False,
 ) -> tuple[tuple[str, str], ...]:
-    """The same, each with the sentence that says it. `own`: the person's names and email
-    addresses. "Nothing held for" any other address says nothing about them."""
+    (
+        """The same, each with the sentence that says it. `own`: the person's names and email
+    addresses. "Nothing held for" any other address says nothing about them. `receipt`: read as
+    one (`only_a_receipt`), where an answer is as unknown as anything else. `device`: and as one
+    that says they can find people only by a device ID."""
+        ""
+    )
     own = [o.strip().lower() for o in own]
     mine = {o for o in own if "@" in o}
     known = _Known(
         company_name(headers, company),
         frozenset(w for o in own if "@" not in o for w in o.replace(".", " ").split()),
         _written_on(headers),
+        receipt or device,
+        device,
     )
 
     def address(found: re.Match[str]) -> str:
@@ -751,9 +998,13 @@ def answers(
             at = end
             if time.thread_time() > stop_at:
                 return ()
-    if under_way and not any(
-        kind == NOTHING_HELD or _SAYS_GONE.search(_flat(sentence, known.name))
-        for kind, sentence in found
+    if (
+        under_way
+        and not known.receipt
+        and not any(
+            kind == NOTHING_HELD or _SAYS_GONE.search(_flat(sentence, known.name))
+            for kind, sentence in found
+        )
     ):
         return ()
     return tuple(found)
@@ -919,12 +1170,21 @@ class _Letter:
         ]
 
 
-def their_words(text: str, letters: str | None = None) -> str | None:
+def their_words(
+    text: str,
+    letters: str | None = None,
+    *,
+    receipt: bool = False,
+    own: Iterable[str] = (),
+    name: re.Pattern[str] | None = None,
+) -> str | None:
     """Every line of an email that isn't our own letter's, quoted back, or what a mail program
     puts above that. A quoted line that isn't ours is read as theirs: people answer between the
     lines, and set their own words in like a quote. None if nobody should read it (`odd_shape`).
 
-    `letters`: the words of our letters. Without them no quoted line can be told to be ours."""
+    `letters`: the words of our letters. Without them no quoted line can be told to be ours.
+    `receipt`: what stands above a quote may name only the person (`own`) and the company
+    (`name`), as "On Monday Remit Funds wrote:" is a demand."""
     ours = _Letter(letters or "")
     marked = [_unmarked(line) for line in text.translate(_UNSEEN).splitlines()]
     lines = [line for line, _quoted in marked]
@@ -938,6 +1198,8 @@ def their_words(text: str, letters: str | None = None) -> str | None:
     at = 0
     while at < len(lines):
         if heading := _heading(lines[at : at + 12], ours):
+            if receipt and not _names_only_us(lines[at : at + heading], ours, own, name):
+                return None
             below = True
             kept.append("")
             at += heading
@@ -975,6 +1237,28 @@ def _heading(lines: list[str], ours: _Letter) -> int:
     if seen & {"from", "von"} and len(seen) >= 3:
         return at
     return 1 if bare else 0
+
+
+def _names_only_us(
+    lines: list[str], ours: _Letter, own: Iterable[str], name: re.Pattern[str] | None
+) -> bool:
+    """Whether what a mail program put above a quote names nobody but the person and the company,
+    and our own letter's subject."""
+    known = {word for o in own for word in re.findall(r"[^\W\d_]+", o.lower())}
+    if not known:
+        return True  # nobody has said who the person is, which the app always does
+    for line in lines:
+        header = _HEADER.fullmatch(line)
+        words = header[2] if header else line
+        if header and header[1].lower() == "subject":
+            if _bare(_untagged(words)) not in ours.subjects:
+                return False
+            continue
+        words = _MAIL.sub(" ", name.sub(" ", words) if name else words)
+        for word in re.findall(r"[^\s,<>()\"':;*\[\]-]+", words):
+            if not (word.lower() in known | {"on", "wrote", "you", "we"} or _WHEN.fullmatch(word)):
+                return False
+    return True
 
 
 def _header_value(name: str, value: str, ours: _Letter) -> bool:
@@ -1054,6 +1338,48 @@ def subject_says_nothing(
     return len(subject) <= MAX_SUBJECT and bool(said(_untagged(subject), headers, company, own))
 
 
+_SENT_BY_ITSELF = re.compile(
+    r"\s{0,3}(?:automatic (?:reply|response)|auto(?:mated)?[ -]?(?:reply|response)|"
+    r"out of (?:the )?office)(?:\s?:|\s?$)",
+    re.I,
+)
+_IN_BRACKETS = re.compile(
+    rf"[\[(](?:(?:ticket|case|ref(?:erence)?|request)[ :#]{{0,3}})?({_CODE})[\])]", re.I
+)
+_OF_AN_OUTCOME = re.compile(
+    # With nothing before it: "CaseCompleted" says it too.
+    r"(?:complet|confirm|closed|closure|done|resolved|deleted|erased|removed)"
+)
+_RECEIPT_SUBJECT = re.compile(
+    rf"(?:{_ASKED}|(?:data |privacy |erasure |deletion |subject )*(?:request|ticket|e-?mail|"
+    rf"message|enquiry)) (?:has been |was )?received|"
+    rf"(?:request )?acknowledge?ment(?: of {_ASKED})?|"
+    rf"we have received {_ASKED}|thank you for (?:contacting us|{_ASKED})"
+)
+
+
+def receipt_subject(
+    subject: str, headers: Message | None, company: str, own: Iterable[str], letters: str
+) -> bool:
+    """`subject_says_nothing`, for a receipt: it may say that it is one too."""
+    if len(subject) > MAX_SUBJECT:
+        return False
+    if _bare(_untagged(subject)) in _Letter(letters).subjects:
+        return True
+    if _OF_AN_OUTCOME.search(subject.lower()):
+        return False
+    rest = _SENT_BY_ITSELF.sub(" ", subject, count=1)
+    if _is_plain_subject(rest, _Letter(letters), company_name(headers, company)):
+        return True
+    rest = _IN_BRACKETS.sub(lambda tag: " " if _plain_code(tag[1]) else tag[0], _untagged(rest))
+    rest = " ".join(rest.split())
+    return (
+        not rest
+        or _RECEIPT_SUBJECT.fullmatch(_flat(rest, None).strip(" .!:-")) is not None
+        or _is_plain_subject(rest, _Letter(letters), company_name(headers, company))
+    )
+
+
 def _bare(text: str) -> str:
     """Words only, with none of what a mail program adds to them."""
     text = re.sub(r"<(?:mailto|https?):[^<>\s]{1,500}>", " ", text)
@@ -1083,22 +1409,43 @@ def _one(
             return frozenset()
         if rest[0] in ",!":
             sentence = rest[1:].strip()
-    if signed and one_line:
+    if signed and one_line and known.receipt and _is_team(sentence, known):
+        return frozenset()
+    if signed and one_line and not known.receipt:
         people = names.people_in(sentence, known.name)
         if people is not None and people <= int(may_name):
             return frozenset()
     parting = re.match(rf"{_SIGN_OFF}(?:[,.!] ?|$)", sentence, re.I)
-    if parting and one_line:
+    if parting and one_line and known.receipt:
+        rest = sentence[parting.end() :]
+        if not rest.strip(" ,.!") or _is_team(rest, known):
+            return frozenset()
+    elif parting and one_line:
         people = names.people_in(sentence[parting.end() :], known.name)
         if people is not None and people <= 1:
             return frozenset()
     flat = _flat(sentence, known.name)
     asks = flat.endswith("?")
     flat = flat if asks else flat.rstrip(".! ")
+    if known.receipt:
+        if _NOT_IN_A_RECEIPT.fullmatch(flat) or not _same_twice(flat):
+            return None
+        if _ONLY_RECEIVED.fullmatch(flat):
+            codes = re.findall(rf"(?<![\w/-]){_CODE}", flat)
+            return frozenset({RECEIPT}) if all(map(_plain_code, codes)) else None
+        if known.device and not asks and (about := _about_a_device(flat)):
+            return frozenset({about})
+        if _ALSO_HARMLESS.fullmatch(flat) or _RECEIPT_FOOTER.fullmatch(flat):
+            return frozenset()
     harmless = _HARMLESS.fullmatch(flat)
     if harmless is not None and harmless["code"]:
-        return frozenset() if names.is_code(harmless["code"]) else None
-    if harmless or _is_footer(flat) or _is_company_line(sentence, known):
+        is_one = _plain_code if known.receipt else names.is_code
+        return frozenset() if is_one(harmless["code"]) else None
+    if harmless:
+        return frozenset()
+    if known.receipt:
+        return None
+    if _is_footer(flat) or _is_company_line(sentence, known):
         return frozenset()
     if asks or not _ANSWER.fullmatch(flat):
         return None
@@ -1112,6 +1459,49 @@ def _one(
     if kinds and (_to_come(flat, known.today) or _LATER.search(flat)):
         return None  # "deleted on" a day still to come
     return frozenset(kinds)
+
+
+def _is_team(line: str, known: _Known) -> bool:
+    """A signature that can be told from a demand: a team, a job or the company. "Remit Funds" has
+    the shape of a person's name, and nothing says that it isn't one."""
+    if names.is_contact(line.strip(" ,")):
+        return True
+    line = known.name.sub("@co", line) if known.name else line
+    pieces = [piece.split() for piece in re.split(r"[,|]| - ", line.strip(" ,.")) if piece.strip()]
+    return bool(pieces) and all(words == ["@co"] or names.is_job(words) for words in pieces)
+
+
+_NUMBERS = dict(
+    zip(
+        ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"],
+        range(1, 11),
+        strict=True,
+    ),
+    a=1,
+    fourteen=14,
+    twenty=20,
+    thirty=30,
+)
+
+
+def _same_twice(flat: str) -> bool:
+    """Whether "thirty (30)" has the same number in both places, wherever there are two."""
+    return all(
+        _NUMBERS.get(first, int(first) if first.isdecimal() else None) == int(second)
+        for first, second in re.findall(r"(\w+) \((\d{1,3})\)", flat)
+    )
+
+
+def _plain_code(code: str) -> bool:
+    """A reference of a kind everybody uses, or a plain number or date: "ID-PLS-2" isn't one."""
+    return bool(_A_REFERENCE.fullmatch(code))
+
+
+_A_REFERENCE = re.compile(
+    r"#?\d[\d/-]*(?:st|nd|rd|th)?|stl(?:-[0-9a-f]{4,8}){1,2}|"
+    r"#?(?:ref|req|case|dsar|sar|dsr|gdpr|ticket|inc|cs|er|sr)[-/]?\d[\d/-]*",
+    re.I,
+)
 
 
 def _how(claim: str) -> str:

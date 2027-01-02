@@ -212,10 +212,14 @@ def _reading(
 def reading_of(row: Any) -> Reading:
     """The reading kept with a stored reply."""
     data = json.loads(row["classification"])
+    quote = str(data.get("quote", ""))
+    kind, confident = classifier.kind_kept(
+        str(data.get("kind", classifier.UNKNOWN)), bool(data.get("confident")), quote
+    )
     return Reading(
-        kind=str(data.get("kind", classifier.UNKNOWN)),
-        confident=bool(data.get("confident")),
-        quote=str(data.get("quote", "")),
+        kind=kind,
+        confident=confident,
+        quote=quote,
         urls=tuple(data.get("urls", ())),
         message_id=row["id"],
         rfc_message_id=row["rfc_message_id"],

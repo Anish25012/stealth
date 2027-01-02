@@ -69,6 +69,7 @@ STATUS: dict[Status, StatusInfo] = {
     Status.EXTENDED: StatusInfo("They took extra time", "progress", "waiting"),
     Status.REMOVED: StatusInfo("Deleted", "done", "good"),
     Status.NO_DATA: StatusInfo("Held nothing", "done", "held"),
+    Status.CANT_FIND: StatusInfo("Can't find you without a device ID", "done", "neutral"),
     Status.REFUSED: StatusInfo("Refused", "you", "problem"),
     Status.BOUNCED: StatusInfo("Email didn't arrive", "problem", "problem"),
     Status.COMPLAINT_SENT: StatusInfo("Complaint sent", "progress", "waiting"),
@@ -88,7 +89,7 @@ GROUPS: dict[str, tuple[str, str]] = {
     "you": ("Needs you", "Things only you can do, like reading a reply or filling in a web form."),
     "progress": ("In progress", "Letters sent and waiting for an answer. Stealth keeps track."),
     "problem": ("Problems", "Letters that didn't arrive."),
-    "done": ("Done", "Companies that deleted your data or held nothing. Stealth will check again."),
+    "done": ("Done", "Companies with nothing more to come for now."),
 }
 
 
@@ -115,6 +116,10 @@ EXPLAIN: dict[Status, str] = {
         "They deleted your data. Companies re-list people, so Stealth asks again on {next}."
     ),
     Status.NO_DATA: "They said they hold nothing about you. Stealth checks again on {next}.",
+    Status.CANT_FIND: (
+        "They only know people by a phone's advertising ID or a cookie, so they can't look you up "
+        "by name or email. They haven't said whether they hold anything. Nothing more is sent."
+    ),
     Status.REFUSED: "They refused. You can send them a formal complaint, which they must answer.",
     Status.BOUNCED: (
         "The email address Stealth has for them didn't work. When an update to the company list "
@@ -305,7 +310,7 @@ class Summary:
 
 def summary(groups: dict[str, list[Row]]) -> Summary:
     removed = sum(1 for r in groups["done"] if r.case.status in (Status.REMOVED, Status.NO_DATA))
-    skipped = len(groups["done"]) - removed
+    skipped = sum(1 for r in groups["done"] if r.case.status is Status.SKIPPED)
     needs = len(groups["approve"]) + len(groups["you"])
     problems = len(groups["problem"])
     progress = sum(in_progress(row) for row in groups["progress"])
@@ -327,7 +332,12 @@ def summary(groups: dict[str, list[Row]]) -> Summary:
         text = f"{gone}. Stealth is waiting on {progress} more and keeps checking."
     else:
         headline = "You're protected"
-        text = f"{gone}. Stealth will ask them again, in case they re-list you."
+        text = f"{gone}."
+        if removed:
+            text += " Stealth will ask them again, in case they re-list you."
+        elif unfound := sum(1 for r in groups["done"] if r.case.status is Status.CANT_FIND):
+            can = "can't find you without a device ID"
+            headline, text = "Nothing needs you", f"{_companies(unfound)} {can}."
     return Summary(
         removed,
         progress,
@@ -416,6 +426,7 @@ OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
     ("link_confirmed", None, "I've confirmed it myself with the link they sent"),
     ("removed", Status.REMOVED, "They've deleted my data"),
     ("no_data", Status.NO_DATA, "They hold no data about me"),
+    ("cant_find", Status.CANT_FIND, "They can't find me without a device ID"),
     ("refused", Status.REFUSED, "They refused"),
     ("id_requested", Status.ID_REQUESTED, "They asked for ID or more details"),
     ("extended", Status.EXTENDED, "They said they need more time"),
@@ -424,12 +435,23 @@ OUTCOME_CHOICES: list[tuple[str, Status | None, str]] = [
 ]
 
 
+def only_by_device(profile: Profile, case: Case) -> bool:
+    """Recorded as holding nothing, as up to 0.5.3 a reply was that only says they can't find
+    anyone without a device ID. The person can put it right; Stealth never does by itself."""
+    if case.status is not Status.NO_DATA:
+        return False
+    reading = snapshot.of(profile).replies.reading(case)
+    return reading is not None and reading.kind == classifier.CANT_IDENTIFY
+
+
 def outcomes_for(case: Case, *, link: bool = True, heard: bool = False) -> list[tuple[str, str]]:
     """The reply outcomes that make sense for this case right now. `link`: a "click to confirm"
     email is waiting (`responses.link_to_confirm`). `heard`: they have written since the letter
     bounced (`waiting.later_replies`), so it can be said what they meant."""
     if case.status in (Status.DRAFT, Status.QUEUED, Status.AWAITING_FORM, Status.SKIPPED):
         return []
+    if case.status in (Status.NO_DATA, Status.CANT_FIND):
+        return []  # settled: see `only_by_device` for the one thing that can be put right
     bounced = case.status is Status.BOUNCED
     if bounced and not heard:
         return []
@@ -459,13 +481,15 @@ SUGGESTED_OUTCOME = {
     classifier.ID_REQUESTED: "id_requested",
     classifier.INFO_REQUESTED: "id_requested",
     classifier.EXTENDED: "extended",
-    classifier.CANT_IDENTIFY: "no_data",
+    classifier.CANT_IDENTIFY: "cant_find",
 }
 ADVICE = {
     classifier.OPT_OUT_ONLY: "They haven't confirmed erasure. You can ask them to confirm it.",
     classifier.SENDER_ONLY: "They haven't checked the other addresses in your letter.",
     classifier.REMOVED: "If that's right, save it below. Stealth still asks again later, because "
     "companies re-list people.",
+    classifier.SUPPRESSED: "Suppressed usually means hidden or not used, and still kept. Don't "
+    "choose deleted unless they also say that it has been deleted.",
     classifier.NO_DATA: "If that's right, save it below. Stealth checks again later.",
     classifier.REFUSED: "If that's right, save it below. You can then send them a formal "
     "complaint, which they must answer.",
@@ -480,8 +504,9 @@ ADVICE = {
     "on your email.",
     classifier.ACKNOWLEDGED: "Nothing to do: their time limit keeps running.",
     classifier.CANT_IDENTIFY: "They only know people by a phone's advertising ID or a cookie, so "
-    "they can't find anything by your name and email. Stealth records that as held nothing. To "
-    "stop new tracking, see Turn off your phone's advertising ID under Protect yourself.",
+    "they can't find anything by your name and email. It isn't a refusal, and it doesn't say "
+    "what they hold. To stop new tracking, see Turn off your phone's advertising ID under "
+    "Protect yourself.",
     classifier.PROCESSOR: "They say they only handle data for another company. If they named it, "
     "Autopilot writes to that company after the usual four checks. If not, you can ask them who "
     "it is.",
@@ -618,6 +643,7 @@ EVENT_TEXT = {
     waiting.BOUNCE_ANSWERED: "You said your letter to them didn't arrive",
     waiting.BOUNCE_FILED: "An email said your letter couldn't be delivered, but nothing changed",
     waiting.REPLY_READ: "You read an email they sent later",
+    waiting.BROUGHT_BACK: "Stealth read their earlier reply again, and it needs you",
     "note": "Your note",
 }
 MESSAGE_TEXT = {
@@ -1223,6 +1249,7 @@ _STAGE = {
     Status.ICO_READY: 3,
     Status.REMOVED: 4,
     Status.NO_DATA: 4,
+    Status.CANT_FIND: 3,
 }
 
 
@@ -1275,6 +1302,10 @@ FILTERS = {
     ),
     "deleted": ("Deleted", "The company says it deleted your data."),
     "held": ("Held nothing", "The company says it held no data about you."),
+    "unfound": (
+        "Can't find you",
+        "The company only knows people by a device ID, so it can't look you up.",
+    ),
     "escalated": ("Escalated", "A complaint has been sent or the case is ready to report."),
     "failed": ("Failed", "The letter bounced or the company refused your request."),
 }
@@ -1286,6 +1317,8 @@ def request_filter(row: Row) -> str:
         return "deleted"
     if status == Status.NO_DATA:
         return "held"
+    if status == Status.CANT_FIND:
+        return "unfound"
     if status in (Status.COMPLAINT_SENT, Status.ICO_READY, Status.ESCALATED):
         return "escalated"
     if status in (Status.BOUNCED, Status.REFUSED):

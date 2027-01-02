@@ -100,8 +100,11 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   web form (not people-search sites), "I know of no relationship; search everything" to "how
   do you know us?" (both deadline unchanged), and the phone number in +44 form when they ask
   for the country code and the first letter already had it. Complaints go only for real
-  refusals: "we can only find people by a device ID" (`classifier.CANT_IDENTIFY`) is held
-  nothing (Article 11), never a complaint. Phone numbers in letters are always international
+  refusals: "we can only find people by a device ID" (`classifier.CANT_IDENTIFY`) has a status
+  of its own from 0.5.4, `Status.CANT_FIND` ("Can't find you without a device ID"): listed under
+  Optional, never "no data", never a repeat letter, a complaint or the ICO. It is recorded by
+  itself only if every sentence is about that (`understood.only_by_device`). Cases recorded as
+  "no data" before that change only at the person's word ("Correct it"). Phone numbers in letters are always international
   (`render.international`). A bounce counts by itself only if it carries our letter's Message-ID,
   or our reference while only one letter has ever gone to that address
   (`processor.Matcher.match_bounce`). Any other about the company's present address
@@ -265,6 +268,13 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   (`inbox/stuck.py`): it no longer counts as unread, and Needs you asks the person to look at it
   in their mailbox. If it may be from one company, that company is held until they have. When
   five or more fail and nothing else is read, the fault isn't in the emails, and none is counted.
+- A receipt ("we've got your request") is filed without a word to the person only if every sentence
+  in it, its subject and its hidden parts is known to be harmless (`understood.only_a_receipt`,
+  from 0.5.4); anything else goes to Needs you. Before a missed deadline counts, and before any
+  complaint, receipts filed by an older version are read again (`reread.check_filed`).
+- "Suppressed" is still open, never deleted (`classifier.SUPPRESSED`): not recorded, not offered
+  in one click. A case that Stealth settled on that word alone opens again
+  (`reread.check_deleted`); what the person said stands.
 - A reply that only stops marketing emails is never called a deletion, nor offered as one click
   (`responses.Reading.only_marketing`).
 - What an email or a website says is turned into words only by `core/charsets.decoded`: the
@@ -338,7 +348,7 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   signing key each for updates and the broker list (both above); v0.4.0 is the redesign of
   the desktop app (navy and blue, a progress dashboard, Requests, Data brokers, Exposure and
   Reports; UI and read-only queries only, PR #34); v0.4.1 puts back a change of recovery code
-  that stops half-way (PR #43). v0.3.4, v0.3.5, v0.4.0, v0.4.1 and v0.5.0 to v0.5.2 are published; v0.3.1 to
+  that stops half-way (PR #43). v0.3.4, v0.3.5, v0.4.0, v0.4.1 and v0.5.0 to v0.5.3 are published; v0.3.1 to
   v0.3.3 are still drafts; older drafts were deleted, their git tags kept. v0.5.0 (published
   24 December 2026, PR #44) has several emails and Your details, Needs you as a to-do list,
   stricter reply reading, no email sent twice, an all-or-nothing delete of a person and the
@@ -351,7 +361,10 @@ A `v*` tag also makes a **draft** GitHub release; the maintainer publishes it by
   number of queries a page however many companies (`tests/test_query_growth.py`), and page
   changes in place (`static/app.js`: the sidebar stays, Back is instant). Speed is measured
   on the 150-company made-up profile (`tools/big_profile.py`, `tools/page_timer.py`), not
-  the small demo. Each release's notes are written in
+  the small demo. v0.5.3 (published 1 January 2027, PR #50) settles a request only when every
+  sentence of a reply is understood, and sends nothing during setup. v0.5.4 mends three
+  misread replies: receipts that ask for something, "suppressed", and "only by a device ID".
+  Don't go back to 0.5.3 once 0.5.4 has run. Each release's notes are written in
   `packaging/release-notes.md` before tagging.
 - Google sign-in works (tested end to end: send, reply detected, case settled).
   `https://anish25012.github.io/` is verified in Google Search Console. To finish: save the

@@ -33,6 +33,7 @@ REFUSED = "refused"
 # "We only know people by their phone's advertising ID or a cookie": they can't find you by name
 # and email, so for this request they hold nothing they can tie to you (Article 11).
 CANT_IDENTIFY = "cant_identify"
+SUPPRESSED = "suppressed"  # kept so as to be left alone: nobody has said that it's deleted
 PROCESSOR = "processor"  # "we only process data for our clients: contact them"
 RELATIONSHIP = "relationship"  # "what relationship do you have with us?"
 ACKNOWLEDGED = "acknowledged"  # "we've got it, we'll reply": nothing to do
@@ -59,6 +60,7 @@ LABELS = {
     AUTO_REPLY: "An automatic reply",
     UNKNOWN: "Not sure",
 }
+LABELS[SUPPRESSED] = "They mention suppressing your data, which isn't the same as deleting it"
 MARKETING_STOPPED = "They've stopped marketing emails"  # all that some "removed" replies say
 
 STRONG = 2.0
@@ -1273,6 +1275,85 @@ def plain_text(body: str, *, strict: bool = False) -> str:
     return body
 
 
+SUPPRESSES = re.compile(r"\bsuppress(?:ed|ing|es)?\b")
+# The list that a company keeps an address on so as not to write to it again. Being put on it is no
+# deletion either, but most real deletions mention it.
+_ON_THE_LIST = re.compile(r"\bsuppression\b")
+# Our own letters, quoted back, say "suppressing" and "suppression", and never these.
+_SUPPRESSED_IT = re.compile(r"\bsuppress(?:ed|es)?\b")
+_QUOTED = re.compile(r"^[ \t]*(?:>[ \t]?)+", re.M)
+# Any talk of an ID, a device or a cookie, or of the one way they can find people. By the root of
+# the word, wherever it stands: "deviceID", "device_id" and "cookie-IDs" are all written.
+_BY_DEVICE = re.compile(
+    r"device|cookie|browser|advertis|identif|pseudonym|idfa|gaid|aaid|maid|handset|"
+    r"(?<![a-z])(?:ad|ads|app|mobile|phone|user|online|digital|unique|hashed|tracking|web|client|"
+    r"customer|visitor|account|profile)?[\W_]{0,3}ids?(?![a-z])|"
+    r"\bonly\b[^.!?]{0,60}\b(?:find|know|look|locate|recogni[sz]e|match|search|trace|track|hold)\b|"
+    r"\b(?:find|know|look|locate|recogni[sz]e|match|search|trace|track)\b[^.!?]{0,60}\bonly\b"
+)
+_IS_GONE = re.compile(r"\b(?:deleted|erased|removed|purged|anonymi[sz]ed|destroyed)\b")
+
+
+_GONE_FROM = re.compile(rf"{_IS_GONE.pattern}|\bfrom\b|[.;!?]")
+# Where all that they hold is. A list, a campaign and a "subscriber database" are only a part.
+_THEIR_SYSTEMS = re.compile(
+    r"\s+(?:(?:all|any|each|every|both|of|our|the|its|active|live|internal|own|customer|crm|"
+    r"it|entire|whole) ){0,6}(?:systems?|records?|databases?|servers?|files)\b(?! (?:of|for)\b)"
+)
+# What was deleted has to be this: "removed your entry", or "you as a recipient", is no deletion.
+_THE_DATA = re.compile(
+    r"\b(?:data|information|details|accounts?|profiles?|records?|files?)\b"
+    r"(?! (?:protection|subject))"
+)
+# "Removed your newsletter subscription" is about that, unless it says that all of it is gone.
+_ABOUT_MARKETING = re.compile(
+    r"\b(?:newsletters?|subscri\w+|mailings?|marketing|campaigns?|"
+    r"promotion\w*|recipients?|lists?)\b"
+)
+_ALL_THEY_HAVE = re.compile(
+    r"\ball (?:of )?(?:your|the) (?:personal )?(?:data|information|details|records)\b"
+)
+_ONTO_THE_LIST = re.compile(r"\b(?:to|on|onto|in|into) (?:[\w'-]+ ){0,5}suppression(?: lists?)?\b")
+
+
+def _says_gone(sentence: str) -> bool:
+    """That something was deleted, in a sentence that speaks of suppression too. Deleted from
+    their systems, or with no word on where from: taken off anything else isn't a deletion."""
+    about = _ONTO_THE_LIST.sub(" ", sentence)
+    if not _THE_DATA.search(about):
+        return False
+    if _ABOUT_MARKETING.search(about) and not _ALL_THEY_HAVE.search(about):
+        return False
+    gone = False
+    for found in _GONE_FROM.finditer(sentence):
+        if found.group() == "from":
+            if gone and _THEIR_SYSTEMS.match(sentence, found.end()):
+                return True
+            gone = False
+        elif found.group() in ".;!?":
+            if gone:
+                return True
+        else:
+            gone = True
+    return gone
+
+
+def says_gone(quote: str) -> bool:
+    """Whether the sentence an answer was settled on says, by itself, that the data is gone."""
+    return _says_gone(quote.lower()) and not SUPPRESSES.search(quote.lower())
+
+
+def kind_kept(kind: str, confident: bool, quote: str) -> tuple[str, bool]:
+    """How a reading kept by an earlier version counts now. Up to 0.5.3 "suppressed" was read as
+    "deleted"."""
+    said = quote.lower()
+    surely_gone = confident and _says_gone(said)
+    only_listed = _ON_THE_LIST.search(said) and not _says_gone(said)
+    if kind == REMOVED and ((SUPPRESSES.search(said) and not surely_gone) or only_listed):
+        return SUPPRESSED, False
+    return kind, confident
+
+
 def own_words(body: str, *, strict: bool = False) -> str:
     """The reply without the quoted letter underneath it."""
     return split_quote(body, strict=strict)[0]
@@ -1472,11 +1553,77 @@ def _hidden_by(sheet: str) -> frozenset[str]:
     return frozenset(found)
 
 
-def _seen(body: str) -> str | None:
-    """The words a person would see, quoted lines marked, or None if nobody can say."""
+_TO_FILL_IN = _tags("form input textarea select button datalist output meter progress")
+
+
+# Another page, or a program's own drawing: nobody here can say what is on it.
+_HOLDS_ANYTHING = _tags("script iframe object embed applet frame")
+_SETTINGS = ("viewport", "generator", "format-detection", "color-scheme", "robots")
+
+
+def _writes_words(style: str) -> bool:
+    """Whether a style may put words of its own on the page, which no one reads here."""
+    first, *rest = style.lower().split("/*")
+    bare = "".join("".join([first, *(part.partition("*/")[2] for part in rest)]).split())
+    return "content:" in bare or "\\" in bare
+
+
+class _AllOfIt(_Page):
+    """Every word of an HTML email, hidden or not, for a receipt. What is hidden stands on a line
+    of its own, and has to be as harmless as the rest. `name`: the company's."""
+
+    def __init__(self, name: re.Pattern[str] | None = None) -> None:
+        super().__init__()
+        self._name = name
+
+    def _say(self, words: str, hidden: bool) -> None:
+        super()._say(f"\n\n{words}\n\n" if hidden else words, False)
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        super().handle_starttag(tag, attrs)
+        said = {name: value or "" for name, value in attrs}
+        # A form is there to be filled in, and a style can write words of its own.
+        # Of two titles nobody knows which is shown, and a script may hold anything.
+        self.odd = self.odd or len(said) < len(attrs) or tag in _HOLDS_ANYTHING
+        # What stands in for a picture, or a part of one: "Phone us" is no picture's name.
+        alt = label = said.get("alt", "")
+        alt = " ".join((self._name.sub("", alt) if self._name else alt).lower().split())
+        self.odd = self.odd or not _PLAIN_PICTURE.fullmatch(alt)
+        # One to click on is a button, and what is drawn on it may be "Upload your passport".
+        button = tag == "area" or (tag == "img" and self._how_many["a"] > 0)
+        self.odd = self.odd or (button and (not label.strip() or alt in _ANY_PICTURE))
+        if tag == "meta" and "http-equiv" not in said and said.get("name") not in _SETTINGS:
+            self._say(said.get("content", ""), True)
+        self.odd = self.odd or tag in _TO_FILL_IN or _writes_words(said.get("style", ""))
+        for name in ("title", "aria-label", "aria-description", "placeholder", "summary", "label"):
+            if said.get(name):
+                self._say(said[name], True)
+
+    def handle_data(self, data: str) -> None:
+        inside = self._open[-1][0] if self._open else ""
+        if inside == "style":
+            self.odd = self.odd or _writes_words(data)
+        elif inside != "script":
+            self._say(data, bool(self._how_many["head"]) or bool(self._open and self._open[-1][1]))
+
+    def handle_comment(self, data: str) -> None:
+        if data.lstrip().lower().startswith("[if"):
+            inside = _AllOfIt(self._name)
+            inside.feed(_without_settings(data[data.find(">") + 1 :]))
+            self.odd = self.odd or inside.odd
+            self._say("\n".join(inside.lines), True)
+        else:
+            self._say(data, True)
+
+
+def _seen(
+    body: str, *, everything: bool = False, name: re.Pattern[str] | None = None
+) -> str | None:
+    """The words a person would see, quoted lines marked, or None if nobody can say.
+    `everything`: and those they wouldn't. `name`: the company's."""
     if not _IS_HTML.search(body):
         return body
-    page = _Page()
+    page = _AllOfIt(name) if everything else _Page()
     page.feed(body)
     if "<" in page.rawdata:  # a tag, or a comment, that never ends
         return None
@@ -1493,17 +1640,33 @@ _PICTURES = re.compile(
 )
 
 
+_PLAIN_PICTURE = re.compile(
+    r"(?:(?:company |our |the )?logo|image|picture|banner|icon|(?:facebook|twitter|x|linkedin|"
+    r"instagram|youtube|tiktok)(?: (?:logo|icon))?)?"
+)
+
+
+_ANY_PICTURE = ("image", "picture", "banner", "icon")
+
+
 class _Pictures(HTMLParser):
     """What the pictures of an email say in place of themselves."""
 
     def __init__(self) -> None:
         super().__init__()
-        self.said: list[str] = []
+        self.said: list[str] = []  # in words that aren't all a picture's
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
-        words = " ".join((dict(attrs).get("alt") or "").split()) if tag == "img" else ""
+        shown = tag in ("img", "area")
+        words = " ".join((dict(attrs).get("alt") or "").split()) if shown else ""
         if len(words) > 200 or not all(_PICTURES.fullmatch(w) for w in words.split()):
             self.said.append(words)
+
+    def handle_comment(self, data: str) -> None:
+        if data.lstrip().lower().startswith("[if"):  # Outlook shows what is in it
+            inside = _Pictures()
+            inside.feed(data[data.find(">") + 1 :])
+            self.said += inside.said
 
 
 def _answers(
@@ -1513,28 +1676,42 @@ def _answers(
     company: str,
     own_details: Iterable[str],
     letters: Callable[[], str] | None,
+    receipt: bool = False,
+    device: bool = False,
 ) -> dict[str, str]:
     """What the reply plainly says, with its subject, its pictures, its buttons and all that
     stands between and below the quoted lines read as well: nothing, unless every one of those is
-    understood, and nothing in it is hidden."""
+    understood, and nothing in it is hidden. `receipt`: whether it is only a receipt. `device`:
+    the same, for one that says too that they can only find people by a device ID."""
     if _STRUCK_OUT.search(body):
         return {}
     ours = letters() if letters else ""
-    seen = _seen(body)
-    text = None if seen is None else understood.their_words(seen, ours)
+    own_details = tuple(own_details)
+    name = understood.company_name(headers, company)
+    seen = _seen(body, everything=receipt, name=name)
+    text = (
+        None
+        if seen is None
+        else understood.their_words(
+            seen,
+            ours,
+            receipt=receipt,
+            own=own_details,
+            name=name,
+        )
+    )
     if text is None:
         return {}
     pictures = _Pictures()
-    if "<img" in body.lower():
+    if "<img" in body.lower() or "<area" in body.lower():
         pictures.feed(body)
-    name = understood.company_name(headers, company)
     if not all(names.is_signature(name.sub("", p) if name else p) for p in pictures.said):
         return {}
-    own_details = tuple(own_details)
-    plain = dict(understood.answers(text, headers, company, own_details))
-    if not plain or not understood.subject_says_nothing(
-        subject, headers, company, own_details, ours
-    ):
+    plain = dict(
+        understood.answers(text, headers, company, own_details, receipt=receipt, device=device)
+    )
+    subject_is_plain = understood.receipt_subject if receipt else understood.subject_says_nothing
+    if not plain or not subject_is_plain(subject, headers, company, own_details, ours):
         return {}
     return plain
 
@@ -1829,12 +2006,24 @@ def classify(
             best[kind] = (STRONG, sentence)
             if kind == REMOVED:
                 erasures.append(sentence)
-    if kind in ANSWERED and not (
-        ANSWERED[kind] in plain or (kind == REMOVED and understood.SUPPRESSED in plain)
-    ):
+    if kind in ANSWERED and ANSWERED[kind] not in plain:
         # The rules above know the words of an answer. It settles a case only if nothing else in
         # the reply, down to the last sentence, is unknown.
         confident = False
+    if kind == CANT_IDENTIFY and confident:
+        # It puts an end to the case, so nothing in it may be unknown: they may want more.
+        confident = not cut and understood.only_by_device(
+            _answers(
+                subject or "",
+                body,
+                headers,
+                company,
+                own_details,
+                letters,
+                receipt=True,
+                device=True,
+            )
+        )
     # Everything from here on only ever makes it less sure.
     if kind in (NO_DATA, REMOVED) and re.search(
         r"\b(send (us )?(your )?id|need more information|about (our )?employees|"
@@ -1865,6 +2054,8 @@ def classify(
         confident = False  # "we are not acting as a processor here"
     if kind == REFUSED and (NOT_REFUSED.search(either) or not _plain_refusal(sentences, known)):
         confident = False
+    if kind == REFUSED and (CANT_IDENTIFY in scores or _BY_DEVICE.search(either)):
+        confident = False  # "we can't: we only know people by a device ID" is no refusal
     if kind == ID_REQUESTED and NO_ID_WANTED.search(either):
         confident = False
     if kind == REMOVED and erasures and all(list_only(sentence) for sentence in erasures):
@@ -1875,10 +2066,34 @@ def classify(
         confident = False  # "click the link below", and no link: a person looks
     if kind in (ACKNOWLEDGED, AUTO_REPLY) and not cut and _more_than_received(words):
         confident = False  # never filed away as nothing to do: a person reads it
+    if kind in (ACKNOWLEDGED, AUTO_REPLY) and confident:
+        # Nor for what the rules above don't know: "Confirm your account number", "Enter your
+        # PIN". It is filed only if every sentence in it is known to ask for nothing.
+        confident = not cut and bool(
+            _answers(subject or "", body, headers, company, own_details, letters, receipt=True)
+        )
     if kind == REMOVED and best.get(REMOVED, (0.0, ""))[0] < STRONG:
         confident = False  # only "unsubscribed" or "no more marketing": not an erasure
     if cut:
         confident = False  # whatever it says next, a person reads it
+    if kind == REMOVED and (not confident or understood.SUPPRESSED in plain):
+        # "Suppressed" may mean kept, out of use. Unless the whole reply plainly says "deleted",
+        # and nothing in it says "suppressed" and no more, it is never called a deletion.
+        said = [s for s in known if SUPPRESSES.search(s)]
+        gone = any(_says_gone(s) for s in erasures) and not _unfinished(list(known), erasures)
+        if not said and not gone:
+            said = [s for s in known if _ON_THE_LIST.search(s)]
+        if not said:
+            # In the subject, or on lines set in like a quote, which may be theirs.
+            everywhere = plain_text(body, strict=True)[:MAX_WORDS]
+            around = _sentences(
+                _normalise(f"{(subject or '')[:MAX_SENTENCE]}.\n\n{_QUOTED.sub('', everywhere)}")
+            )
+            said = [s[:MAX_SENTENCE] for s in around if _SUPPRESSED_IT.search(s)]
+        if said:
+            kind, confident = SUPPRESSED, False
+            best[kind] = (STRONG, said[0])
+            scores[kind] = STRONG
     quote = best.get(kind, (0.0, ""))[1]
     documents = DOCUMENTS.search(text) is not None
     # "Thank you for providing your number with the country code" isn't a request for it.

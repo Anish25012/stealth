@@ -125,9 +125,10 @@ ACTS_ON = (
     classifier.REFUSED,
     classifier.CANT_IDENTIFY,
 )
-# A reply kind, and the outcome it records. "Can only find people by a device ID" is recorded as
-# held nothing: they can't tie anything to the name and email the letter gave (Article 11).
-OUTCOME_OF = {classifier.CANT_IDENTIFY: "no_data"}
+# A reply kind, and the outcome it records. "Can only find people by a device ID" has its own: they
+# can't tie anything to the name and email the letter gave (Article 11), which is no refusal, and
+# nobody has said that they hold nothing.
+OUTCOME_OF = {classifier.CANT_IDENTIFY: "cant_find"}
 
 
 def outcome_of(kind: str) -> str:
@@ -809,6 +810,18 @@ def classify(
     reading = classifier.classify(subject, text, message, links, company, own_details, letters)
     if getattr(message, "left_out", False):
         reading = replace(reading, confident=False, cut=True)
+    whole = (classifier.REMOVED, classifier.NO_DATA, classifier.CANT_IDENTIFY)
+    if reading.confident and (reading.kind in whole or reading.needs_nothing):
+        # The two versions of one email, plain and HTML, can say different things, and the end of
+        # one may finish a sentence that the other leaves open. So each has to say the same alone.
+        versions = [words for kind, words in parsing.texts(message) if kind.startswith("text/")]
+        for words in versions if len(versions) > 1 else []:
+            alone = classifier.classify(
+                subject, words, message, links, company, own_details, letters
+            )
+            if words.strip() and (alone.kind, alone.confident) != (reading.kind, True):
+                reading = replace(reading, confident=False)
+                break
     # A From that can't be made out ("postmaster@x <postmaster@x>", two addresses, none) counts
     # as one too: nothing says it isn't.
     sender = email.utils.parseaddr(senders.raw_header(message, "From"))[1].replace('"', "")
@@ -1497,8 +1510,13 @@ def _can_apply(case: Case, reading: Classification, sent_on: date) -> bool:
         return False
     if target is Status.REFUSED and case.complaint_on:
         return False  # refused after a complaint means the ICO: a person takes that step
-    if target in (Status.REMOVED, Status.NO_DATA) and case.last_request_on is None:
+    if (
+        target in (Status.REMOVED, Status.NO_DATA, Status.CANT_FIND)
+        and case.last_request_on is None
+    ):
         return False
+    if target is Status.CANT_FIND and case.status is Status.NO_DATA:
+        return False  # recorded as holding nothing already: only the person changes that
     return target in TRANSITIONS[case.status] and target is not case.status
 
 

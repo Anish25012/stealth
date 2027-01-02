@@ -49,6 +49,7 @@ HAPPENED: dict[Status, str] = {
     Status.EXTENDED: "Took extra time, as the law allows",
     Status.REMOVED: "Confirmed they deleted your data",
     Status.NO_DATA: "Said they hold no data about you",
+    Status.CANT_FIND: "Said they can't find you without a device ID",
     Status.REFUSED: "Refused to delete your data",
     Status.BOUNCED: "Your letter didn't reach them",
     Status.ICO_READY: "Ready to report to the ICO",

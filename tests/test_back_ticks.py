@@ -14,6 +14,16 @@ TICKS = """() => Object.fromEntries([...document.querySelectorAll('main .letter'
   [a.querySelector('input').value, a.querySelector('input').checked]))"""
 
 
+def until(live, arrived):  # noqa: F811
+    """Wait for something a route handler writes down, however slow the computer is. Handlers run
+    while the page waits, so this waits in short steps."""
+    for _ in range(300):
+        if arrived():
+            return
+        live.wait_for_timeout(50)
+    raise AssertionError("nothing arrived within 15 seconds")
+
+
 def leave_and_come_back(live, change, ready):  # noqa: F811
     live.click('.sidebar .nav a[href="/help"]')
     live.wait_for_function("() => document.title.startsWith('Help')")
@@ -149,19 +159,21 @@ def test_answers_that_come_back_in_the_wrong_order_dont_mislead(live):  # noqa: 
     live.route("**/approve/hold", one_at_a_time)
     box = live.locator("input[name=broker][value=acme]")
     box.uncheck()
-    live.wait_for_function("() => true")
-    live.wait_for_timeout(500)
+    until(live, lambda: late)
     assert held(live) == ["acme"] and len(late) == 1
     with live.expect_response("**/approve/hold"):
         box.check()
     assert held(live) == []
     route, answer = late[0]
-    route.fulfill(response=answer)
-    live.wait_for_timeout(500)
+    with live.expect_response("**/approve/hold"):
+        route.fulfill(response=answer)
+    live.wait_for_timeout(500)  # the page has dealt with it
     box.uncheck()
     live.locator(".toast", has_text="Stealth couldn't save that tick").first.wait_for(timeout=15000)
     assert held(live) == []
-    assert live.evaluate(TICKS)["acme"] is True
+    live.wait_for_function(
+        "() => document.querySelector('main input[name=broker][value=acme]').checked"
+    )
 
 
 def test_a_tick_saved_whose_answer_was_lost_is_shown_as_saved(live):  # noqa: F811
@@ -199,7 +211,7 @@ def test_a_late_answer_after_a_failed_change_ends_as_stealth_has_it(live):  # no
     live.route("**/approve/hold", first_kept_back)
     box = live.locator("input[name=broker][value=acme]")
     box.check()
-    live.wait_for_timeout(500)
+    until(live, lambda: late)
     assert held(live) == [] and len(late) == 1
     box.uncheck()
     live.locator(".toast", has_text="Stealth couldn't save that tick").first.wait_for(timeout=15000)
@@ -229,7 +241,7 @@ def test_an_old_answer_after_the_page_was_read_again_changes_nothing(live):  # n
     live.route("**/approve/hold", kept_back_then_lost)
     box = live.locator("input[name=broker][value=acme]")
     box.uncheck()
-    live.wait_for_timeout(500)
+    until(live, lambda: late)
     assert held(live) == ["acme"]
     box.check()
     live.locator(".toast", has_text="Stealth couldn't save that tick").first.wait_for(timeout=15000)

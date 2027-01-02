@@ -209,6 +209,16 @@ def _update_states(
         try:
             if waiting.unsure_bounce(conn, case) is not None:
                 continue  # its letter may never have arrived: the person says first
+            late = case.overdue(today) or (
+                case.status is Status.COMPLAINT_SENT and _due(case, today)
+            )
+            # A refusal gets a complaint at once, whatever the deadline.
+            if (late or case.status is Status.REFUSED) and reread.check_filed(profile, case):
+                report.inbox.replies.append(case.broker_name)
+                continue  # they did say something: the person reads it
+            if reread.check_deleted(profile, case):
+                report.inbox.replies.append(case.broker_name)
+                continue
             _update_state(profile, case, brokers, report, today, settings, hold=hold)
         except MovedOnError:
             continue  # dealt with this instant: that stands

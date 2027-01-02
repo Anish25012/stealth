@@ -34,9 +34,11 @@ from email.message import EmailMessage
 from typing import Any
 
 from stealth import autopilot
+from stealth.cases import waiting
 from stealth.cases.engine import OUTCOMES, apply_outcome
 from stealth.cases.state import Case, Status, all_cases, transition
 from stealth.db import events
+from stealth.db.connection import one_step
 from stealth.inbox import classifier, parsing
 from stealth.inbox.processor import (
     ACTS_ON,
@@ -62,7 +64,11 @@ log = logging.getLogger(__name__)
 
 WAITING = (Status.REPLIED, Status.REFUSED, Status.ID_REQUESTED)
 FILED = (Status.SENT, Status.EXTENDED, Status.COMPLAINT_SENT)  # where a filed reply leaves a case
-SETTLED = (Status.REMOVED, Status.NO_DATA)  # all that may be recorded after a complaint
+SETTLED = (
+    Status.REMOVED,
+    Status.NO_DATA,
+    Status.CANT_FIND,
+)  # all that may be recorded after a complaint
 NOTHING_TO_DO = (classifier.ACKNOWLEDGED, classifier.AUTO_REPLY)
 REASON = "reply read again with Stealth's newer rules"
 STEALTH = ("stealth", autopilot.ACTOR)  # who moved a case; anyone else is the person
@@ -95,18 +101,18 @@ class Reply:
         return self.stored.get("kind") in NOTHING_TO_DO and bool(self.stored.get("confident"))
 
 
-def _replies(profile: Profile, case: Case) -> list[Reply]:
+def _replies(profile: Profile, case: Case, *, every: bool = False) -> list[Reply]:
     """The replies no letter has gone out after, oldest first. By time as well as by row number:
     after a rebuild from Gmail every letter is stored before every reply, so a complaint sent
-    after a reply has a lower number than it."""
+    after a reply has a lower number than it. `every`: all of them, in the order they came."""
     rows = profile.conn.execute(
         "SELECT id, path, classification FROM message AS reply "
-        "WHERE case_id = ? AND direction = 'in' AND kind = 'reply' AND NOT EXISTS ("
+        "WHERE case_id = ? AND direction = 'in' AND kind = 'reply' AND (? OR NOT EXISTS ("
         "SELECT 1 FROM message AS letter WHERE letter.case_id = reply.case_id "
         "AND letter.direction = 'out' "
-        "AND (letter.id > reply.id OR letter.occurred_at > reply.occurred_at)) "
-        "ORDER BY occurred_at, id",
-        (case.id,),
+        "AND (letter.id > reply.id OR letter.occurred_at > reply.occurred_at))) "
+        "ORDER BY CASE WHEN ? THEN id ELSE occurred_at END, id",
+        (case.id, every, every),
     ).fetchall()
     replies = []
     for row in rows:
@@ -300,43 +306,147 @@ def _keep(
     report.readings_updated += 1
 
 
-def _filed_by_stealth(profile: Profile, case: Case) -> list[Reply]:
+def _filed_by_stealth(profile: Profile, case: Case, whole_round: bool) -> list[Reply]:
     """The replies Stealth's own reading filed as nothing to do (not the person saying so), with
     nothing done about the case since each: no letter, and no change of status by Stealth or by
-    the person. Any doubt leaves one out."""
-    arrived = 0  # replies since the case last moved
+    the person. Any doubt leaves one out.
+
+    `whole_round`: before a complaint or the ICO, every one of this round. The person never saw
+    one that was filed, so nothing deals with it then: not a letter that went after it, not more
+    time taken in a later reply, nor what the person said about another."""
+    arrived = 0  # replies since then
     for event in events.for_case(profile.conn, case.id):
+        moved = event["payload"] if event["type"] == "status_changed" else {}
         if event["type"] == "reply_received":
             arrived += 1
-        elif event["type"] == "status_changed":
+        elif moved and (not whole_round or moved.get("before") == Status.QUEUED.value):
             arrived = 0
     if not arrived:
         return []
-    return [reply for reply in _replies(profile, case)[-arrived:] if reply.filed]
+    return [reply for reply in _replies(profile, case, every=whole_round)[-arrived:] if reply.filed]
 
 
-def _unfile(profile: Profile, case: Case, report: Report, live: bool) -> None:
+def _read_or_unsure(reply: Reply, case: Case, profile: Profile) -> classifier.Classification:
+    """What a stored reply says today. One whose file is gone, or that can't be read, may have
+    asked for anything."""
+    if reply.raw is not None:
+        try:
+            return _read(reply.raw, case, profile)[1]
+        except Exception as exc:
+            log.warning("A stored email couldn't be read: %s", type(exc).__name__)
+    return classifier.Classification(classifier.UNKNOWN, False, "", {})
+
+
+def _bring_back(profile: Profile, case: Case, messages: list[int]) -> None:
+    """These are what the person is to read, and not whatever came last."""
+    events.append(
+        profile.conn, waiting.BROUGHT_BACK, case_id=case.id, actor="stealth", messages=messages
+    )
+
+
+def _unfile(
+    profile: Profile, case: Case, report: Report, live: bool, *, whole_round: bool = False
+) -> None:
     """A filed reply that today's rules wouldn't file goes to the person. Nothing is settled."""
     readings = [
-        (reply, _read(reply.raw, case, profile)[1])
-        for reply in _filed_by_stealth(profile, case)
-        if reply.raw is not None
+        (r, _read_or_unsure(r, case, profile))
+        for r in _filed_by_stealth(profile, case, whole_round)
     ]
     if not readings:
         return
     report.read += 1
-    hidden = [reading for _reply, reading in readings if not reading.needs_nothing]
+    hidden = [(reply.id, reading) for reply, reading in readings if not reading.needs_nothing]
     if not hidden:
         return
     if live:
-        # The move first: if Stealth stops between the two, the case is still shown to the
-        # person, and the next reading-again brings the stored readings up to date. (Not one
-        # transaction: `transition` opens its own.)
-        transition(profile.conn, case, Status.REPLIED, actor="stealth", reason=REASON)
-        for reply, reading in readings:
-            kept = _as_shown(profile, case, reply.id, reading)
-            _keep(profile, reply.id, kept, reply.stored, report)
-    report.changes.append(Change(case, case.status, Status.REPLIED, hidden[-1].kind))
+        with one_step(profile.conn):
+            transition(profile.conn, case, Status.REPLIED, actor="stealth", reason=REASON)
+            for reply, reading in readings:
+                kept = _as_shown(profile, case, reply.id, reading)
+                _keep(profile, reply.id, kept, reply.stored, report)
+            _bring_back(profile, case, [number for number, _reading in hidden])
+    report.changes.append(Change(case, case.status, Status.REPLIED, hidden[-1][1].kind))
+
+
+def check_filed(profile: Profile, case: Case) -> bool:
+    """Before anything rests on this company's silence, or on its refusal: whether a reply that an
+    earlier version filed as nothing to do asks for something by today's rules. If so the person
+    gets it."""
+    report = Report()
+    if case.status in (*FILED, Status.REFUSED):
+        _unfile(profile, case, report, live=True, whole_round=True)
+    return bool(report.changes)
+
+
+def _settled_by(
+    profile: Profile, case: Case, log_: list[dict[str, Any]], move: int
+) -> tuple[str, dict[str, object]] | None:
+    """The reply that Stealth settled the case on in event number `move`: the path of its file, and
+    what was kept of its reading. The settling itself is on the record straight after the move. A
+    re-reading left no such record: it went by the newest reply that had come by then."""
+    for event in log_[move + 1 :]:
+        if event["type"] == "auto_settled":
+            payload = event["payload"]
+            return str(payload["path"]), {"kind": classifier.REMOVED, "quote": payload["quote"]}
+    came = sum(event["type"] == "reply_received" for event in log_[:move])
+    rows = profile.conn.execute(
+        "SELECT path, classification, occurred_at FROM message WHERE case_id = ? "
+        "AND direction = 'in' AND kind = 'reply' ORDER BY id LIMIT ?",
+        (case.id, came),
+    ).fetchall()
+    if not rows:
+        return None
+    row = max(enumerate(rows), key=lambda one: (one[1]["occurred_at"], one[0]))[1]
+    return row["path"], json.loads(row["classification"] or "{}")
+
+
+def _only_suppressed(
+    profile: Profile, case: Case, path: str, stored: dict[str, object]
+) -> classifier.Classification | None:
+    """How that reply reads, if it says "suppressed" and not "deleted", or None. The whole email
+    says, if it is still there. If not, the one sentence kept of it has to say that the data is
+    gone, or nobody knows what the email said."""
+    raw = _copy(profile, path)
+    if raw is not None:
+        reading = _read(raw, case, profile)[1]
+        if reading.kind != classifier.UNKNOWN:
+            return reading if reading.kind == classifier.SUPPRESSED else None
+    quote = str(stored.get("quote", ""))
+    if stored.get("kind") not in (classifier.REMOVED, classifier.SUPPRESSED):
+        return None
+    if classifier.says_gone(quote):
+        return None
+    return classifier.Classification(classifier.UNKNOWN, False, quote, {})
+
+
+def check_deleted(profile: Profile, case: Case) -> bool:
+    """Up to 0.5.3 Stealth took "suppressed" for "deleted". A case that it settled by itself on
+    that word is open again, for the person to read. What the person said themselves stands."""
+    if case.status is not Status.REMOVED:
+        return False
+    log_ = events.for_case(profile.conn, case.id)
+    moves = [at for at, event in enumerate(log_) if event["type"] == "status_changed"]
+    if not moves or log_[moves[-1]]["actor"] not in STEALTH:
+        return False
+    found = _settled_by(profile, case, log_, moves[-1])
+    if found is None:
+        return False
+    path, stored = found
+    reading = _only_suppressed(profile, case, path, stored)
+    if reading is None:
+        return False
+    reason = "they said suppressed, which isn't deleted"
+    row = profile.conn.execute(
+        "SELECT id, classification FROM message WHERE case_id = ? AND path = ?", (case.id, path)
+    ).fetchone()
+    with one_step(profile.conn):
+        transition(
+            profile.conn, case, Status.REPLIED, actor="stealth", reason=reason, next_action_on=None
+        )
+        if row is not None:  # or the page would offer the old answer again
+            _keep(profile, row["id"], reading, json.loads(row["classification"] or "{}"), Report())
+            _bring_back(profile, case, [row["id"]])
+    return True
 
 
 def _target(

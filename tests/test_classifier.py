@@ -55,8 +55,8 @@ REPLIES = [
         "Firnest's database. This process will be completed within the next few business days. "
         "All relevant data will be permanently deleted from our systems. Some identifiers will "
         "be added to our suppression list.",
-        c.REMOVED,
-        False,  # begun and promised, not done
+        c.SUPPRESSED,
+        False,  # begun and promised, not done: the list is no deletion
     ),
     (
         "outlook",
@@ -65,7 +65,7 @@ REPLIES = [
         "notify you once the request has been completed.\nFrom: Firnest\nSent: Monday\nTo: "
         "Support\nSubject: Help\nPlease submit your request via our portal.",
         c.ACKNOWLEDGED,
-        True,
+        False,  # a sentence in it isn't known to be harmless
     ),
     (
         "choices",
@@ -363,7 +363,7 @@ REPLIES = [
         "Your request (48213) has been received and is being reviewed by our support staff. "
         "To add additional comments, reply to this email.",
         c.ACKNOWLEDGED,
-        True,
+        False,  # a sentence in it isn't known to be harmless
     ),
     (
         "ack_onetrust",
@@ -378,7 +378,7 @@ REPLIES = [
         "Re: Erasure request",
         "Your details have been suppressed and you will no longer be included in any of our "
         "marketing lists.",
-        c.REMOVED,
+        c.SUPPRESSED,
         False,
     ),
     (
@@ -427,19 +427,25 @@ REPLIES = [
     (
         "ad_id_systems",
         "Your privacy request",
-        "We are unable to fulfil your request due to a lack of information needed to authenticate "
-        "it. We do not generally maintain information such as your first and last name. Our "
-        "systems operate on digital identifiers and therefore do not recognise you.",
+        "We cannot act on your request without your device ID. We do not keep identifiers such as "
+        "your name.",
         c.CANT_IDENTIFY,
         True,
     ),
     (
+        "ad_id_and_more",
+        "Your privacy request",
+        "Our platform only works on cookie identifiers and cannot recognise you. Tell us which "
+        "browser you use.",
+        c.CANT_IDENTIFY,
+        False,  # it asks for something else too
+    ),
+    (
         "ad_id_via_form",
         "Re: Request",
-        "Please resubmit your request with the Mobile Advertising ID of your device via the "
-        "privacy request form on our website.",
+        "Resubmit your request with your mobile advertising ID. Our web form has a box for it.",
         c.CANT_IDENTIFY,
-        True,
+        False,  # a form to fill in may ask for more: the person reads it
     ),
     # Searched and found nothing, said in more ways
     (
@@ -510,7 +516,7 @@ REPLIES = [
         "am writing to exercise my rights under the UK GDPR. Please erase all personal data and I "
         "object to processing for direct marketing.",
         c.ACKNOWLEDGED,
-        True,
+        False,  # a sentence in it isn't known to be harmless
     ),
     # Pointers to a form or opt-out page
     (
@@ -566,7 +572,11 @@ def test_reading_a_reply(subject, body, kind, confident):
     headers = Message()  # their own name in their own reply is known from their address
     headers["From"] = "Privacy <privacy@mail.firnest.example>"
     result = c.classify(
-        subject, body, headers, own_details=["sam@example.org"], letters=lambda: OUR_LETTER
+        subject,
+        body,
+        headers,
+        own_details=["Sam Sample", "sam@example.org"],
+        letters=lambda: OUR_LETTER,
     )
     assert (result.kind, result.confident) == (kind, confident), result.scores
 
@@ -1064,6 +1074,51 @@ STILL_ONLY_AUTOMATIC = [
 ]
 
 
+# Since 0.5.4 a receipt is filed only if every sentence in it is known to ask for nothing. These
+# ask for nothing either, but no pattern knows them, so the person sees them: showing one costs a
+# look, and filing an ask loses the case. Of those filed up to 0.5.3, the ones that changed.
+SHOWN_NOW = [
+    "Your request has been received. Please allow up to one month for a full response. Should"
+    " you need any further help, do not hesitate to get in touch.",
+    "Thank you for contacting Acme. This is an automated acknowledgement. A member of our "
+    "team will be in touch shortly. Please do not reply to this email.",
+    "We have received your email and will reply within 5 working days. If your enquiry is "
+    "urgent, please call us on 0800 000 000.",
+    "We acknowledge receipt of your request. Our offices will be closed from 24 December to 2"
+    " January, and we will respond as soon as possible after that.",
+    "Thank you for your email. We have received your request. If you did not make this "
+    "request, please reply to this email to let us know.",
+    "We have received your email. If you need to update your request, please reply to this "
+    "email quoting your reference number.",
+    "We acknowledge receipt of your request. We do not accept any liability for the contents "
+    "of this email.",
+    "We have received your request. Please note this mailbox is only monitored during office "
+    "hours.",
+    "We have received your request. We will only process your personal data for the purpose "
+    "of responding to it.",
+    "We acknowledge receipt of your request. Your details will not be processed for any other"
+    " purpose.",
+    "We have received your request. Here is what you need to know: we reply within one month.",
+    "We acknowledge receipt of your request. There is no fee payable for a request like yours.",
+    "We have received your email. We are dealing with a high number of requests, so please "
+    "bear with us until we can respond.",
+    "We acknowledge receipt of your request. Acme Ltd does not accept liability for the "
+    "contents of this email.",
+    "Please visit our website for more information about how we use personal data.",
+    "If you are not the intended recipient, you must not take any action based on it.",
+    "We will keep your email in case we need more information.",
+    "This service is free of charge and no payment is due.",
+    "We will keep your email in case further information is required.",
+    "Please visit https://acme.example/help to see our opening hours.",
+]
+
+
+@pytest.mark.parametrize("text", SHOWN_NOW)
+def test_a_receipt_with_a_sentence_nobody_knows_is_shown(text):
+    reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
+    assert reading.kind == c.ACKNOWLEDGED and not reading.needs_nothing, reading
+
+
 @pytest.mark.parametrize(
     "text", MORE_THAN_AN_ACKNOWLEDGEMENT.values(), ids=MORE_THAN_AN_ACKNOWLEDGEMENT.keys()
 )
@@ -1080,7 +1135,7 @@ def test_an_automatic_reply_with_something_in_it_is_not_filed_away(text):
     assert not reading.needs_nothing, reading
 
 
-@pytest.mark.parametrize("text", STILL_NOTHING_TO_DO)
+@pytest.mark.parametrize("text", [t for t in STILL_NOTHING_TO_DO if t not in SHOWN_NOW])
 def test_a_plain_acknowledgement_still_needs_nothing(text):
     reading = c.classify("Re: Erasure request [Ref STL-7E571234]", text)
     assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
@@ -1142,7 +1197,7 @@ def test_an_acknowledgement_with_one_of_these_in_it_is_not_filed_away(text):
     assert not reading.needs_nothing, reading
 
 
-@pytest.mark.parametrize("text", ONLY_A_FOOTER)
+@pytest.mark.parametrize("text", [t for t in ONLY_A_FOOTER if t not in SHOWN_NOW])
 def test_an_everyday_footer_does_not_stop_an_acknowledgement_being_filed(text):
     reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
@@ -1528,17 +1583,13 @@ def test_an_acknowledgement_that_refuses_closes_or_asks_in_other_words_is_shown(
         "If we need more information, we will be in touch.",
         "Should we need more information, we will be in touch.",
         "Where we need more information, we will be in touch.",
-        "We will keep your email in case we need more information.",
-        "This service is free of charge and no payment is due.",
         "No further information is required.",
         "Your request will be resolved within one month.",
         "If further information is required, we will be in touch.",
         "We will contact you if any further information is needed.",
         "Where further information is required, we will be in touch.",
-        "We will keep your email in case further information is required.",
         "There is nothing further you need to do.",
         "Please follow the link below to view our privacy notice.",
-        "Please visit https://acme.example/help to see our opening hours.",
         "Please quote your reference number in any correspondence.",
         "Please click here to read our privacy notice.",
     ],
@@ -1652,7 +1703,7 @@ def test_by_mistake_and_must_not_are_footers_only_about_the_message(text):
     assert not reading.needs_nothing, reading
 
 
-@pytest.mark.parametrize("text", STILL_ABOUT_THE_MESSAGE)
+@pytest.mark.parametrize("text", [t for t in STILL_ABOUT_THE_MESSAGE if t not in SHOWN_NOW])
 def test_a_confidentiality_footer_is_still_filed(text):
     reading = c.classify("Re: Erasure request [Ref STL-7E571234]", RECEIVED + text)
     assert reading.kind == c.ACKNOWLEDGED and reading.needs_nothing, reading
